@@ -20,6 +20,7 @@ import (
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/extsort"
+	"mysqldance/internal/gitgen"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/naming"
 	"mysqldance/internal/source"
@@ -99,7 +100,15 @@ type Options struct {
 	// It needs Mask. The usage of the rules is logged either way.
 	StrictRules bool
 
-	clock    clock      // time source of the progress records; the zero value is the real clock
+	// Git, when set, records the finished dump as a generation of a git
+	// repository in OutDir (see internal/gitgen), and pushes it when Git.Push is
+	// set. Run checks the settings before it connects, sets Git.Dir from OutDir and
+	// fills an empty Git.Message. The generation is made only after the dump is in
+	// place and the run is not failing --strict-rules; a failure of the git step is
+	// reported as ErrGeneration and does not undo the dump.
+	Git *gitgen.Options
+
+	clock   clock      // time source of the progress records; the zero value is the real clock
 	prog     *progress  // set by Run; nil without progress records
 	maskPlan *mask.Plan // set by Run from Mask; nil without rules
 }
@@ -143,6 +152,24 @@ func Run(ctx context.Context, opt Options) (err error) {
 		opt.Writer = writer.NewMySQL(opt.Data).WithKeepDefiner(opt.KeepDefiner).WithSQLSecurityInvoker(opt.SQLSecurityInvoker)
 	} else if opt.Data != (datafile.Options{}) || opt.KeepDefiner || opt.SQLSecurityInvoker {
 		return errors.New("Options.Data, Options.KeepDefiner and Options.SQLSecurityInvoker configure the default writer and cannot be combined with Options.Writer")
+	}
+	// The git settings are checked before anything connects or touches OutDir: a
+	// directory that cannot hold generations is a usage error, not a dump that
+	// is written and then cannot be recorded.
+	var gitOpt *gitgen.Options
+	if opt.Git != nil {
+		g := *opt.Git
+		g.Dir = opt.OutDir
+		if g.Message == "" {
+			g.Message = defaultGitMessage(opt.DBs)
+		}
+		if g.Log == nil {
+			g.Log = opt.Log
+		}
+		if err := gitgen.Preflight(ctx, g); err != nil {
+			return err
+		}
+		gitOpt = &g
 	}
 	// One connection and one transaction for all databases, so they all
 	// come from the same point in time. Open comes before anything touches the
@@ -273,7 +300,47 @@ func Run(ctx context.Context, opt Options) (err error) {
 	// ones are gone. Run fails on an empty opt.DBs, so there is always a database.
 	opt.Log.Info("dump finished", "databases", len(opt.DBs), "tables", all.tables,
 		"rows", all.rows, "bytes", all.bytes, "files", all.files, "duration", time.Since(runStart))
-	return usageErr
+	if gitOpt == nil {
+		return usageErr
+	}
+	// A run that fails --strict-rules has a complete dump, but it is reported as
+	// a failure, so it is not recorded as a generation.
+	if usageErr != nil {
+		opt.Log.Info("git generation skipped", "reason", "strict-rules")
+		return usageErr
+	}
+	if err := recordGeneration(ctx, *gitOpt, written); err != nil {
+		return fmt.Errorf("%w: %w", ErrGeneration, err)
+	}
+	return nil
+}
+
+// ErrGeneration wraps the failure of the git step. The dump itself is complete
+// and in place when it is returned.
+var ErrGeneration = errors.New("git generation failed")
+
+// defaultGitMessage is the commit message when none is given.
+func defaultGitMessage(dbs []string) string {
+	return "mysqldance: dump " + strings.Join(dbs, " ")
+}
+
+// recordGeneration commits the output directory as the day's generation and
+// pushes it when asked. written holds the base names of the files of this run.
+func recordGeneration(ctx context.Context, g gitgen.Options, written map[string]bool) error {
+	names := make([]string, 0, len(written))
+	for name := range written {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if _, err := gitgen.Commit(ctx, g, names); err != nil {
+		return err
+	}
+	if g.Push {
+		if _, err := gitgen.Push(ctx, g); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // prepareOutDir creates dir if it is missing. A directory it creates gets
