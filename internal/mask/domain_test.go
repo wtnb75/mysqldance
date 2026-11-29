@@ -74,7 +74,7 @@ func quoteYAML(s string) string {
 }
 
 // fkCatalog is a catalog in which child.pid references parent.code (a UNIQUE
-// column, since the primary key cannot be transformed), and a composite key.
+// column), and a composite key.
 func fkCatalog() Catalog {
 	return Catalog{Databases: map[string][]CatalogTable{"shop": {
 		{
@@ -139,7 +139,9 @@ func TestForeignKeyFollowing(t *testing.T) {
 		{"composite, both pairs", fkRules(hks("parent", "a", "k"), hks("parent", "b", "k"), hks("child", "pa", "k"), hks("child", "pb", "k")), ""},
 		{"composite, different domain in one pair", fkRules(hks("parent", "a", "k"), hks("parent", "b", "k"), hks("child", "pa", "k"), hks("child", "pb", "j")), `foreign key "fk_ab"`},
 		{"composite, one pair missing", fkRules(hks("parent", "a", "k"), hks("parent", "b", "k"), hks("child", "pa", "k")), "referenced by a foreign key of table shop.child"},
-		{"parent is the primary key", fkRules("  shop.parent.id:\n    use: hash_keep_shape\n"), "part of the key the rows are ordered by"},
+		// parent.id is the primary key, which no foreign key of this catalog references.
+		{"primary key without a child", fkRules("  shop.parent.id:\n    use: hash_keep_shape\n"), ""},
+		{"fixed on the primary key", fkRules("  shop.parent.id:\n    use: fixed\n    value: x\n"), "part of the key the rows are ordered by"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

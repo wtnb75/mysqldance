@@ -98,7 +98,8 @@ func TestHashKeepShapeIsRegistered(t *testing.T) {
 func TestHashKeepShapeColumns(t *testing.T) {
 	salt := shapeSaltOf(t, shapeSalt)
 	// code is a column of a unique index: the dump checks for collisions (B-168).
-	for _, c := range []string{"v", "u3", "l1", "t", "code"} {
+	// id is the primary key: allowed, the rows are sorted by the new key (B-171).
+	for _, c := range []string{"v", "u3", "l1", "t", "code", "id"} {
 		if _, err := resolveRules(t, shapeCatalog(), shapeRules(c), salt); err != nil {
 			t.Errorf("%s: %v", c, err)
 		}
@@ -106,7 +107,6 @@ func TestHashKeepShapeColumns(t *testing.T) {
 	cases := []struct{ column, want string }{
 		{"n", "does not apply"},
 		{"b", "does not apply"},
-		{"id", "key"},
 	}
 	for _, c := range cases {
 		_, err := resolveRules(t, shapeCatalog(), shapeRules(c.column), salt)
