@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"hash"
-	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -69,8 +68,7 @@ func buildHashKeepShape(c BuildContext) (Func, error) {
 	// Copy what the Func needs, so that it does not keep all of c (the columns and
 	// arguments of the table) alive for the whole dump.
 	charset := c.Column.CharacterSet
-	lower := strings.ToLower(charset)
-	wideOK := lower == "utf8mb4" || lower == "utf8mb3" || lower == "utf8"
+	wideOK := wideCharset(charset)
 	key := c.Key
 	pool := newShapePool(key)
 	name := c.Column.Name

@@ -23,6 +23,8 @@ const (
 	// ArgScalar takes a string, an integer, a decimal number or a boolean, and
 	// keeps its text (see Scalar), so that no digit is lost on the way.
 	ArgScalar
+	// ArgStringList takes a list of strings and gives a []string (B-187).
+	ArgStringList
 )
 
 func (k ArgKind) String() string {
@@ -35,6 +37,8 @@ func (k ArgKind) String() string {
 		return "boolean"
 	case ArgScalar:
 		return "string, number or boolean"
+	case ArgStringList:
+		return "list of strings"
 	default:
 		return "any"
 	}
@@ -77,6 +81,10 @@ type Transform struct {
 	// NoDomain is true for a transform that uses a key but takes no domain (B-170):
 	// its output must not depend on the column, so a rule that names one is refused.
 	NoDomain bool
+	// Derived is true for a transform that makes the value of its column from
+	// another column of the same row (B-187). The plan applies it after every other
+	// rule of the table, so that Input.Row holds the values those rules wrote.
+	Derived bool
 	// NoChange is true for a transform that leaves every value as it is (keep). It
 	// only records that the column was looked at, so it costs nothing per row and
 	// may be used on any column, a column of a key included.
