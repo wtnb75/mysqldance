@@ -85,6 +85,32 @@ func parseJSONPath(p string) ([]pathStep, error) {
 	return steps, nil
 }
 
+// JSONPathKey returns the path of the member key of the object at parent, in the
+// form parseJSONPath reads: ".key" when the key is an identifier, else ["key"]
+// with the key written as a JSON string.
+func JSONPathKey(parent, key string) string {
+	if key != "" && isKeyStart(key[0]) {
+		plain := true
+		for i := 1; i < len(key); i++ {
+			if !isKeyChar(key[i]) {
+				plain = false
+				break
+			}
+		}
+		if plain {
+			return parent + "." + key
+		}
+	}
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(key) // a string always encodes
+	return parent + "[" + strings.TrimSuffix(b.String(), "\n") + "]"
+}
+
+// JSONPathWildcard returns the path of every element of the array at parent.
+func JSONPathWildcard(parent string) string { return parent + "[*]" }
+
 // parseBracket reads the step that starts with the "[" at p[i] and returns it
 // with the offset after its "]".
 func parseBracket(p string, i int) (pathStep, int, error) {

@@ -1786,3 +1786,17 @@
 - 却下の理由: `UniqueChecked` の変換（`hash_keep_shape`、`hash_email`）は文字列型（`CHAR`、`VARCHAR`、`TEXT`）にしか使えない（`checkApplies`）ので、変換が掛かるのは文字列の列で、整数の列は変換されずに読んだままの値が入る。整数でない値が入るのは壊れたデータだけで、そのときは値を出さないエラーで止まる（`TestOrderKeyRefusesWhatItCannotSort`）。
 - 初出: B-171
 - 再出: 0
+
+## R-249 scan が JSON の文書を `json.Unmarshal` で丸ごと木にする（不正な UTF-8 が U+FFFD になる、メモリが増える）
+- 対象: internal/scanrun/scanrun.go の `colScan.cell`（`json.Unmarshal(cell, &doc)`）
+- 指摘: 不正な UTF-8 を含む文字列が U+FFFD に置き換わってから検査される。行ごとに文書全体の木を作るので、大きい文書でメモリと GC の負担が増える。`json.Decoder` の `Token()` で流すべき。
+- 却下の理由: 型名が `JSON` の列（MySQL 5.7 以降）は、サーバーが UTF-8（`utf8mb4`）で正しい JSON だけを保存するので、不正な UTF-8 は入らず、U+FFFD への置き換えは起きない（MariaDB の `JSON` は `LONGTEXT` で、この経路に入らない）。セルは `sql.RawBytes` として既にメモリにあり、木はその定数倍。同時に存在する木は 1 行ぶんだけで、行数に比例して増えない。不正な JSON は検査から外さず、文字列として全体を検査する（`TestRunScansAnInvalidJSONValueAsAWholeString`）。流して検査するなら、葉のパスの組み立てごと作り直す別の項目にする。
+- 初出: B-178
+- 再出: 0
+
+## R-250 scan の報告のパスに、JSON のキー名がそのまま出る（キーが個人情報のとき漏れる）
+- 対象: internal/scanrun/scanrun.go の `walkLeaves`、internal/mask/jsonpath.go の `JSONPathKey`
+- 指摘: キー名は検査しないのに `PATH` に出るので、メールアドレスをキーにした文書では、報告にアドレスが載る。キーを伏せるか、キーが規則に当たったら隠すべき。
+- 却下の理由: B-178 の確定した仕様が「報告のパスは B-169 のマスクのパスと同じ書式（`$.profile.email`、識別子にできないキーは `["key"]`）」で、パスの種類に上限（100）を置いてメモリを抑える設計。報告に出さないと約束しているのは「値、値の一部、行の位置」で、キー名は含まれない。キーを伏せると、利用者が `--mask-rules` の `paths` に書くべき場所（B-179 の突き合わせ）が分からなくなる。README の「JSON columns」に、キー名が `PATH` に出ることを書いた。
+- 初出: B-178
+- 再出: 0

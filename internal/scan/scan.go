@@ -332,13 +332,27 @@ func (a *allowlist) allowed(path, secret, match string, line func() string) bool
 // Scan applies the rules to one value. path is DB.TABLE.COLUMN. The findings
 // are in the order of the rules in the file, and within a rule in the order of
 // position, so the result is the same on every run.
-func (c *Config) Scan(path, value string) []Match {
+func (c *Config) Scan(path, value string) []Match { return c.scan(path, value, true, true) }
+
+// ScanColumn is Scan for the rules that have only a path (they flag a whole
+// column), and ScanValue for the rules that have a regex. A caller that reads a
+// column in pieces (the strings of a JSON document) asks the first once for the
+// column and the second for each piece.
+func (c *Config) ScanColumn(path, value string) []Match { return c.scan(path, value, false, true) }
+
+// ScanValue: see ScanColumn.
+func (c *Config) ScanValue(path, value string) []Match { return c.scan(path, value, true, false) }
+
+func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 	if value == "" {
 		return nil
 	}
 	var lower string
 	var out []Match
 	for _, r := range c.rules {
+		if (r.regex == nil && !pathRules) || (r.regex != nil && !regexRules) {
+			continue
+		}
 		// The path is short and the cheapest test, so it goes before the
 		// keywords, which lower-case the whole value.
 		if r.path != nil && !r.path.MatchString(path) {
