@@ -87,6 +87,29 @@ func TestGitDirMode(t *testing.T) {
 	}
 }
 
+// The day of a generation is the day the run started, even when the dump ran
+// past midnight UTC, so the next day's run does not land on the same branch.
+func TestGitOptionsUseTheStartOfTheRun(t *testing.T) {
+	started := time.Date(2026, 11, 28, 23, 50, 0, 0, time.UTC)
+	opt := Options{OutDir: "out", DBs: []string{"a", "b"}, FileMode: 0o400, Git: &gitgen.Options{Push: true}}
+	g := gitOptions(opt, started)
+	if got := g.Now(); !got.Equal(started) {
+		t.Errorf("Now() = %s, want the start of the run %s", got, started)
+	}
+	if g.Dir != "out" || g.Message != "mysqldance: dump a b" || g.DirMode != 0o700 || !g.Push {
+		t.Errorf("options = %+v", g)
+	}
+	if opt.Git.Dir != "" || opt.Git.Now != nil {
+		t.Errorf("the caller's options were changed: %+v", opt.Git)
+	}
+	// A clock the caller sets (tests do) is kept.
+	fixed := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	opt.Git.Now = func() time.Time { return fixed }
+	if got := gitOptions(opt, started).Now(); !got.Equal(fixed) {
+		t.Errorf("Now() = %s, want the caller's clock %s", got, fixed)
+	}
+}
+
 func TestDefaultGitMessage(t *testing.T) {
 	if got := defaultGitMessage([]string{"a", "b"}); got != "mysqldance: dump a b" {
 		t.Fatalf("message = %q", got)

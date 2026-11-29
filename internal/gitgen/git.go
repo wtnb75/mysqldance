@@ -77,6 +77,17 @@ func (r repo) git(ctx context.Context, args ...string) (string, error) {
 func (r repo) run(ctx context.Context, env []string, stdin string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.dir}, args...)...)
 	cmd.Env = append(cleanEnv(os.Environ()), env...)
+	// A cancel interrupts git, as Ctrl-C would, so it removes the lock files it
+	// holds; the default is a kill, which leaves index.lock behind and stops the
+	// next run at the preflight. A git that ignores the interrupt is killed after
+	// the delay.
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			return cmd.Process.Kill() // no interrupt on this platform
+		}
+		return nil
+	}
+	cmd.WaitDelay = 10 * time.Second
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

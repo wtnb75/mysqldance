@@ -158,15 +158,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	// is written and then cannot be recorded.
 	var gitOpt *gitgen.Options
 	if opt.Git != nil {
-		g := *opt.Git
-		g.Dir = opt.OutDir
-		g.DirMode = gitDirMode(opt.FileMode)
-		if g.Message == "" {
-			g.Message = defaultGitMessage(opt.DBs)
-		}
-		if g.Log == nil {
-			g.Log = opt.Log
-		}
+		g := gitOptions(opt, time.Now())
 		if err := gitgen.Preflight(ctx, g); err != nil {
 			return err
 		}
@@ -319,6 +311,26 @@ func Run(ctx context.Context, opt Options) (err error) {
 // ErrGeneration wraps the failure of the git step. The dump itself is complete
 // and in place when it is returned.
 var ErrGeneration = errors.New("git generation failed")
+
+// gitOptions completes a copy of opt.Git for this run. The generation is named
+// for the day the run started (started), not the day the dump ended, so a run
+// that crosses midnight UTC does not take the next day's branch; a clock the
+// caller set is kept. The caller's options are not changed.
+func gitOptions(opt Options, started time.Time) gitgen.Options {
+	g := *opt.Git
+	g.Dir = opt.OutDir
+	g.DirMode = gitDirMode(opt.FileMode)
+	if g.Message == "" {
+		g.Message = defaultGitMessage(opt.DBs)
+	}
+	if g.Log == nil {
+		g.Log = opt.Log
+	}
+	if g.Now == nil {
+		g.Now = func() time.Time { return started }
+	}
+	return g
+}
 
 // gitDirMode is the most permission the .git directory may have, given the
 // --file-mode of the files: git keeps copies of them that would otherwise follow
