@@ -69,9 +69,11 @@ task fmt                # go fmt と go fix
 - `BACKLOG.md`: `# Done` 節は見出しの 1 行だけ。完了した項目の本文は `docs/backlog-done.md` にある。
 - `docs/review-decisions.md`（台帳）: レビューに関わるコードを書くときは、触るファイル名や関数名で `rg` し、当たった項目を読む。
 
-補助タスク（`scripts/backlog.awk` を使う）:
+補助タスク（`scripts/backlog.awk`、`scripts/backlog_done.py` を使う）:
 
 ```sh
+task backlog:done ID=B-NNN  # ready の項目を done にする（見出しは # Done 節、本文は docs/backlog-done.md、どちらも ID 昇順）。NOTE='...' で「結果」の行を足す
+task test:scripts           # scripts/*.py の単体テスト（pytest が要る。task check には含めない）
 task backlog:stats   # priority × status の件数表
 task backlog:next    # 着手可能な候補（ready 欄、todo 欄。N=5 で件数変更）と、依存が未完了の blocked 項目
                      # REF=origin/main を付けると、手元でなく origin/main の BACKLOG.md を見る

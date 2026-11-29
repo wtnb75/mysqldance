@@ -66,7 +66,7 @@ description: Use when the user wants to add, remove, update, reprioritize, rewor
 - **更新**: 対象IDのブロックだけを Edit で書き換える。status・priority の変更は見出し行のみ書き換える。
   - `ready` の項目の `- 仕様:` や受け入れ条件を書き換えたら、見出しを `todo` に戻して、そのことを報告する。ユーザーが「確定のまま」と言ったときは `ready` のままにする。優先度・タイトル・依存だけの変更では戻さない。
   - `todo` を `ready` にするのは `refine-backlog` の手順で行う。ユーザーが「このまま ready にして」と言ったときだけ、見出しだけを書き換える。
-- **完了**: ブロックを `# Backlog` 節から消し、見出しを `[done|Pn]` にして、(1) 見出しの 1 行を `# Done` 節に、(2) ブロックの全体を `docs/backlog-done.md` に、どちらも ID の昇順の位置へ入れる。削除ではない。
+- **完了**: `task backlog:done ID=B-NNN`（結果を残すなら `NOTE='...'`）を実行する。ブロックを `# Backlog` 節から消し、見出しを `[done|Pn]` に、受け入れ条件の `- [ ]` を `- [x]` にして、(1) 見出しの 1 行を `# Done` 節に、(2) ブロックの全体を `docs/backlog-done.md` に、どちらも ID の昇順の位置へ入れる。削除ではない。`ready` でない項目と、既に記録のある項目は、エラーで止まる。条件を満たしていないものがあるときは使わず、満たした条件だけ `[x]` にする。
 - **削除**: 対象IDのブロックを丸ごと消す。消す前に `rg '^- 依存:.*B-NNN' BACKLOG.md` で依存している項目を探し、あれば一覧を示して確認する（消すと依存元は永久に blocked になるため、必要なら依存元の「依存」行も一緒に直す）。
 - **集計**: 件数だけなら `task backlog:stats`（priority × status の表）。着手可能な候補（ready 欄、todo 欄）と blocked は `task backlog:next`。`REF=origin/main` を付けると、手元でなく `origin/main` の `BACKLOG.md` を見る。
 - **一覧**: ID・status・priority・タイトルを表で返す。表は `ready` → `todo`、その中を priority 昇順 → ID 昇順に並べる。デフォルトは `# Done` を除外。

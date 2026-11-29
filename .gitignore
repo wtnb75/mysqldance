@@ -13,3 +13,5 @@
 .superpowers/
 # Run state of the deskil flow engine (.claude/scripts/flow.py).
 .flow/
+# Python caches of scripts/.
+__pycache__/
