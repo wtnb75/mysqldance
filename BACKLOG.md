@@ -561,12 +561,12 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）
 
-## B-230 [todo|P2] 調査: betterleaks の既定設定（`config/betterleaks.toml`）に対応できるかを調べる
+## B-230 [todo|P3] 調査: betterleaks の既定設定（`config/betterleaks.toml`）に対応できるかを調べる
 - 依存: B-176
-- 差し戻し（impl-backlog、2026-11-29）: 仕様の前提が、取得する版と合わない。GitHub の最新のリリース（プレリリースを除く）は `v1.10.1` だが、その版には `scan` パッケージも `analyze` / `revoke` / `valueGroup` も無い。仕様の数字と `scan.Scanner` の記述は、`v2.0.0-rc.16`（プレリリース）と `main` のもの。どちらの版を固定するかを決めてから、仕様を直す。
+- 差し戻し（impl-backlog、2026-11-29）: 仕様の前提が、取得する版と合わない。GitHub の最新のリリース（プレリリースを除く）は `v1.10.1` だが、その版には `scan` パッケージも `analyze` / `revoke` / `valueGroup` も無い。仕様の数字と `scan.Scanner` の記述は、`v2.0.0-rc.16`（プレリリース）と `main` のもの。決定（2026-11-29）: `v2` の正式版（`v2.0.0`）が出るまで着手しない。優先度は P2 から P3 に下げた。正式版が出たら、そのタグで仕様の数字・パッケージ名・設計書の節番号（20.7 は B-204 が使用済みなので 20.8）を確かめ直し、`refine-backlog` で仕様を直してから `ready` にする。
   - `v1.10.1`: モジュールは `github.com/betterleaks/betterleaks`（`/v2` なし）、`detect` パッケージ（`scan` なし）。`config/betterleaks.toml` は 571,393 バイト、SHA-256 `3489c504...64fa`、466 ルール（`filter` 419、`validate` 229、`components` 37、`path` 5、`skipReport` 44、`secretGroup` 3、`specificity` 5。`analyze` / `revoke` / `valueGroup` は無く、最上位に `filter` と `prefilter` がある）。
   - `v2.0.0-rc.16`（2026-11-27）と `main`: モジュールは `github.com/betterleaks/betterleaks/v2`、486 ルール（`filter` 441 + 最上位の 1 = 442、`validate` 258、`analyze` 79、`revoke` 13、`components` 39、`valueGroup` 3、`prefilter` は最上位の 1）。仕様の数字と一致する。
-  - 決めること: (1) `v2.0.0-rc.16` のようなプレリリースのタグを固定して調べるか、(2) `v1.10.1` で調べて仕様の観点（ライブラリ案・通信しないことの確認）を `detect` に読み替えるか、(3) `v2` の正式版を待つか。
+  - 退けた案: プレリリースのタグを固定する案、`v1.10.1` で調べて `detect` に読み替える案。
 - 概要: B-204 は gitleaks の標準ルール集だけを取り込む。betterleaks の既定設定は、Expr（`expr-lang/expr`）式の `filter` / `prefilter`（486 ルール中 442 が `filter` を持つ）と、秘密を使って外部へ HTTP 要求を送りうる `validate` / `analyze` / `revoke` を持つ。B-176 は未対応のキーをエラーにする方針（設計書 20.1）なので、そのままは読めない。Expr を評価するか、`filter` の意味を既存の許可リストへ写すか、betterleaks を Go のライブラリとして使うか、取り込む範囲を決め、設計書 20 節に書く。コードは変えない。
 - 仕様:
   - 前提: 調べる対象は betterleaks のリポジトリの `config/betterleaks.toml`。調査の時点の最新のリリースのタグ（今は `v1.10.1`）で取得して、タグと SHA-256 を設計書に記録する。`main` は動くので使わない。
