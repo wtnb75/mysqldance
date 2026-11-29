@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"mysqldance/internal/finding"
 	"mysqldance/internal/schemafile"
 	"mysqldance/internal/sqlvalue"
 )
@@ -85,11 +86,22 @@ func (s *Snapshot) readTables(ctx context.Context) ([]tableRow, error) {
 // whose history rows a plain SELECT does not return) would otherwise be left
 // out of the output without a word, so it is an error.
 func checkTableType(name, typ string) error {
-	if typ == "BASE TABLE" || typ == "VIEW" {
-		return nil
+	return finding.FirstError(tableTypeFindings([]tableRow{{name: name, typ: typ}}))
+}
+
+// tableTypeFindings is the check C07: one finding for every object of rows
+// whose type is neither a base table nor a view, in the order of rows.
+func tableTypeFindings(rows []tableRow) []finding.Finding {
+	var out []finding.Finding
+	for _, r := range rows {
+		if r.typ == "BASE TABLE" || r.typ == "VIEW" {
+			continue
+		}
+		out = append(out, finding.Finding{ID: "C07", Severity: finding.Error, Scope: finding.Table, Object: r.name,
+			Message: fmt.Sprintf("%s has the table type %q, which cannot be dumped; refusing to leave it out silently",
+				sqlvalue.QuoteIdent(r.name), r.typ)})
 	}
-	return fmt.Errorf("%s has the table type %q, which cannot be dumped; refusing to leave it out silently",
-		sqlvalue.QuoteIdent(name), typ)
+	return out
 }
 
 type columnRow struct {
@@ -348,9 +360,21 @@ func keyTypes(key []string, cols []columnRow) []string {
 // mismatch means column-level privileges hide data that would otherwise be
 // dropped silently (INVISIBLE columns even pass SELECT *).
 func checkAllColumnsVisible(create string, catalog []columnRow) error {
-	defined, err := schemafile.ColumnNames(create)
+	fs, err := columnVisibilityFindings("", create, catalog)
 	if err != nil {
 		return err
+	}
+	return finding.FirstError(fs)
+}
+
+// columnVisibilityFindings is the check C05 for one table: a finding naming
+// every column that SHOW CREATE TABLE defines but the catalog does not list, or,
+// if there is none, one for a difference in the number of columns. The error is
+// for a statement that cannot be read, not for a finding.
+func columnVisibilityFindings(table, create string, catalog []columnRow) ([]finding.Finding, error) {
+	defined, err := schemafile.ColumnNames(create)
+	if err != nil {
+		return nil, err
 	}
 	visible := make(map[string]bool, len(catalog))
 	for _, c := range catalog {
@@ -363,13 +387,15 @@ func checkAllColumnsVisible(create string, catalog []columnRow) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("the account cannot read column(s) %s (column-level privileges); refusing to dump the table partially",
-			strings.Join(missing, ", "))
+		return []finding.Finding{{ID: "C05", Severity: finding.Error, Scope: finding.Table, Object: table,
+			Message: fmt.Sprintf("the account cannot read column(s) %s (column-level privileges); refusing to dump the table partially",
+				strings.Join(missing, ", "))}}, nil
 	}
 	if len(defined) != len(catalog) {
-		return fmt.Errorf("SHOW CREATE TABLE defines %d columns but information_schema lists %d", len(defined), len(catalog))
+		return []finding.Finding{{ID: "C05", Severity: finding.Error, Scope: finding.Table, Object: table,
+			Message: fmt.Sprintf("SHOW CREATE TABLE defines %d columns but information_schema lists %d", len(defined), len(catalog))}}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // columnTypes reads the driver's type names for the given columns.

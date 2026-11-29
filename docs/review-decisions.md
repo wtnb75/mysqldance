@@ -1912,3 +1912,17 @@
 - 却下の理由: 規則は NoData の表を指名できない（`lookupTable` が拒否）ので、列を読む理由が今は無い。`lookupTable`、`CheckStrictColumns`、`QuasiTables`、外部キーの 2 か所は、どれも `rowsNotOutput` を通す（`TestRuleOnNoDataTableIsRejected`、`TestStrictColumnsSkipsNoDataTable`、`TestCatalogTables` で確かめる）。将来の処理への推測で、今の失敗の筋道が無い。`Excluded` の表も同じ作り。
 - 初出: B-120
 - 再出: 0
+
+## R-267 `firstNonInnoDB` が `LIMIT 1` をやめ、非 InnoDB の表を全部読む
+- 対象: internal/source/connect.go の `firstNonInnoDB`、`nonInnoDBTables`
+- 指摘: ダンプの経路が、先頭の 1 件のために全ての非 InnoDB の表の行を読む。
+- 却下の理由: 設計書 13.7 の【決定】「`firstNonInnoDB` の『最初の 1 つ』を『全部』にした版を足す」と B-121 の仕様（結果の列を返す関数と、先頭を返す包み）そのもの。読む行は `information_schema.TABLES` の、非 InnoDB の基底表だけで、その表はどのみちダンプする。ダンプの経路は `Open` の 1 回（並列では 2 回）。
+- 初出: B-121
+- 再出: 0
+
+## R-268 C04・C05・C07 の `Finding.Object` に DB 名が入らない
+- 対象: internal/source/catalog.go の `tableTypeFindings`、`columnVisibilityFindings`、internal/source/dialect.go の `viewDefinitionFindings`
+- 指摘: 複数 DB の検査で、同じ名前の表やビューを見分けられない。
+- 却下の理由: `Snapshot` は 1 つの DB（`s.name`）を持ち、DB 名は呼び出し側が持つ。`Object` の形（`schema.table` など）は、`check` の出力を作る B-122 で決める。この項目は動作を変えずに判定を分けるだけで、ダンプは `Message` しか使わない。
+- 初出: B-121
+- 再出: 0
