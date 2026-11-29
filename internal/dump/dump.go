@@ -160,7 +160,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.Git != nil {
 		g := *opt.Git
 		g.Dir = opt.OutDir
-		g.Private = gitPrivate(opt.FileMode)
+		g.DirMode = gitDirMode(opt.FileMode)
 		if g.Message == "" {
 			g.Message = defaultGitMessage(opt.DBs)
 		}
@@ -320,12 +320,25 @@ func Run(ctx context.Context, opt Options) (err error) {
 // and in place when it is returned.
 var ErrGeneration = errors.New("git generation failed")
 
-// gitPrivate reports whether the repository must be closed to group and others:
-// the files were asked to be (a --file-mode with no group or other bit), and git
-// keeps copies of them that would otherwise follow the umask. A zero mode is the
-// default, which already follows the umask.
-func gitPrivate(fileMode os.FileMode) bool {
-	return fileMode != 0 && fileMode&0o077 == 0
+// gitDirMode is the most permission the .git directory may have, given the
+// --file-mode of the files: git keeps copies of them that would otherwise follow
+// the umask and could be more readable than the files. The owner keeps full
+// access, and a class that may read the files may enter the directory (r gives
+// x). Zero, the default file mode, which already follows the umask, limits
+// nothing.
+func gitDirMode(fileMode os.FileMode) os.FileMode {
+	if fileMode == 0 {
+		return 0
+	}
+	dir := os.FileMode(0o700)
+	for _, shift := range []uint{3, 0} {
+		bits := (fileMode.Perm() >> shift) & 0o7
+		if bits&0o4 != 0 {
+			bits |= 0o1
+		}
+		dir |= bits << shift
+	}
+	return dir
 }
 
 // defaultGitMessage is the commit message when none is given.

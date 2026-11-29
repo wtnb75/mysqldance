@@ -71,15 +71,15 @@ func TestRunGitPreflightBeforeConnect(t *testing.T) {
 	}
 }
 
-// The copies of the files in .git are closed to group and others when the files
-// themselves are (--file-mode); with the default mode, git's own is enough.
-func TestGitPrivate(t *testing.T) {
-	for _, tt := range []struct {
-		mode os.FileMode
-		want bool
-	}{{0, false}, {0o644, false}, {0o640, false}, {0o604, false}, {0o600, true}, {0o400, true}} {
-		if got := gitPrivate(tt.mode); got != tt.want {
-			t.Errorf("gitPrivate(%o) = %v, want %v", tt.mode, got, tt.want)
+// The copies of the files in .git are closed to whoever the files are closed to
+// (--file-mode): the directory gets the same classes, with x where there is r.
+// With the default mode there is nothing to limit.
+func TestGitDirMode(t *testing.T) {
+	for _, tt := range []struct{ file, want os.FileMode }{
+		{0, 0}, {0o400, 0o700}, {0o600, 0o700}, {0o640, 0o750}, {0o604, 0o705}, {0o644, 0o755}, {0o660, 0o770}, {0o020, 0o720},
+	} {
+		if got := gitDirMode(tt.file); got != tt.want {
+			t.Errorf("gitDirMode(%04o) = %04o, want %04o", tt.file, got, tt.want)
 		}
 	}
 }

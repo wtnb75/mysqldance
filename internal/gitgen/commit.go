@@ -41,7 +41,7 @@ type Result struct {
 func Commit(ctx context.Context, o Options, written []string) (Result, error) {
 	log := o.log()
 	r := repo{o.Dir}
-	if err := setUpRepo(ctx, r, o.Dir, o.Private); err != nil {
+	if err := setUpRepo(ctx, r, o.Dir, o.DirMode); err != nil {
 		return Result{}, err
 	}
 	root, err := ensureRoot(ctx, r)
@@ -116,16 +116,24 @@ func Commit(ctx context.Context, o Options, written []string) (Result, error) {
 // that make a generation depend on the bytes of the files alone out of the
 // working tree, so they are not part of any generation and do not reach a
 // restore.
-func setUpRepo(ctx context.Context, r repo, dir string, private bool) error {
+func setUpRepo(ctx context.Context, r repo, dir string, dirMode os.FileMode) error {
 	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
 		if _, err := r.git(ctx, "init", "-q"); err != nil {
 			return err
 		}
 	}
-	// Before git writes any object, so nothing is ever readable by others.
-	if private {
-		if err := os.Chmod(filepath.Join(dir, ".git"), 0o700); err != nil {
+	// Before git writes any object, so nothing is ever readable by more than the
+	// files are.
+	if dirMode != 0 {
+		gitDir := filepath.Join(dir, ".git")
+		st, err := os.Stat(gitDir)
+		if err != nil {
 			return err
+		}
+		if cur := st.Mode().Perm(); cur&dirMode.Perm() != cur {
+			if err := os.Chmod(gitDir, cur&dirMode.Perm()); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := r.git(ctx, "config", "core.autocrlf", "false"); err != nil {
