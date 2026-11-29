@@ -509,7 +509,7 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
 - **PostgreSQL / SQLite 向け出力**（boolean 変換、外部キーを後付けする順序など）。
   - 【実装】SQLite は B-036 で対応した（`--target sqlite`）。ライタは `internal/writer` の `SQLite`。テーブル定義は `SHOW CREATE TABLE` を解析せず、`information_schema` から構造（`source.TableDef`）で読んで組み立てる。構造が要るライタだけが `Writer.NeedsDefs()` で `true` を返し、`dump` がその時だけ `Snapshot.Defs` を呼ぶ。MySQL の出力は変わらない。写せないもの（ビュー、生成列、`ON UPDATE`、式の既定値、FULLTEXT / SPATIAL / 式のインデックス、CHECK、他 DB への外部キー）は警告して出力しない。値の正確さを優先し、`DECIMAL` / `BIGINT UNSIGNED` / `BIT(64)` は `TEXT` にして文字列で書く（SQLite が桁あふれを `REAL` にして値を変えるため）。1 レコード 1 行を保つため、文字列中の改行は `'a'||char(10)||'b'` と書く。PostgreSQL は B-035 で、同じ `--target` に値を足す。
   - 【実装】SQLite のビューは B-062 で、許可リスト方式で変換する（`internal/writer/sqliteview.go`）。`SHOW CREATE VIEW` の本文をトークン分割し、既知の語（`SELECT` の句、`JOIN`、`CASE`、`COUNT` / `COALESCE` などの関数）だけを通す。`ALGORITHM` / `DEFINER` / `SQL SECURITY` と文字コード指定子は除き、`IF` は `CASE WHEN`、`CONCAT` は `||` に書き換える。それ以外（未知の関数、`WITH CHECK OPTION`、`<=>`、ウィンドウ関数、別 DB の参照）と、出力しなかったビューを読むビューは、理由つきの警告にして出力しない。意味が変わりうる式（文字列リテラル、`LIKE`、`GROUP BY`、`ORDER BY`、`/` など）を含むビューは出力したうえで、ビューごとに注意の警告を出す。SQLite は `CREATE VIEW` の時点で参照先を調べないため、出力しなかった生成列を読むビューは、リストアは通り、問い合わせた時に失敗する（検出しない）。MySQL 8.0 / 8.4 の実機の `SHOW CREATE VIEW` を、実機の SQLite（`modernc.org/sqlite`）にリストアして、行が一致することを確かめた。
-  - 【実装】PostgreSQL のビューは B-064 で、同じ許可リストの変換器を方言（`viewDialect`）で切り替えて使う（`internal/writer/sqliteview.go` と `postgresview.go`）。識別子は `"` で囲み直し、`IFNULL` は `COALESCE`、`CONCAT` は各引数を `CAST(... AS text)` した `||`、`LIMIT n,m` は `LIMIT m OFFSET n` に書き換える。`ROUND` は `double precision` に 2 引数の形がないので許可しない。【決定】PostgreSQL は `CREATE VIEW` の時点で型と `GROUP BY` を検査し、通らないビューはリストア全体（`ON_ERROR_STOP`）を止めるため、確実に通らない形を静的に検出して出力しない: boolean 列（`TINYINT(1)`。列名だけで判定し、別名・別テーブルの同名列は解決しない＝過剰に拒否する側に倒す）を数として使う式（数との比較、算術、`SUM` などの引数）、主キーが全て `GROUP BY` に入っていない非集約列の `SELECT`（`UNION` は枝ごと、サブクエリは見ない）。MySQL は `WHERE flag` を `flag <> 0` と出力するため、これも拒否される。式の型が分からないと見つけられないもの（数に `UPPER()` など）は検出せず、統合テストにも出ていない。DO ブロックで包んで失敗を警告にする案は、出力が読みにくく、ダンプ時に警告が出せないため採らなかった。ビューの名前は、テーブル・インデックスと同じ名前空間なので、衝突したら出力しない。MySQL 8.4 の実機の `SHOW CREATE VIEW` を PostgreSQL 14 / 17 / 18 にリストアして、行が一致することを確かめた（`TestPostgresViews`）。
+  - 【実装】PostgreSQL のビューは B-064 で、同じ許可リストの変換器を方言（`viewDialect`）で切り替えて使う（`internal/writer/sqliteview.go` と `postgresview.go`）。識別子は `"` で囲み直し、`IFNULL` は `COALESCE`、`CONCAT` は各引数を `CAST(... AS text)` した `||`、`LIMIT n,m` は `LIMIT m OFFSET n` に書き換える。`ROUND` は `double precision` に 2 引数の形がないので許可しない。【決定】PostgreSQL は `CREATE VIEW` の時点で型と `GROUP BY` を検査し、通らないビューはリストア全体（`ON_ERROR_STOP`）を止めるため、確実に通らない形を静的に検出して出力しない: boolean 列（`TINYINT(1)`。列名だけで判定し、別名・別テーブルの同名列は解決しない＝過剰に拒否する側に倒す）を数として使う式（数との比較、算術、`SUM` などの引数）、主キーが全て `GROUP BY` に入っていない非集約列の `SELECT`（`UNION` は枝ごと、サブクエリは見ない）。MySQL は `WHERE flag` を `flag <> 0` と出力するため、これも拒否される。式の型が分からないと見つけられないもの（数に `UPPER()` など）は検出せず、統合テストにも出ていない（検査を広げる方針と、14〜18 の実機の結果は 21 節、B-115）。DO ブロックで包んで失敗を警告にする案は、出力が読みにくく、ダンプ時に警告が出せないため採らなかった。ビューの名前は、テーブル・インデックスと同じ名前空間なので、衝突したら出力しない。MySQL 8.4 の実機の `SHOW CREATE VIEW` を PostgreSQL 14 / 17 / 18 にリストアして、行が一致することを確かめた（`TestPostgresViews`）。
 - **巨大テーブルの主キー範囲による分割出力**（ファイル名末尾に番号を足す）。
 - **大規模データ向けのストリーム処理**。【実装】キーのあるテーブルは B-044 で対応した。`source.EachRow` が行を 1 行ずつ渡し、`Writer.NewRowWriter` が行を受けて、ファイルが要るたびに dump の `open` を呼ぶ（`datafile.Stream` が INSERT とファイルの区切りを行の内容だけで決める）。`--rows-per-file` のときの部品の名前は総数に依存するので、一時ファイルに書き、テーブルの終わりでリネーム先を決める。出力はバイト単位で変わらない。
   - 【実装】キーなしテーブルは B-045 で外部ソートにした（`internal/extsort`）。キーは各セルの MySQL リテラルをカンマでつないだ文字列（従来と同じ。バイト順）、値は行を直列化したもの。メモリ上限（`--sort-memory`、既定 64MiB）まで集めて並べ替え、超えたら並べ替え済みの塊を一時ファイルに書き、最後に k 路マージで返す（塊が 64 を超えるときは 64 本ずつ多段にマージする）。一時ファイルは出力ディレクトリ内の `.mysqldance-sort-NNNN.tmp`（`--file-mode` と同じモード）で、マージし終えた塊からすぐ消し、失敗・中断時は `stage.discard`、KILL で残ったものは次の実行の `sweepTemps` が消す。【判断】一時ファイルを出力ディレクトリに置くのは、出力と同じファイルシステムで、掃き出しの仕組みを共有できるため。【判断】全行を読み終えてから 1 行目を書くので、キーなしテーブルは先頭の出力が遅い（ストリームではない）。100 万行（1 行約 200 バイト）の実機測定は、上限 16MiB でライブヒープのピークが約 26MB（行を保持すると数百 MB）。
@@ -1672,3 +1672,118 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - **キー**: 標準ルール集が使うキーは全て B-176 が読める（`required`・`commits` は使われていない）。版を上げて未対応のキーが現れたら、読み込みがキー名つきのエラーになる（`TestParseDefaultUnsupportedKeyIsAnError`）。
 - **ライセンス**: gitleaks は MIT。`THIRD_PARTY_LICENSES` に、取得するファイルと同じ版のライセンス全文を置き、GoReleaser のアーカイブとコンテナ（`/licenses/mysqldance/`）に含める。版を上げるときは、そのタグの `LICENSE` に差し替える。
 - **確認していないこと**: 標準ルールの正規表現を RE2 で当てた結果が gitleaks 本体と同じになるか（20.4 と同じ）。
+
+## 21. PostgreSQL 向けのビューの静的検査の方針（B-115）
+
+確認日: 2026-11-29。コードは変えていない。11 節の B-064（PostgreSQL 向けのビュー）の続きで、**「式の型を推論せず、形ごとに検査を足す」と決めた**ことと、その根拠の実機の結果を書く。形ごとの実装は B-217 / B-218 / B-219 / B-220。
+
+### 21.1 確かめ方
+
+- サーバー: PostgreSQL 14.25 / 15.20 / 16.16 / 17.12 / 18.7（公式イメージ `postgres:14` 〜 `postgres:18`）、MySQL 8.4.13（`mysql:8.4`）。
+- 表（PostgreSQL 側。MySQL 側は同じ列を `int` / `tinyint(1)` / `text` で作り、`t.gen` だけ `int generated always as (a+1) virtual`、PostgreSQL 側には出力されないので無い）:
+
+  ```sql
+  create table "t"   ("id" int primary key, "a" int, "b" int, "name" text, "flag" boolean);
+  create table "u"   ("id" int primary key, "t_id" int, "a" int, "flag" int, "ok" boolean, "gen" int);
+  create table "two" ("a" int, "b" int, "x" int, primary key ("a", "b"));
+  create table "uq"  ("id" int not null unique, "x" int);
+  create view  "v_flag" as select "t"."id" as "id", "t"."flag" as "active" from "t";
+  ```
+
+  `t.flag` は `TINYINT(1)` から来る boolean 列、`u.flag` は同じ名前の整数列、`u.gen` は `t.gen`（生成列）と同じ名前の普通の列、`v_flag.active` は boolean 列をそのまま出すビューの列。
+- 形ごとの本文は、MySQL 8.4 が `sql_mode = ''`（`ONLY_FULL_GROUP_BY` なし）で作ったビューの `SHOW CREATE VIEW` の本文（`FROM` の結合の括弧、`CASE` の括弧、`WHERE flag` の `(0 <> flag)` を含む）。それを `convertPostgresView` が出す形（引用符を `"` に、`_utf8mb4` を外す）に直して、`CREATE VIEW` を 5 つの版で流した。70 の形のうち 3 つは MySQL 自身が作れない（21.2）ので除き、**67 の形**を見た。
+- 「今の判断」は、同じ本文を `convertPostgresView` に通して得た（拒否か出力か）。
+- **結果は 67 の形すべてで、14〜18 の 5 つの版が同じ**（受理か拒否かも、エラーの文言も）。版によって違う形は無かった。PostgreSQL が受理するのは 32、拒否するのは 35。今の判断と PostgreSQL が食い違うのは 37 で、受理されるのに拒否している形が 13、拒否されるのに出力している形が 24。
+
+### 21.2 MySQL について分かったこと（B-217 などの前提を直す）
+
+- **`HAVING` は、`SELECT` 句に出ていない列を読めない**（`Unknown column 't.b' in 'having clause'`。`sql_mode` が空でも同じ）。`HAVING` の列は、`SELECT` 句にそのままある列か、`GROUP BY` の列か、別名だけである。したがって、`GROUP BY` に入っていない列が `HAVING` に出るのは、`SELECT` 句にも同じ列があるときだけで、その列は今の `SELECT` 句の検査がすでに拒否する（h1）。`HAVING` に固有の穴は別のところにある: MySQL は別名の参照を別名のまま（`having (`n` > 1)`）出力し、PostgreSQL は `HAVING` で別名を読めない（h7）。
+- **`ORDER BY` は、`GROUP BY` に入っていない列を読める**（MySQL はビューを作れる）。PostgreSQL は拒否する（o1）。
+- **`WHERE flag`（boolean 列を条件に使う）は、MySQL が `(0 <> flag)` と出力する**。PostgreSQL は `integer <> boolean` で拒否するので、boolean 列と分かっている限りビューは出力できない（b1。今の検査も拒否する）。別のビュー経由の列（`where (0 <> v_flag.active)`）も同じ形で拒否されるが、今は見つけない（v5）。`CASE WHEN flag THEN ...` の条件は `flag` のまま出力され、PostgreSQL は受理する（c3）。
+- 結合は `from (`t` join `u` on(...))` と括弧で包んで出力される。別名つきのテーブルは `` `t` `x` ``。
+
+### 21.3 実機の結果
+
+表の「形」の後ろの記号は、実験の形の通し番号（再現の目安）。エラーの文言は 14〜18 で同じ。
+
+**(1) 拒否が確かで、今も拒否している形（B-064 の拒否の根拠）**
+
+| 形 | PostgreSQL のエラー | 今 |
+| --- | --- | --- |
+| boolean 列と数の比較（b2 `flag = 1`、b3 `flag <> 0`、b1 `0 <> flag`） | `operator does not exist: boolean = integer` / `boolean <> integer` / `integer <> boolean` | 拒否 |
+| boolean 列の算術（n7 `flag + 1`） | `operator does not exist: boolean + integer` | 拒否 |
+| 生成列を読む（n4。PostgreSQL 側に列が無い） | `column t.gen does not exist` | 拒否 |
+| `SELECT` 句の列が `GROUP BY` に無い（h1、a3、a6 主キーの一部だけ、a7 `UNIQUE` だけ、a9 片方のテーブルの主キーだけ、e5 式に入った列が `GROUP BY` に無い） | `column "x" must appear in the GROUP BY clause or be used in an aggregate function` | 拒否 |
+
+**(2) 受理されるのに、今は拒否している形（13。出力に直す）**
+
+| 形 | 理由（今の拒否の原因） |
+| --- | --- |
+| a1 別名つきテーブルの主キーでの `GROUP BY`（`from t x group by x.id` で `x.a` を読む）、a2 別名つきの 2 つのテーブル、a10 別名が別のテーブルの名前と同じ | 別名のあるビューでは主キーの免除をしない |
+| e1 `UPPER(t.name)`、e2 `t.a + 1`、e4 `COALESCE(t.a, 0)`、e6 `CASE WHEN t.a > 1 ...`（すべて `group by t.name` / `t.a`）、e8 `UNION` の後ろの枝の `u.a + 1`（`group by u.a`） | `GROUP BY` に同じ文字列が無い式は、グループ化されていない列とみなす |
+| n1 整数列 `u.flag + 1`、n2 `u.flag = 1`、n5 別名 `x.flag + 1`（`from u x`）、n6 `SUM(u.flag)`、n3 他のテーブルの生成列と同じ名前の列 `u.gen` | boolean 列・生成列を列名だけで判定する |
+
+**(3) 拒否されるのに、今は出力している形（24。拒否を足す、または型が要る）**
+
+| 形 | PostgreSQL のエラー | 項目 |
+| --- | --- | --- |
+| o1 `ORDER BY` が `GROUP BY` に無い列 | `column "t.b" must appear in the GROUP BY clause or be used in an aggregate function` | B-217 |
+| h7 `HAVING` が別名を読む | `column "n" does not exist` | B-217 |
+| c1、c2 `CASE` の枝の boolean 列と整数（`then t.flag else 1`、`then 1 else t.flag`） | `CASE types integer and boolean cannot be matched`（順序で `boolean and integer`） | B-218 |
+| u1、u2、u4、u6 `UNION` の同じ位置の boolean 列と整数（列、リテラル、`u.flag` のように名前が boolean 列と同じ整数列） | `UNION types boolean and integer cannot be matched`（順序で `integer and boolean`） | B-218 |
+| k1、k3、k4、k5 列同士の比較で boolean 列と整数列（`on t.flag = u.flag`、`where t.flag = t.a`、`t.flag <> u.a`、`u.a = t.flag`） | `operator does not exist: boolean = integer` など | B-218 |
+| v1、v2、v4、v5 別のビューを通した boolean 列（`v_flag.active = 1`、`+ 1`、`SUM(...)`、`(0 <> v_flag.active)`） | `operator does not exist: boolean = integer`、`boolean + integer`、`function sum(boolean) does not exist`、`integer <> boolean` | B-218 |
+| x1 `UPPER(整数列)`、x6 `SUBSTR(整数列, 1, 2)`、x2 `text列 + 1`、x5 `text列 = 1`、x9 `text列 = 整数列`、x7 `SUM(text列)`、x3 `整数列 = 'x'`、x4 `COALESCE(整数列, 'x')` | `function upper(integer) does not exist`、`function substr(integer, integer, integer) does not exist`、`operator does not exist: text + integer` / `text = integer`、`function sum(text) does not exist`、`invalid input syntax for type integer: "x"` | なし（型が要る。21.4） |
+
+**(4) 受理されて、今も出力している形（新しい検査が拒否してはいけない形）**: h2 `HAVING` が `GROUP BY` の列、h3 `HAVING` の列が主キーに従属、h4 `HAVING` が集約、o2 `ORDER BY` が `GROUP BY` の列、o3 `ORDER BY` の列が主キーに従属、o4 `ORDER BY` が集約、o5 `ORDER BY` が集約の別名、c3 `CASE WHEN flag`、c4 両方の枝が boolean 列、u3 `UNION ALL` が boolean 列同士、u5 整数列同士、k2 boolean 列同士の比較、v3 ビューの boolean 列を選ぶだけ、a4 別名なしの 2 つのテーブルの主キー、a5 複合主キー全部、a8 `LEFT JOIN` の主キー、e3 `SELECT UPPER(c)` と `GROUP BY UPPER(c)`、e7 `SELECT (a+1)` と `GROUP BY (a+1)`、x8 `整数列 = '1'`（`'1'` は整数に解釈される）。
+
+### 21.4 方針: 型を推論せず、形ごとに検査を足す
+
+- **推論しない理由**: ビューのトークン列（`viewTok`）だけでは、名前の解決も式の型も確かでない。推論器は SQL の文法をかなり読むことになり、1 項目に収まらない。実機の結果（21.3 (3) の x 系）では、型が要る形は、境界が広い（関数の引数の型、リテラルと列の組み合わせ、`CASE` / `UNION` の合流）。
+- **判断の規則**:
+  1. **拒否する**: 列がどのテーブル（またはビュー）のどの列かを解決でき、PostgreSQL 14〜18 が拒否することを実機で確かめた形。理由つきの警告にして、ビューを出力しない（今の B-064 と同じ）。
+  2. **出力して、注意の警告を出す**: boolean 列と分かっていて、相手の型が分からない（関数や式）ときなど、拒否か受理か決められない形。
+  3. **出力する**: 受理されることを確かめた形（21.3 (4)）。**新しい検査は、(4) の形を拒否しない**（単体テストに入れる）。
+  4. 例外（1 つだけ）: 今の B-064 が列名だけで拒否している形で、列を解決できないとき（派生テーブル、サブクエリの別名）は、拒否のままにする。出力して PostgreSQL が拒否するとリストア全体が止まるので、B-064 が決めた「拒否する側に倒す」を、解決できない所では保つ。解決できたときだけ、受理される形を出力に直す。
+- **最後の保証**: PostgreSQL の統合テスト（`task test:integration:postgres`、14〜18）で、出力したビューが実際に作れることを確かめる。B-217 〜 B-220 は、受け入れ条件に、実装した形を 21.3 の表から選んで統合テストに入れることを含める（拒否する形は、生のビューが PostgreSQL に拒否されることも確かめる。PostgreSQL の版が変わったときに根拠が崩れるのに気づくため）。
+- **残る穴**: 21.3 (3) の x 系（型が要る形）は、検出せず出力するので、PostgreSQL が復元時に拒否してリストアを止めうる。B-064 から変わらない（11 節）。MySQL が受理して PostgreSQL が受理しない形は、これで尽きるわけではない。
+
+### 21.5 形ごとの判断
+
+| 形 | 判断 | 理由 | 確かめた版 | 項目 |
+| --- | --- | --- | --- | --- |
+| `ORDER BY` の、`GROUP BY` に無い列（o1）。主キーの全部が `GROUP BY` にあるテーブルの列は除く（o3） | 拒否 | MySQL は列を修飾名で出力する。主キーの免除は `SELECT` 句と同じ規則で決められる | 14〜18 | B-217 |
+| `ORDER BY` の別名・集約（o4、o5） | 出力 | 受理される | 14〜18 | B-217 |
+| `HAVING` が、修飾名でない識別子（別名）を読む（h7） | 拒否 | MySQL は列を修飾名で出力するので、`HAVING` の中の単独の識別子は別名。PostgreSQL は `HAVING` で別名を読めない | 14〜18 | B-217 |
+| `HAVING` の、`GROUP BY` に無い列（h1） | 追加なし | `SELECT` 句にも同じ列があり、`SELECT` 句の検査が拒否する。`SELECT` 句に無い列は MySQL が受け付けない（21.2） | 14〜18 | — |
+| `CASE` の枝、`UNION` の同じ位置、列同士の比較で、片方が boolean 列と解決でき、もう片方が数のリテラルか boolean でない列 | 拒否 | 14〜18 が拒否する | 14〜18 | B-218 |
+| 同じで、もう片方が関数や式（型が分からない） | 出力して注意 | 推論しない | — | B-218 |
+| boolean 列をそのまま出すビューの列（`v_flag.active`）を、boolean 列と同じに扱う | 拒否 | ビューの出力列が表の boolean 列の別名なら、その列は boolean（MySQL の出力にある）。ビューの出力列が式なら型が分からないので、出力 | 14〜18 | B-218 |
+| 別名つきテーブルの主キーで `GROUP BY` している列（a1、a2、a10） | 出力（`GROUP BY` の注意はそのまま） | 別名を表に解決して、主キーの免除を当てる | 14〜18 | B-219 |
+| 式の中の列が全部 `GROUP BY` にある（または定数だけの）`SELECT` 句の式（e1、e2、e4、e6、e8） | 出力 | 受理される。式の中に集約・サブクエリがあるものは今のまま | 14〜18 | B-219 |
+| 主キーの一部だけ、`UNIQUE` だけ、片方のテーブルの主キーだけ（a6、a7、a9） | 拒否のまま | 拒否される | 14〜18 | — |
+| boolean 列・生成列を解決した結果が、boolean でも生成でもない（n1、n2、n3、n5、n6） | 出力 | 受理される | 14〜18 | B-220 |
+| 解決した列が boolean 列・生成列（n4、n7） | 拒否のまま | 拒否される | 14〜18 | B-220 |
+| 列を解決できない（派生テーブルなど）で、名前が boolean 列・生成列と同じ | 拒否のまま（21.4 の例外） | 出力して拒否されるとリストアが止まる | — | B-220 |
+| 型が要る形（x 系） | 出力（検出しない） | 推論しない。21.4 の「残る穴」 | 14〜18 | — |
+
+### 21.6 共通の部品（`FROM` の別名とテーブルの対応）
+
+- **置き場所**: `internal/writer/postgresview_scope.go`（新しいファイル）。B-220 で作り、B-218・B-219 が使う。B-217 の `ORDER BY` の検査も、同じ部品の上に作る（別名のあるビューを今のまま過剰に拒否しないため）。
+- **中身**: 1 つの `SELECT`（`UNION` の 1 つの枝）の、深さ 0 の `FROM` と `JOIN` から、「修飾子（別名、なければテーブル名）→ テーブル名」を作る。MySQL は `from (`t` join `u` on(...))` と括弧で包み、別名つきは `` `t` `x` `` と出力する。派生テーブル（`(select ...)` `x`）とサブクエリの中は解決しない（解決できない印をつける）。`UNION` の枝とサブクエリは、それぞれ別の対象にする。
+- **環境**: `pgViewEnv` の `BoolCols` / `NotOut`（名前の集合）を、テーブルごとの列の属性（boolean、生成列）に置き換える。解決できないときの例外（21.4）のために、名前の集合も残す。B-218 のために、ビューごとの出力列の属性（boolean 列をそのまま出しているか）を足す。ビューは依存の順に変換するので、読む側のビューを変換するときには、読まれるビューの属性が決まっている。
+- SQLite 向けのビュー（`sqliteview.go`）には関係しない。
+
+### 21.7 B-217 〜 B-220 への反映
+
+- **B-217**: 概要を、21.2 に合わせて直す。`HAVING` の `GROUP BY` に無い列は、MySQL では `SELECT` 句の列だけで、今の検査が拒否する。足すのは、`ORDER BY` の列（o1）と、`HAVING` が別名を読む形（h7）。
+- **B-218**: 依存に B-220 を足す（部品を使う）。ビュー経由の形に、条件に使う（`(0 <> v_flag.active)`、v5）を足す。
+- **B-219**: 依存に B-220 を足す（部品を使う）。
+- **B-220**: 部品を作ること、列を解決できないときは今のとおり拒否することを足す。
+
+### 21.8 確認していないこと
+
+- PostgreSQL 13 以前、19 以降。ビューを作れるかだけを見た。行の結果が MySQL と一致するかは、B-064 の `TestPostgresViews` に任せる（14 / 17 / 18）。
+- MySQL 8.4 の `SHOW CREATE VIEW` だけを見た。MySQL 8.0 / 5.7 / 5.6 と MariaDB の出力（括弧、`CASE`、別名）が同じ形かは確かめていない。
+- 形の網羅: サブクエリの中、`WITH ROLLUP`、ウィンドウ関数、`DISTINCT`、`GROUP BY` の別名と位置の指定は見ていない。型が要る形（x 系）も一部だけ。
+- 実機の確認に使ったスクリプトはリポジトリに入れていない（コードを変えない項目のため）。再現は、21.1 の表と、21.3 の形（MySQL の `SHOW CREATE VIEW` の本文を `"` に直したもの）を `CREATE VIEW` に流せばよい。
