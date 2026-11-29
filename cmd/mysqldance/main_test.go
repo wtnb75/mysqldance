@@ -127,6 +127,50 @@ func TestParseArgsExcludeTableUsageErrors(t *testing.T) {
 	}
 }
 
+func TestParseArgsNoDataTable(t *testing.T) {
+	got, err := parseArgs([]string{"--no-data-table", "db1.cache", "--no-data-table", "db2.audit.log", "-o", "out", "db1", "db2"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if want := []string{"db1.cache", "db2.audit.log"}; !reflect.DeepEqual(got.NoDataTables, want) {
+		t.Errorf("NoDataTables = %q, want %q", got.NoDataTables, want)
+	}
+	// Without the flag the list is nil, so the options are as before.
+	got, err = parseArgs([]string{"-o", "out", "db1"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if got.NoDataTables != nil {
+		t.Errorf("NoDataTables = %q, want nil", got.NoDataTables)
+	}
+}
+
+func TestParseArgsNoDataTableUsageErrors(t *testing.T) {
+	for _, spec := range []string{"", "cache", ".cache", "db.", "."} {
+		var stderr bytes.Buffer
+		_, err := parseArgsTo([]string{"--no-data-table", spec, "-o", "out", "db1"}, noEnv, &stderr)
+		if !errors.Is(err, errUsage) {
+			t.Errorf("--no-data-table %q: err = %v, want errUsage", spec, err)
+		}
+		if !strings.Contains(stderr.String(), "--no-data-table") || !strings.Contains(stderr.String(), spec) {
+			t.Errorf("--no-data-table %q: stderr does not name the flag and the value:\n%s", spec, stderr.String())
+		}
+	}
+}
+
+func TestParseArgsNoDataTableAndExcludeTableConflict(t *testing.T) {
+	var stderr bytes.Buffer
+	_, err := parseArgsTo([]string{"--exclude-table", "db1.t", "--no-data-table", "db1.t", "-o", "out", "db1"}, noEnv, &stderr)
+	if !errors.Is(err, errUsage) {
+		t.Fatalf("err = %v, want errUsage", err)
+	}
+	for _, want := range []string{"--exclude-table", "--no-data-table", "db1.t"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
 func TestParseArgsCaseSafeNames(t *testing.T) {
 	for _, target := range []string{"mysql", "sqlite", "postgres"} {
 		got, err := parseArgs([]string{"--target", target, "--case-safe-names", "-o", "out", "db1"}, noEnv)

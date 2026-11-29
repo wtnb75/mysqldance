@@ -34,21 +34,58 @@ func (e excludeSet) has(db, table string) bool {
 	return e[db][table]
 }
 
+// The names of the two lists of tables, as the errors about a spec say them.
+const (
+	excludeLabel = "exclude table"
+	noDataLabel  = "no-data table"
+)
+
 // checkExcludeSpecs checks the form of every spec and that its database is one
-// of dbs, without connecting. It returns the specs split into (db, table).
-func checkExcludeSpecs(specs, dbs []string) ([][2]string, error) {
+// of dbs, without connecting. It returns the specs split into (db, table). label
+// says which list the specs are from, for the errors.
+func checkExcludeSpecs(specs, dbs []string, label string) ([][2]string, error) {
 	var out [][2]string
 	for _, spec := range specs {
 		db, table, err := SplitTableSpec(spec)
 		if err != nil {
-			return nil, fmt.Errorf("exclude table: %w", err)
+			return nil, fmt.Errorf("%s: %w", label, err)
 		}
 		if !slices.Contains(dbs, db) {
-			return nil, fmt.Errorf("exclude table %q: database %q is not one of the databases to dump", spec, db)
+			return nil, fmt.Errorf("%s %q: database %q is not one of the databases to dump", label, spec, db)
 		}
 		out = append(out, [2]string{db, table})
 	}
 	return out, nil
+}
+
+// checkNoOverlap fails when a table is in both lists, spelled the same, before
+// any connection is made.
+func checkNoOverlap(exclude, noData [][2]string) error {
+	for _, sp := range noData {
+		if slices.Contains(exclude, sp) {
+			return overlapError(sp[0], sp[1])
+		}
+	}
+	return nil
+}
+
+// checkNoOverlapResolved is checkNoOverlap for the names as the catalog spells
+// them, which finds a table given in both lists with the case written differently.
+func checkNoOverlapResolved(exclude, noData excludeSet) error {
+	// Sorted, so the table the error names does not depend on the map order.
+	for _, db := range slices.Sorted(maps.Keys(noData)) {
+		for _, table := range slices.Sorted(maps.Keys(noData[db])) {
+			if exclude.has(db, table) {
+				return overlapError(db, table)
+			}
+		}
+	}
+	return nil
+}
+
+func overlapError(db, table string) error {
+	return fmt.Errorf("table %q is given to both %s and %s (--exclude-table and --no-data-table); give it to one of them",
+		db+"."+table, excludeLabel, noDataLabel)
 }
 
 // resolveExcludes checks on the server that every spec names a base table of
@@ -56,7 +93,8 @@ func checkExcludeSpecs(specs, dbs []string) ([][2]string, error) {
 // catalog has it, so the later comparison follows the server's rules for the
 // case of names (the same comparison as the catalog queries). A table that does
 // not exist and a view are errors: a mistyped name must not pass silently.
-func resolveExcludes(ctx context.Context, sdb *sql.DB, specs [][2]string, connectTimeout time.Duration) (excludeSet, error) {
+// label says which list the specs are from, for the errors.
+func resolveExcludes(ctx context.Context, sdb *sql.DB, specs [][2]string, label string, connectTimeout time.Duration) (excludeSet, error) {
 	if len(specs) == 0 {
 		return nil, nil
 	}
@@ -82,11 +120,11 @@ func resolveExcludes(ctx context.Context, sdb *sql.DB, specs [][2]string, connec
 			db, table).Scan(&name, &typ)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return nil, fmt.Errorf("exclude table %q: no such table in database %q", spec, db)
+			return nil, fmt.Errorf("%s %q: no such table in database %q", label, spec, db)
 		case err != nil:
 			return nil, err
 		case typ != "BASE TABLE":
-			return nil, fmt.Errorf("exclude table %q: it is a %s, not a base table", spec, strings.ToLower(typ))
+			return nil, fmt.Errorf("%s %q: it is a %s, not a base table", label, spec, strings.ToLower(typ))
 		}
 		if set[db] == nil {
 			set[db] = map[string]bool{}
@@ -99,6 +137,12 @@ func resolveExcludes(ctx context.Context, sdb *sql.DB, specs [][2]string, connec
 // excludes reports whether the table of the current database is left out.
 func (s *Snapshot) excludes(table string) bool {
 	return s.excluded.has(s.name, table)
+}
+
+// withoutData reports whether the table of the current database is dumped
+// without its rows.
+func (s *Snapshot) withoutData(table string) bool {
+	return s.noData.has(s.name, table)
 }
 
 // ExcludedRefs returns a warning for each view of the current database that

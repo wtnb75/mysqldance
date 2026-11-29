@@ -7,11 +7,13 @@ import (
 
 // Object is a table or view of the current database, with what the checks that
 // run before a dump need to know of it (the masking rules are checked against
-// it). Def and OrderBy are set for a base table that is not left out of the dump.
+// it). Def and OrderBy are set for a base table that is not left out of the dump
+// and is not dumped without data (NoData): no rule can name either of those.
 type Object struct {
 	Name     string
 	View     bool
 	Excluded bool
+	NoData   bool
 	Def      TableDef
 	OrderBy  []string
 }
@@ -44,6 +46,8 @@ func (s *Snapshot) Objects(ctx context.Context) (_ []Object, err error) {
 		case o.View:
 		case s.excludes(r.name):
 			o.Excluded = true
+		case s.withoutData(r.name):
+			o.NoData = true
 		default:
 			o.Def = defs[r.name]
 			// The same key Tables orders the rows by.

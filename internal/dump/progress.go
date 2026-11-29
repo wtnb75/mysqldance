@@ -146,7 +146,11 @@ func (p *progress) addTables(tables []source.TableInfo) {
 	defer p.mu.Unlock()
 	p.tables += len(tables)
 	for _, t := range tables {
-		p.approx += t.ApproxRows
+		// The rows of a table without data are never read, so they would keep
+		// the percent below 100.
+		if !t.NoData {
+			p.approx += t.ApproxRows
+		}
 	}
 }
 

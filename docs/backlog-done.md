@@ -1197,6 +1197,23 @@
   - [x] 外した表が非 InnoDB でも、ロックの要否の判断は変えない（README に書く）
   - [x] README のフラグの表と「Re-dumping and removing stale files」を更新する
 
+## B-120 [done|P3] `--no-data-table` でテーブルのスキーマだけを出力できるようにする
+- 依存: B-119
+- 概要: 表の定義は復元先に要るが、行は要らない（または出したくない）表のために、`--no-data-table DB.TABLE` を足す。指定の形と検証は B-119 と同じ。スキーマは出力し、データファイルはヘッダーだけ（行のない表と同じ形）にする。行は読まない。
+- 仕様:
+  - 前提: フラグ `--no-data-table DB.TABLE`（繰り返し指定できる。完全一致、ワイルドカードなし）。指定の解析と検証は `--exclude-table` と共通の関数（`internal/source/exclude.go` の `checkExcludeSpecs`、`resolveExcludes`、`SplitTableSpec`）を使い、存在しない表・ダンプしない DB の表・ビューは出力先に触る前に使い方のエラー（`errUsage`）にする。
+  - 前提: 同じ表を `--exclude-table` と `--no-data-table` の両方に指定したら、どちらの指定かが分かる使い方のエラーにする。
+  - 前提: 渡し方は `--exclude-table` と同じ形で、`source.Config` と `dump.Options` に `NoDataTables` を足す。`internal/dump/dump.go` の表ごとの書き出し（`r.EachRow` を呼んで `rw.Write` する所）は、この表では `EachRow` を呼ばず、データファイルは行のない表と同じ内容（ライタが `Close` したときのヘッダーだけ）になる。スキーマ、トリガー、ビュー、外部キーは今のまま出力する。`SELECT` は実行しない。
+  - 前提: ログ: `table dumped` に `data=skipped` を足し（読んだ表には出さない）、`rows` は 0。指定しない実行のログと出力は変わらない。
+  - 前提: ロックの判断（非 InnoDB の表があれば `FLUSH TABLES WITH READ LOCK`）は、この表を数えたままにする（`--exclude-table` と同じ。README に書く）。行を読まなくても、スキーマの一貫性のためにスナップショットは同じ。
+  - 前提: マスク: `--no-data-table` の表に `--mask-rules` のルールがあれば、ダンプの前にエラーにする（書いても効かない指定は打ち間違いとして拒否する。`--exclude-table` の表のルールと同じ扱い）。`--strict-columns` は、この表の列を決定の要らない列とみなす（値を出さないため）。`scan` / `scan-k` には足さない（`--exclude-table` を使う）。
+  - 前提: データファイルは出力されるので、前回のダンプのデータファイルは古いファイルにならない（行のない内容で置き換わる）。
+- 受け入れ条件:
+  - [x] 指定した表は、スキーマファイルに `CREATE TABLE` が出て、データファイルは行のない表と同じ内容になる。その表への `SELECT` は実行されない（文の記録で確かめるテスト）
+  - [x] 存在しない表・ダンプしない DB の表・ビューの指定と、同じ表を `--exclude-table` と両方に指定する場合は、出力先に触る前に使い方のエラーになる。`--mask-rules` がその表のルールを持つ場合もエラーになる
+  - [x] `table dumped` のログで、行を読まなかったこと（`data=skipped`）が分かる。指定しない実行の出力とログは変わらない
+  - [x] README のフラグの表と「Re-dumping and removing stale files」を更新する
+
 ## B-138 [done|P2] 同じ出力先への並行実行を、出力ディレクトリのロックで拒否する
 - 概要: 却下した指摘 R-012 の見直し。一時ファイルの名前は実行ごとに `.mysqldance-0001.tmp` から振り直され、開始時の `sweepTemps` は他の実行の一時ファイルも消す。実行 B が実行 A の一時ファイルを消して同じ名前で作り直すと、A の `commit` の rename が B の書きかけのファイルを A の最終名に置き、A は終了コード 0 で終わると思われる（コードを読んだ推論で、未再現）。cron の間隔より 1 回のダンプが長引くだけで起きる。出力ディレクトリに排他ロック（プロセスが終われば OS が解放する勧告ロック。Unix は `flock`、Windows は `LockFileEx`）を取り、取れなければ出力先に触る前にエラーにする。README の「同時に実行しない」は、拒否される旨に書き換える。
 - 仕様:

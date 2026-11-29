@@ -224,7 +224,7 @@ func (s *Snapshot) Tables(ctx context.Context) (_ []TableInfo, _ []Warning, err 
 		if r.typ != "BASE TABLE" || s.excludes(r.name) {
 			continue
 		}
-		ti := TableInfo{Name: r.name, Engine: r.engine, ApproxRows: r.rows}
+		ti := TableInfo{Name: r.name, Engine: r.engine, ApproxRows: r.rows, NoData: s.withoutData(r.name)}
 		for _, c := range columns[r.name] {
 			if c.generated || c.invisible {
 				ti.ListColumns = true
@@ -253,7 +253,8 @@ func (s *Snapshot) Tables(ctx context.Context) (_ []TableInfo, _ []Warning, err 
 				sqlvalue.QuoteIdent(ti.Name), ti.Engine)})
 		}
 		// A table with a key is streamed, and needs neither a sort nor scratch files.
-		if len(ti.OrderBy) == 0 && ti.ApproxRows > s.largeTableRows {
+		// A table without data is not read, so nothing is sorted.
+		if len(ti.OrderBy) == 0 && ti.ApproxRows > s.largeTableRows && !ti.NoData {
 			warnings = append(warnings, Warning{Table: ti.Name, Message: fmt.Sprintf(
 				"table %s has about %d rows, far beyond the scale this tool is designed for; "+
 					"its rows are sorted through temporary files because it has no primary key or NOT NULL unique key, which is slow for a table this large",

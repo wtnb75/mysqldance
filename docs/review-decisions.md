@@ -1891,3 +1891,24 @@
 - 却下の理由: 設計書 7.2 の手順は「日次、週次、保持数を超えたブランチの削除」で確定している。日次も同じ順で、検査の拒否は「世代を記録したあと、削除の前」に起きると README の「Failure handling」に書いてある。週次のコミットは日次の先頭から決まるので、書き換わっても同じ内容で、再実行で変わらない。消えるものはない。
 - 初出: B-225
 - 再出: 1（2 回目のレビューで再出。R-262 は過去の週の週次も force で送ることへの指摘、R-263 は同じ順序への指摘。`Push` と `Commit` にコメントがある）
+
+## R-264 `--no-data-table` の表が外部キーの親だと、子の列の変換の検査が黙って緩む
+- 対象: internal/mask/validate.go の `checkKeys`、`rowsNotOutput`
+- 指摘: 親が NoData の表だと、親の行が出力に無いのに、子の外部キー列への規則が検証を通りうる。
+- 却下の理由: 通らない。`rowsNotOutput` が親を「出力に行が無い表」として扱うので、`parentTable` が空になり、`keyError` で「parent table ... is not in the dump」のエラーになる（`--exclude-table` の親と同じ。internal/mask/domain_test.go の `TestForeignKeyParentExcludedChildIsNotSeen` と対）。安全側のエラーで、黙って緩むことはない。文面が「not in the dump」なのは `--exclude-table` と共通で、好みの問題。
+- 初出: B-120
+- 再出: 0
+
+## R-265 `--no-data-table` の表が非 InnoDB のとき、ロックの判断から外れるのではないか
+- 対象: internal/source/connect.go の `firstNonInnoDB`、README の「Excluding tables」
+- 指摘: ロックの判断が除外や読んだ行を見ていれば、MyISAM の NoData の表でロックを取らなくなる。
+- 却下の理由: `firstNonInnoDB` は `information_schema.TABLES` の全ての基底表を、`ExcludeTables` も `NoDataTables` も見ずに数える（クエリに除外の条件が無い）。NoData の表も数えるので、README の記述のとおり。
+- 初出: B-120
+- 再出: 0
+
+## R-266 `--no-data-table` の表に `Def` が無く、カタログを読む新しい処理が黙って空の表とみなす
+- 対象: internal/source/objects.go の `Objects`、internal/mask/validate.go の `rowsNotOutput`
+- 指摘: NoData の `Object` は `Def` を持たないので、`NoData` の確認を忘れた処理は、列の無い表として黙って飛ばす。
+- 却下の理由: 規則は NoData の表を指名できない（`lookupTable` が拒否）ので、列を読む理由が今は無い。`lookupTable`、`CheckStrictColumns`、`QuasiTables`、外部キーの 2 か所は、どれも `rowsNotOutput` を通す（`TestRuleOnNoDataTableIsRejected`、`TestStrictColumnsSkipsNoDataTable`、`TestCatalogTables` で確かめる）。将来の処理への推測で、今の失敗の筋道が無い。`Excluded` の表も同じ作り。
+- 初出: B-120
+- 再出: 0
