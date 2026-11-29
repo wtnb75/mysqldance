@@ -302,12 +302,15 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		}
 		cols := tableColumns(tbl)
 		c := columnOf(cols, col.Name)
-		fn, err := buildRule(e, t, c, cols, salt)
+		fn, err := buildRule(e, t, c, cols, salt, ruleSite{db: dbName, table: tbl.Name, dir: r.Dir})
 		if err != nil {
 			bad("%v", err)
 			continue
 		}
 		plan.add(dbName, tbl.Name, c, e.Spec, t.Name, fn, nil)
+		if t.OwnHits {
+			plan.markOwnHits(dbName, tbl.Name)
+		}
 		if t.Derived {
 			from, _ := e.Rule.Args["from"].(string)
 			plan.markDerived(dbName, tbl.Name, columnOf(cols, from))
@@ -627,7 +630,7 @@ func sameRule(a, b Rule, bHas bool) bool {
 
 // buildRule prepares the transform of a rule for its column. A transform that
 // is registered without a Build (tests) is checked no further.
-func buildRule(e Entry, t Transform, col Column, cols []Column, salt *Salt) (Func, error) {
+func buildRule(e Entry, t Transform, col Column, cols []Column, salt *Salt, where ruleSite) (Func, error) {
 	key, err := keyOf(t, salt, e.Rule.Domain)
 	if err != nil {
 		return nil, err
@@ -636,12 +639,19 @@ func buildRule(e Entry, t Transform, col Column, cols []Column, salt *Salt) (Fun
 		return nil, nil
 	}
 	return t.Build(BuildContext{
-		Args:    e.Rule.Args,
-		Column:  col,
-		Columns: cols,
-		Key:     key,
+		Args:     e.Rule.Args,
+		Column:   col,
+		Columns:  cols,
+		Key:      key,
+		Database: where.db,
+		Table:    where.table,
+		Dir:      where.dir,
 	})
 }
+
+// ruleSite is where a rule applies, as the catalog spells it, and the directory
+// of the rule file: what BuildContext has besides the column.
+type ruleSite struct{ db, table, dir string }
 
 // tableColumns returns the columns of a table that are in a row (the generated
 // ones are not), with their position in it.

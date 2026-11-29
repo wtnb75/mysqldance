@@ -1842,3 +1842,17 @@
 - 却下の理由: B-187 の確定した仕様が「元の列（`from`）には、ルール（`keep` でもよい）が明示されていなければならない。ルールの無い列から導くのは、マスクし忘れと見分けがつかない」。列ごとの明示を求める設計で、ワイルドカードは「ルールの無い列」の側。README の `derive` の節に、ワイルドカードは数えないと書いた。
 - 初出: B-187
 - 再出: 0
+
+## R-257 `scan_replace` だけの列が、`scan --check` で「覆われていない」と報告される
+- 対象: internal/mask/coverage.go の `transforms`（`Transform.Partial`）
+- 指摘: 規則が一致した検出は置換されるので、覆いとみなすべき。`scan_replace` だけでは `--check` を通せない。
+- 却下の理由: B-188 の確定した仕様が「B-179 は `scan_replace` を覆いとみなさない」。置換されなかった一致（許可リスト、規則に当たらない値）が残りうるので、`scan_replace` は漏れが無い保証にならない。`--check` を通すには、全体を変える変換（`fixed`、`hash_keep_shape` など）か、`keep` の判断を別に書く。README の「Unmasked findings」に書いた。
+- 初出: B-188
+- 再出: 0
+
+## R-258 `scan_replace` の `rows_hit` が、NULL でない行でなく、置換した行の数になる
+- 対象: internal/mask/plan.go の `Table`（`ownHits`）、internal/mask/scanreplace.go
+- 指摘: 他の変換と意味が違う。一致が無い自由記述の列が「matched no row」の警告になり、規則が未使用に見える。
+- 却下の理由: B-188 の確定した仕様が「`rows_hit` は、その列で 1 か所以上を置き換えた行の数。自由記述の列で一致が 1 つも無いと警告になる旨を README に書く（誤りと区別できないため）」。README の `scan_replace` の節に書いた。
+- 初出: B-188
+- 再出: 0

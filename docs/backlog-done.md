@@ -1626,6 +1626,26 @@
   - [x] README を更新する
 - 結果: `internal/mask/derive.go`（`derive`、`from` と `via`）、`ArgStringList`（`via` の引数の型）、`Transform.Derived`、`Plan.Table`（導出のルールは他のルールの後に、書き換え後の行で掛ける）。導出は `lower` / `upper` / `trim` / `sha256` / `md5` / `sha1`。ハッシュの長さは列に入るかをダンプの前に、それ以外は行を読んだときに検査する。元の列の文字集合・導出先の文字集合に入らない文字はエラー。仕様と違う点: B-171 以降は `UniqueChecked` の変換が主キー・`OrderBy` に使えるが、導出は受け入れ条件どおり主キー・`OrderBy`・外部キーの子（と親）の列を拒否した（受け入れ条件がそう書いているため。技術的に無理だからではない。許すかどうかは別項目）。元の列に `DB.TABLE.*` の keep だけではエラー（R-256）。`Coverage` は、元の列が覆われているときだけ導出の列を覆いとする（塩なしのハッシュは覆いにしない）。`rows_hit` は元の列が NULL でない行（R-253）。却下した指摘は台帳の R-253 から R-256。
 
+## B-188 [done|P2] マスク: 自由記述の中の一致した部分だけを、gitleaks 互換ルールで置き換える
+- 依存: B-166, B-176
+- 概要: コメント欄やログに混ざったメール・電話番号などを、スキャンと同じルールで見つけ、一致した部分だけを B-167 の方式で置き換える。周りの文章と、バイト長は保つ。スキャンの設定をそのままマスクに使える。
+- 仕様:
+  - ユーザーが選択: 置き換えるのは、スキャンが報告する「秘密の値」の範囲（`secretGroup` があればそのグループ、なければ最初の空でないグループ、なければ一致の全体。設計書 20.2）だけ。周りの文章とバイト長は保つ。対象は `CHAR` / `VARCHAR` / `TEXT` の列だけ。JSON のパスの葉（`BuildLeaf`）への対応は、この項目に含めず、別の項目として積む。
+  - 前提: 新しい変換 `scan_replace`（名前は変えてよいが、ルールの書式と README で一貫させる）。引数は `config`（gitleaks 互換の TOML のパス。ルールファイルのあるディレクトリからの相対。`scan.Load`）と `builtin`（組み込みのルール集の名前の並び。`scan.WithBuiltin`、`scan.BuiltinNames`）。どちらか一方を必須とし、両方・どちらも無し・知らない組み込みの名前はダンプの前にエラー。
+  - 前提: 当てるのは `Config.Scan(path, value)`（`internal/scan/scan.go`）で、`path` は `DB.TABLE.COLUMN`（`scan` と同じ。許可リストの扱いも同じ）。`Match` の秘密の値のバイトの範囲を集め、重なる・接する範囲は 1 つにまとめる。`regex` を持たない（`path` だけの）ルールの検出は、値の全体を範囲とする。
+  - 前提: 範囲ごとの置換は、`hash_keep_shape`（`internal/mask/shape.go`）と同じ方式（文字の種類と長さを保つ。範囲の部分文字列を入力に HMAC）で、鍵は `scan_replace` の名前とバージョンから導く（`DeriveKey`）。同じ元の値は、どの列・表でも同じ値になる。salt が要る（`NeedsSalt`）。`domain` は書けない（`NoDomain`）。不正な UTF-8、`utf8mb4` / `utf8mb3` / `utf8` でない文字集合の列の非 ASCII は、`hash_keep_shape` と同じくエラー。
+  - 前提: キーの列: `hash_keep_shape` と同じ（`BreaksKeys`、`UniqueChecked`。UNIQUE インデックスの列は B-168 の検査、主キー・外部キーの子の列は拒否）。
+  - 前提: `--strict-rules` の `rows_hit` は、その列で 1 か所以上を置き換えた行の数。自由記述の列で一致が 1 つも無いと「matched no row」の警告になる旨を README に書く（誤りと区別できないため）。
+  - 前提: 検出は目安で、漏れがないことの保証ではない（設計書 20.5）。置換されなかった一致（許可リストで外れたもの、規則に当たらないもの）が残る旨を README に書く。B-179 は `scan_replace` を覆いとみなさない。
+  - 前提: 正規表現を全セルに当てるので、`internal/maskbench` に計測を足し、結果を `docs/superpowers/specs/2026-11-18-mask-cost-measurement.md` に追記する（`pii` の組み込みと、標準ルール集が入った後はそれでも測る）。
+- 受け入れ条件:
+  - [x] `use: scan_replace`（`config` または `builtin`）が、秘密の値の範囲だけを同じ種類・同じバイト長の文字に置き換え、周りの文章は変えない。同じ元の値は同じ値になる（単体テスト）
+  - [x] 重なる・接する一致は 1 つの範囲にまとまり、`path` だけのルールは値の全体を置き換える。許可リストは `scan` と同じに働く
+  - [x] `config` と `builtin` の指定の誤り、型の誤り、salt が無い場合は、ダンプの前にエラーになる。UNIQUE の列の衝突は B-168 の検査で検出される
+  - [x] 決定的で、`--jobs` を問わず同じ出力になる。NULL は NULL、一致の無い値は変わらない
+  - [x] README を更新し、置換のコストを `internal/maskbench` で測って記録する
+- 結果: `internal/mask/scanreplace.go`（`scan_replace`、引数 `config` / `builtin`）。`BuildContext` に `Database` / `Table` / `Dir`、`Rules.Dir`（ルールファイルのあるディレクトリ）、`Input.Hit` と `Transform.OwnHits`（`rows_hit` を置換した行で数える）、`Transform.Partial`（B-179 の覆いとみなさない）を足した。`internal/maskbench` に `BenchmarkScanReplace`（一致なしで約 13 MB/s、1 KB で約 77 µs）を足し、結果を `2026-11-18-mask-cost-measurement.md` に追記した。JSON のパスの葉への対応は含めていない。`config` を列ごとに読み直す無駄は B-232。台帳は R-257、R-258。
+
 ## B-196 [done|P2] k の測定: 準識別子の列の組で、k の最小値と k 未満の行数を報告する
 - 依存: B-165
 - 概要: `quasi: true` の印を付けた列の組について、同じ値の組を持つ行数（k）の分布を、スナップショットの集計で数えて報告する。値は出さず、件数だけを出す。`--k N` を付けると、N 未満の行があれば 0 以外の終了コードで終わる。

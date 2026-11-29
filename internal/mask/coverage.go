@@ -77,7 +77,9 @@ func transforms(r Rule, reg *Registry) bool {
 		return false
 	}
 	t, ok := reg.Lookup(r.Use)
-	return ok && !t.NoChange
+	// A partial transform (scan_replace) changes only what it finds, so it is not a
+	// cover: what no rule describes is still in the output (B-188).
+	return ok && !t.NoChange && !t.Partial
 }
 
 // Masked reports whether a finding is covered. path is "" for a column that is
