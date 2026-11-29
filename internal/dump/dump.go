@@ -20,6 +20,7 @@ import (
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/extsort"
+	"mysqldance/internal/finding"
 	"mysqldance/internal/gitgen"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/naming"
@@ -897,21 +898,32 @@ func firstError(ctx context.Context, errs []error) error {
 }
 
 // claim checks the length of an output file name and records it in seen,
-// failing if another output file has the same name ignoring case.
+// failing if another output file has the same name ignoring case. It stops at
+// the first problem claimFindings reports.
 func claim(seen map[string]string, name, what string) error {
+	return finding.FirstError(claimFindings(seen, name, what))
+}
+
+// claimFindings is the check C15 for one output file name: every problem with
+// the name (its length, a collision with a file in seen ignoring case), in that
+// order. The name is recorded in seen unless it collides.
+func claimFindings(seen map[string]string, name, what string) []finding.Finding {
+	var out []finding.Finding
 	if len(name) > naming.MaxFileNameBytes {
-		return fmt.Errorf("output file name for %s is %d bytes, over the %d-byte limit: %s",
-			what, len(name), naming.MaxFileNameBytes, name)
+		out = append(out, finding.Finding{ID: "C15", Severity: finding.Error, Scope: finding.Table, Object: name,
+			Message: fmt.Sprintf("output file name for %s is %d bytes, over the %d-byte limit: %s",
+				what, len(name), naming.MaxFileNameBytes, name)})
 	}
 	// Escaped names are ASCII, so lower-casing is exact. With CaseSafeNames, two
 	// names that differ only in case no longer give names that differ only in case.
 	key := strings.ToLower(name)
 	if prev, ok := seen[key]; ok {
-		return fmt.Errorf("output file %s for %s collides case-insensitively with the file for %s",
-			name, what, prev)
+		return append(out, finding.Finding{ID: "C15", Severity: finding.Error, Scope: finding.Table, Object: name,
+			Message: fmt.Sprintf("output file %s for %s collides case-insensitively with the file for %s",
+				name, what, prev)})
 	}
 	seen[key] = what
-	return nil
+	return out
 }
 
 // warnTableShortened says that the table part of the data file names of a table

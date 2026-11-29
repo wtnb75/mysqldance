@@ -14,6 +14,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"mysqldance/internal/extsort"
+	"mysqldance/internal/finding"
 	"mysqldance/internal/sqlvalue"
 )
 
@@ -582,23 +583,59 @@ func (s *Snapshot) use(ctx context.Context, db string) error {
 // firstNonInnoDB describes the first base table of dbs (by database, then
 // table name) that is not InnoDB, or returns "" if there is none.
 func (s *Snapshot) firstNonInnoDB(ctx context.Context, dbs []string) (string, error) {
+	fs, err := s.nonInnoDBTables(ctx, dbs)
+	if err != nil || len(fs) == 0 {
+		return "", err
+	}
+	return fs[0].Message, nil
+}
+
+// engineRow is a base table with its storage engine.
+type engineRow struct{ schema, table, engine string }
+
+// nonInnoDBFindings is the check C06: a finding for every table of rows whose
+// engine is not InnoDB, in the order of rows. The message describes the table
+// the way the lock's explanation does.
+func nonInnoDBFindings(rows []engineRow) []finding.Finding {
+	var out []finding.Finding
+	for _, r := range rows {
+		if strings.EqualFold(r.engine, "InnoDB") {
+			continue
+		}
+		out = append(out, finding.Finding{ID: "C06", Severity: finding.Info, Scope: finding.Table, Object: r.schema + "." + r.table,
+			Message: fmt.Sprintf("table %s.%s (%s)", sqlvalue.QuoteIdent(r.schema), sqlvalue.QuoteIdent(r.table), r.engine)})
+	}
+	return out
+}
+
+// nonInnoDBTables returns a finding for every base table of dbs, by database and
+// then table name, that is not InnoDB.
+func (s *Snapshot) nonInnoDBTables(ctx context.Context, dbs []string) ([]finding.Finding, error) {
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(dbs)), ",")
 	args := make([]any, len(dbs))
 	for i, db := range dbs {
 		args[i] = db
 	}
-	var schema, name, engine string
-	err := s.conn.QueryRowContext(ctx,
+	rows, err := s.conn.QueryContext(ctx,
 		"SELECT TABLE_SCHEMA, TABLE_NAME, ENGINE FROM information_schema.TABLES"+
 			" WHERE TABLE_SCHEMA IN ("+marks+") AND TABLE_TYPE = 'BASE TABLE' AND UPPER(ENGINE) <> 'INNODB'"+
-			" ORDER BY TABLE_SCHEMA, TABLE_NAME LIMIT 1", args...).Scan(&schema, &name, &engine)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
+			" ORDER BY TABLE_SCHEMA, TABLE_NAME", args...)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return fmt.Sprintf("table %s.%s (%s)", sqlvalue.QuoteIdent(schema), sqlvalue.QuoteIdent(name), engine), nil
+	defer func() { _ = rows.Close() }()
+	var found []engineRow
+	for rows.Next() {
+		var r engineRow
+		if err := rows.Scan(&r.schema, &r.table, &r.engine); err != nil {
+			return nil, err
+		}
+		found = append(found, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nonInnoDBFindings(found), nil
 }
 
 // closeTimeout bounds the ROLLBACK in Close. It is a variable for tests.

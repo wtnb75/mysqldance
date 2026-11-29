@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 
+	"mysqldance/internal/finding"
 	"mysqldance/internal/sqlvalue"
 )
 
@@ -213,14 +215,14 @@ func viewDefinitions(ctx context.Context, conn *sql.Conn, schema string, views [
 		if err := rows.Scan(&name, &def); err != nil {
 			return nil, nil, err
 		}
-		// An account without SHOW VIEW sees an empty definition. Reading it as
-		// "no references" would silently order the views wrongly.
-		if !def.Valid || def.String == "" {
-			return nil, nil, fmt.Errorf("the definition of view %s is not visible (SHOW VIEW privilege)", sqlvalue.QuoteIdent(name))
-		}
 		defs[name] = def.String
 	}
 	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	// An account without SHOW VIEW sees an empty definition. Reading it as
+	// "no references" would silently order the views wrongly.
+	if err := finding.FirstError(viewDefinitionFindings(defs)); err != nil {
 		return nil, nil, err
 	}
 	// The databases to look for in the definitions. A schema without views has
@@ -232,6 +234,21 @@ func viewDefinitions(ctx context.Context, conn *sql.Conn, schema string, views [
 		}
 	}
 	return viewRefs(defs, schema, views), viewForeignRefs(defs, schema, views, schemas), nil
+}
+
+// viewDefinitionFindings is the check C04: a finding for every view of defs
+// (name -> VIEW_DEFINITION) whose definition is empty, sorted by view name.
+func viewDefinitionFindings(defs map[string]string) []finding.Finding {
+	var out []finding.Finding
+	for _, name := range slices.Sorted(maps.Keys(defs)) {
+		if defs[name] != "" {
+			continue
+		}
+		out = append(out, finding.Finding{ID: "C04", Severity: finding.Error, Scope: finding.Table, Object: name,
+			Message:   fmt.Sprintf("the definition of view %s is not visible (SHOW VIEW privilege)", sqlvalue.QuoteIdent(name)),
+			Recommend: []string{"grant SHOW VIEW on the view"}})
+	}
+	return out
 }
 
 // schemaNames returns the names of all databases of the server.

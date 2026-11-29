@@ -1,16 +1,5 @@
 # Backlog
 
-## B-121 [ready|P3] ダンプの判定を「全部を返す関数」と「先頭を返す包み」に分ける
-- 概要: `mysqldance check`（設計書 13 節）の実装の 1 つ目（13.9 の 1）。検査は問題を全部挙げ、ダンプは最初の 1 つで止まる。判定を共有するため、`Finding` の型を足し、既存の判定（`checkTableType`、`checkAllColumnsVisible`、`firstNonInnoDB`、ビューの定義の可視性、ファイル名の長さと衝突）を、結果の列を返す関数と、先頭を返す包みに分ける（13.7 の表）。動作は変えない。
-- 仕様:
-  - 前提: `Finding` 型は新しいパッケージ `internal/finding` に置く（型だけで、ほかのパッケージに依存しない。`internal/source` と `internal/dump` の両方から使え、後の `check` も同じ型を使う。`source` が `check` を import すると循環するため）。欄は設計書 13.5 のとおり: `ID`（`C05` など）、`Severity`（`error` / `warn` / `info` / `ok` / `unknown`）、`Scope`（`server` / `database` / `table` / `column`）、`Object`、`Message`、`Recommend`（文字列の並び）。
-  - 前提: 分ける対象と、結果の列を返す関数の置き場所（13.7 の表。関数名は実装時に決める）: C07 `checkTableType`（`internal/source/catalog.go`）、C05 `checkAllColumnsVisible`（同）、C06 `firstNonInnoDB`（`internal/source/connect.go`。「最初の 1 つ」を「全部」にした版）、C04 ビューの定義が読めるか（`Snapshot.Views`、`internal/source/catalog.go`）、C15 ファイル名の長さと大文字小文字の衝突（`internal/dump/dump.go` の `claim`）。ダンプは「`error` の結果があれば、その先頭の `Message` をエラーにして返す」包みを使い、今のエラーの文言を変えない。
-  - 前提: 動作と出力は変えない。包みが返すエラーの文言（`errors.Is` / `errors.As` で見られる型を含む）が今と同じであることを、既存のテストで確かめる。検査（`check`）の本体は B-122 以降。
-- 受け入れ条件:
-  - [ ] `internal/finding` に `Finding` が定義され、C04・C05・C06・C07・C15 の判定が、結果の列を返す関数と、先頭を返す包みに分かれる。ダンプは包みを使う
-  - [ ] ダンプの出力、エラーの文言、既存のテストは変わらない（`task test` と、`internal/source` を変えたので `task test:integration`）
-  - [ ] 新しい関数それぞれに、複数の問題を全部返すことの単体テストがある
-
 ## B-122 [todo|P3] `mysqldance check` の骨組みを作る
 - 依存: B-121
 - 概要: 設計書 13.9 の 2。`check` サブコマンドを足し、接続、C01（版と方言）、C02（TLS）、C14（対象 DB）、表と JSON Lines の出力、終了コード（13.5）を実装する。検査が読み取りだけであること（13.6）のテストを同時に入れる。
@@ -698,6 +687,7 @@
 ## B-118 [done|P3] `utf8mb4` に変換できない文字が `?` に化けるかを調べる
 ## B-119 [done|P2] `--exclude-table` でテーブルを出力から外せるようにする
 ## B-120 [done|P3] `--no-data-table` でテーブルのスキーマだけを出力できるようにする
+## B-121 [done|P3] ダンプの判定を「全部を返す関数」と「先頭を返す包み」に分ける
 ## B-138 [done|P2] 同じ出力先への並行実行を、出力ディレクトリのロックで拒否する
 ## B-139 [done|P2] リポジトリに LICENSE を置く
 ## B-140 [done|P2] 本物の `mysql` クライアントで復元する統合テストを足す
