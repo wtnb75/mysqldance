@@ -591,6 +591,12 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）
 
+## B-228 [todo|P3] 調査: 古い git（2.7 から 2.47 未満）で `internal/gitgen` が動くかを実機で確かめる
+- 依存: B-223
+- 概要: B-223 の README は、git 2.47.3 だけで確かめ、`git remote get-url`（2.7）などから最低バージョンを 2.7 と見込んでいる。Docker で古い git（2.7 に近いもの、2.20、2.25 など）を入れ、`internal/gitgen` と `internal/dump` の git のテストを流して、動く最低のバージョンを確かめる。結果で README の「Requirements」を直す。落ちるところが見つかったら、直す項目は別に積む。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
