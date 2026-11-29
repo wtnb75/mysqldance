@@ -29,6 +29,12 @@ type Options struct {
 	// managed ones with the newest names. The older ones are deleted after the
 	// day is recorded. Zero keeps every branch.
 	KeepDaily int
+	// KeepWeekly, when above zero, makes a weekly branch for the ISO week of the
+	// day (a copy of the day's tree) and is the number of weekly branches to keep:
+	// the managed ones with the newest names. The older ones are deleted. Zero
+	// makes no weekly branch and leaves the existing ones alone. Push sends the
+	// weekly branches only when it is above zero.
+	KeepWeekly int
 	// Now is the clock that names the generation; nil means time.Now. The value
 	// is used in UTC.
 	Now func() time.Time

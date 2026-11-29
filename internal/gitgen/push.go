@@ -7,19 +7,28 @@ import (
 )
 
 // Push sends the generation branches the remote lacks, or has at another
-// commit, and returns their names in order. It never forces: a remote branch
-// that is not an ancestor of the local one is an error, not an overwrite. A run
-// that failed to push leaves the local generations whole, and the next run
-// sends them, since they are still missing on the remote.
+// commit, and returns their names in order. A daily branch is never forced: a
+// remote one that is not an ancestor of the local one is an error, not an
+// overwrite. A weekly branch is cut again from the root while its week goes on,
+// so it is sent with force; it is sent only when o.KeepWeekly is above zero, and
+// only managed names are ever forced. A run that failed to push leaves the local
+// generations whole, and the next run sends them, since they are still missing on
+// the remote.
 func Push(ctx context.Context, o Options) ([]string, error) {
 	r := repo{o.Dir}
 	remote := o.remote()
 
-	local, err := branchTips(ctx, r, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/daily")
+	kinds := []string{"refs/heads/daily"}
+	patterns := []string{"refs/heads/daily/*"}
+	if o.KeepWeekly > 0 {
+		kinds = append(kinds, "refs/heads/weekly")
+		patterns = append(patterns, "refs/heads/weekly/*")
+	}
+	local, err := branchTips(ctx, r, append([]string{"for-each-ref", "--format=%(objectname) %(refname)"}, kinds...)...)
 	if err != nil {
 		return nil, err
 	}
-	have, err := branchTips(ctx, r, "ls-remote", "--heads", remote, "refs/heads/daily/*")
+	have, err := branchTips(ctx, r, append([]string{"ls-remote", "--heads", remote}, patterns...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +44,13 @@ func Push(ctx context.Context, o Options) ([]string, error) {
 	}
 	args := []string{"push", "-q", remote}
 	for _, name := range send {
-		args = append(args, "refs/heads/"+name+":refs/heads/"+name)
+		// Only a weekly branch is forced: it is cut again from the root as its week
+		// goes on, and one machine writes to the remote (review R-262).
+		spec := "refs/heads/" + name + ":refs/heads/" + name
+		if IsWeeklyBranch(name) {
+			spec = "+" + spec
+		}
+		args = append(args, spec)
 	}
 	if _, err := r.git(ctx, args...); err != nil {
 		return nil, err

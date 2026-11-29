@@ -393,6 +393,13 @@ rules for sensitive data). They count only as the first argument.
                              older ones (1 or more; today's counts). With
                              --git-push, those deleted in this run are deleted
                              from the remote too. Needs --git-commit
+      --keep-weekly M        also keep one generation for each ISO week: the
+                             branch weekly/YYYY-Www, the last dump of the week.
+                             Keeps the M newest and deletes the older ones (1 or
+                             more; this week counts). With --git-push, weekly
+                             branches are sent with force and those deleted in
+                             this run are deleted from the remote too. Needs
+                             --git-commit
       --log-level LEVEL      debug, info, warn or error (default info). Logs go
                              to standard error
       --log-format FORMAT    text or json (default text)
@@ -413,7 +420,7 @@ rules for sensitive data). They count only as the first argument.
 		gitMessage, gitRemote                    string
 		fileMode, dirMode                        string
 		sortMemory                               string
-		port, jobs, keepDaily                    int
+		port, jobs, keepDaily, keepWeekly        int
 		rowsPerInsert, rowsPerFile               uint64
 		maxInsertBytes                           int
 		lockTimeout                              time.Duration
@@ -462,6 +469,7 @@ rules for sensitive data). They count only as the first argument.
 	fs.BoolVar(&gitPush, "git-push", false, "")
 	fs.StringVar(&gitRemote, "git-remote", "", "")
 	fs.IntVar(&keepDaily, "keep-daily", 0, "")
+	fs.IntVar(&keepWeekly, "keep-weekly", 0, "")
 	fs.StringVar(&logLevel, "log-level", "info", "")
 	fs.StringVar(&logFormat, "log-format", "text", "")
 	fs.BoolVar(&showVersion, "version", false, "")
@@ -482,8 +490,11 @@ rules for sensitive data). They count only as the first argument.
 	}
 	// 0 is a value the user can give, and an invalid one, so "not given" is told
 	// from it by visiting the flags that were set.
-	keepDailyGiven := false
-	fs.Visit(func(f *flag.Flag) { keepDailyGiven = keepDailyGiven || f.Name == "keep-daily" })
+	keepDailyGiven, keepWeeklyGiven := false, false
+	fs.Visit(func(f *flag.Flag) {
+		keepDailyGiven = keepDailyGiven || f.Name == "keep-daily"
+		keepWeeklyGiven = keepWeeklyGiven || f.Name == "keep-weekly"
+	})
 	usage := func(format string, a ...any) (dump.Options, error) {
 		_, _ = fmt.Fprintf(stderr, "mysqldance: "+format+"\n", a...)
 		fs.Usage()
@@ -521,6 +532,10 @@ rules for sensitive data). They count only as the first argument.
 	case keepDailyGiven && keepDaily < 1:
 		// Zero would delete every generation, including today's.
 		return usage("--keep-daily must be 1 or more, not %d", keepDaily)
+	case keepWeeklyGiven && !gitCommit:
+		return usage("--keep-weekly needs --git-commit")
+	case keepWeeklyGiven && keepWeekly < 1:
+		return usage("--keep-weekly must be 1 or more, not %d", keepWeekly)
 	case len(pgSchemas) > 0 && target != targetPostgres:
 		return usage("--pg-schema applies to --target %s only", targetPostgres)
 	case rowsPerInsert == 0 || rowsPerInsert > math.MaxUint32:
@@ -629,7 +644,7 @@ rules for sensitive data). They count only as the first argument.
 			remote = "origin"
 		}
 		// An empty message stays empty here: dump.Run fills it from the databases.
-		opt.Git = &gitgen.Options{Message: gitMessage, Push: gitPush, Remote: remote, KeepDaily: keepDaily}
+		opt.Git = &gitgen.Options{Message: gitMessage, Push: gitPush, Remote: remote, KeepDaily: keepDaily, KeepWeekly: keepWeekly}
 	}
 	// dump builds the MySQL writer from Data; another writer takes the options
 	// itself, and dump refuses both.
