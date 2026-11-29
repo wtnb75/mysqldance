@@ -84,6 +84,24 @@ func TestProgressRecordEveryInterval(t *testing.T) {
 	}
 }
 
+// A table of --no-data-table is counted as a table, but its rows are never read,
+// so its estimate must not be part of the total the percent is taken of.
+func TestProgressEstimateLeavesOutNoDataTables(t *testing.T) {
+	var buf bytes.Buffer
+	fc := newFakeClock()
+	p := startProgress(context.Background(), testLogger(&buf), 10*time.Second, fc.clock())
+	ts := tables(1000, 3000)
+	ts[1].NoData = true
+	p.addTables(ts)
+	addRows(p, 500)
+	fc.tick(10 * time.Second)
+	p.stop()
+	got := progressLines(buf.String())
+	if len(got) != 1 || !strings.Contains(got[0], "tables=2") || !strings.Contains(got[0], "approx_rows=1000") || !strings.Contains(got[0], "percent=50") {
+		t.Errorf("records = %q, want tables=2 approx_rows=1000 percent=50", got)
+	}
+}
+
 func TestProgressWithoutEstimateHasNoPercentOrEta(t *testing.T) {
 	var buf bytes.Buffer
 	fc := newFakeClock()

@@ -61,7 +61,7 @@ func (r *Rules) QuasiTables(cat Catalog, reg *Registry) ([]QuasiTable, error) {
 		tables := slices.Clone(cat.Databases[db])
 		slices.SortFunc(tables, func(a, b CatalogTable) int { return cmp.Compare(a.Name, b.Name) })
 		for _, tbl := range tables {
-			if tbl.View || tbl.Excluded {
+			if tbl.rowsNotOutput() {
 				continue
 			}
 			qt := QuasiTable{DB: db, Table: tbl.Name}

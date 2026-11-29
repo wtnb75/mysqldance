@@ -11,6 +11,7 @@ func TestCatalogTables(t *testing.T) {
 	objects := []Object{
 		{Name: "v", View: true},
 		{Name: "skip", Excluded: true},
+		{Name: "nodata", NoData: true},
 		{
 			Name:    "t",
 			OrderBy: []string{"id"},
@@ -28,8 +29,8 @@ func TestCatalogTables(t *testing.T) {
 		},
 	}
 	got := CatalogTables(objects)
-	if !got[0].View || !got[1].Excluded {
-		t.Errorf("view and excluded flags lost: %+v", got[:2])
+	if !got[0].View || !got[1].Excluded || !got[2].NoData {
+		t.Errorf("view, excluded and no-data flags lost: %+v", got[:3])
 	}
 	want := mask.CatalogTable{
 		Name:    "t",
@@ -44,7 +45,7 @@ func TestCatalogTables(t *testing.T) {
 		Indexes:     []mask.CatalogIndex{{Name: "uq", Unique: true, Columns: []string{"s"}, PrefixColumns: []string{"s"}, Functional: true}},
 		ForeignKeys: []mask.CatalogFK{{Name: "fk", Columns: []string{"id"}, RefDB: "o", RefTable: "p", RefColumns: []string{"pid"}}},
 	}
-	if !reflect.DeepEqual(got[2], want) {
-		t.Errorf("got  %+v\nwant %+v", got[2], want)
+	if !reflect.DeepEqual(got[3], want) {
+		t.Errorf("got  %+v\nwant %+v", got[3], want)
 	}
 }

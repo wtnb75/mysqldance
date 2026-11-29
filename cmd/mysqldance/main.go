@@ -326,6 +326,13 @@ rules for sensitive data). They count only as the first argument.
                              and triggers. Repeatable; exact names, split at the
                              first dot. It must be a base table of a database to
                              dump
+      --no-data-table DB.TABLE
+                             dump a table's schema and triggers but no rows: its
+                             data file is the same as that of an empty table, and
+                             its rows are not read. Repeatable; same form and
+                             checks as --exclude-table, which it cannot be
+                             combined with for one table. A --mask-rules rule
+                             for the table is an error
       --no-lock              do not take FLUSH TABLES WITH READ LOCK when a
                              table is not InnoDB (warn instead)
       --lock-timeout DUR     give up when FLUSH TABLES WITH READ LOCK has not
@@ -407,7 +414,7 @@ rules for sensitive data). They count only as the first argument.
 `)
 	}
 
-	var excludeTables, pgSchemas stringList
+	var excludeTables, noDataTables, pgSchemas stringList
 	var (
 		host, user, socket, passwordFile, output string
 		sslMode, sslCA, target, definer          string
@@ -477,6 +484,7 @@ rules for sensitive data). They count only as the first argument.
 	fs.StringVar(&dirMode, "dir-mode", "", "")
 	fs.StringVar(&sortMemory, "sort-memory", "", "")
 	fs.Var(&excludeTables, "exclude-table", "")
+	fs.Var(&noDataTables, "no-data-table", "")
 	fs.Var(&pgSchemas, "pg-schema", "")
 
 	if err := fs.Parse(args); err != nil {
@@ -603,6 +611,14 @@ rules for sensitive data). They count only as the first argument.
 			return usage("--exclude-table: %v", err)
 		}
 	}
+	for _, spec := range noDataTables {
+		if _, _, err := source.SplitTableSpec(spec); err != nil {
+			return usage("--no-data-table: %v", err)
+		}
+		if slices.Contains(excludeTables, spec) {
+			return usage("--no-data-table: %q is also given to --exclude-table; give it to one of them", spec)
+		}
+	}
 
 	schemaNames, err := writer.ParsePGSchemas(pgSchemas, fs.Args())
 	if err != nil {
@@ -633,6 +649,7 @@ rules for sensitive data). They count only as the first argument.
 		OutDir:     output,
 		// Nil when the flag is not given, so the options stay as they were.
 		ExcludeTables: excludeTables,
+		NoDataTables:  noDataTables,
 		CaseSafeNames: caseSafeNames,
 
 		ProgressInterval: progressInterval,

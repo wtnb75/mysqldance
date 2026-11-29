@@ -71,6 +71,12 @@ type Config struct {
 	// a base table of one of the databases it is given, before it takes a lock.
 	// The decision to take the global read lock still counts them.
 	ExcludeTables []string
+	// NoDataTables lists tables, in the same form and checked in the same way as
+	// ExcludeTables, that are dumped without their rows: Tables marks them
+	// TableInfo.NoData, and the caller does not read their rows. A table in both
+	// lists is an error. The decision to take the global read lock still counts
+	// them.
+	NoDataTables []string
 	// Log receives how the snapshot is made: the target, the connections, the
 	// lock and how long it is awaited and held (Info), and the statements that
 	// take the lock and start the snapshots (Debug). Nil discards them. It never
@@ -141,8 +147,15 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 			return nil, err
 		}
 	}
-	excludeSpecs, err := checkExcludeSpecs(cfg.ExcludeTables, dbs)
+	excludeSpecs, err := checkExcludeSpecs(cfg.ExcludeTables, dbs, excludeLabel)
 	if err != nil {
+		return nil, err
+	}
+	noDataSpecs, err := checkExcludeSpecs(cfg.NoDataTables, dbs, noDataLabel)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNoOverlap(excludeSpecs, noDataSpecs); err != nil {
 		return nil, err
 	}
 
@@ -158,9 +171,16 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 	err = pingWithin(ctx, sdb, cfg.ConnectTimeout)
 	// The names are checked before the lock, so a mistyped one never makes
 	// other sessions wait.
-	var excluded excludeSet
+	var excluded, noData excludeSet
 	if err == nil {
-		excluded, err = resolveExcludes(ctx, sdb, excludeSpecs, cfg.ConnectTimeout)
+		excluded, err = resolveExcludes(ctx, sdb, excludeSpecs, excludeLabel, cfg.ConnectTimeout)
+	}
+	if err == nil {
+		noData, err = resolveExcludes(ctx, sdb, noDataSpecs, noDataLabel, cfg.ConnectTimeout)
+	}
+	if err == nil {
+		// The same table spelled differently in the two lists (the server folds case).
+		err = checkNoOverlapResolved(excluded, noData)
 	}
 	var s *Snapshot
 	if err == nil {
@@ -174,6 +194,7 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 			r.sortMemory, r.sortFile = cfg.SortMemory, cfg.SortFile
 			r.largeTableRows = largeRows
 			r.excluded = excluded
+			r.noData = noData
 			r.readTimeout = cfg.ReadTimeout
 		}
 	}

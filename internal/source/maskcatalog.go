@@ -43,7 +43,7 @@ func (s *Snapshot) MaskCatalog(ctx context.Context, dbs []string) (_ mask.Catalo
 func CatalogTables(objects []Object) []mask.CatalogTable {
 	out := make([]mask.CatalogTable, len(objects))
 	for i, o := range objects {
-		t := mask.CatalogTable{Name: o.Name, View: o.View, Excluded: o.Excluded, OrderBy: o.OrderBy}
+		t := mask.CatalogTable{Name: o.Name, View: o.View, Excluded: o.Excluded, NoData: o.NoData, OrderBy: o.OrderBy}
 		for _, c := range o.Def.Columns {
 			t.Columns = append(t.Columns, mask.CatalogColumn{
 				Name: c.Name, TypeName: CatalogTypeName(c.DataType, c.Type),

@@ -1,22 +1,5 @@
 # Backlog
 
-## B-120 [ready|P3] `--no-data-table` でテーブルのスキーマだけを出力できるようにする
-- 依存: B-119
-- 概要: 表の定義は復元先に要るが、行は要らない（または出したくない）表のために、`--no-data-table DB.TABLE` を足す。指定の形と検証は B-119 と同じ。スキーマは出力し、データファイルはヘッダーだけ（行のない表と同じ形）にする。行は読まない。
-- 仕様:
-  - 前提: フラグ `--no-data-table DB.TABLE`（繰り返し指定できる。完全一致、ワイルドカードなし）。指定の解析と検証は `--exclude-table` と共通の関数（`internal/source/exclude.go` の `checkExcludeSpecs`、`resolveExcludes`、`SplitTableSpec`）を使い、存在しない表・ダンプしない DB の表・ビューは出力先に触る前に使い方のエラー（`errUsage`）にする。
-  - 前提: 同じ表を `--exclude-table` と `--no-data-table` の両方に指定したら、どちらの指定かが分かる使い方のエラーにする。
-  - 前提: 渡し方は `--exclude-table` と同じ形で、`source.Config` と `dump.Options` に `NoDataTables` を足す。`internal/dump/dump.go` の表ごとの書き出し（`r.EachRow` を呼んで `rw.Write` する所）は、この表では `EachRow` を呼ばず、データファイルは行のない表と同じ内容（ライタが `Close` したときのヘッダーだけ）になる。スキーマ、トリガー、ビュー、外部キーは今のまま出力する。`SELECT` は実行しない。
-  - 前提: ログ: `table dumped` に `data=skipped` を足し（読んだ表には出さない）、`rows` は 0。指定しない実行のログと出力は変わらない。
-  - 前提: ロックの判断（非 InnoDB の表があれば `FLUSH TABLES WITH READ LOCK`）は、この表を数えたままにする（`--exclude-table` と同じ。README に書く）。行を読まなくても、スキーマの一貫性のためにスナップショットは同じ。
-  - 前提: マスク: `--no-data-table` の表に `--mask-rules` のルールがあれば、ダンプの前にエラーにする（書いても効かない指定は打ち間違いとして拒否する。`--exclude-table` の表のルールと同じ扱い）。`--strict-columns` は、この表の列を決定の要らない列とみなす（値を出さないため）。`scan` / `scan-k` には足さない（`--exclude-table` を使う）。
-  - 前提: データファイルは出力されるので、前回のダンプのデータファイルは古いファイルにならない（行のない内容で置き換わる）。
-- 受け入れ条件:
-  - [ ] 指定した表は、スキーマファイルに `CREATE TABLE` が出て、データファイルは行のない表と同じ内容になる。その表への `SELECT` は実行されない（文の記録で確かめるテスト）
-  - [ ] 存在しない表・ダンプしない DB の表・ビューの指定と、同じ表を `--exclude-table` と両方に指定する場合は、出力先に触る前に使い方のエラーになる。`--mask-rules` がその表のルールを持つ場合もエラーになる
-  - [ ] `table dumped` のログで、行を読まなかったこと（`data=skipped`）が分かる。指定しない実行の出力とログは変わらない
-  - [ ] README のフラグの表と「Re-dumping and removing stale files」を更新する
-
 ## B-121 [ready|P3] ダンプの判定を「全部を返す関数」と「先頭を返す包み」に分ける
 - 概要: `mysqldance check`（設計書 13 節）の実装の 1 つ目（13.9 の 1）。検査は問題を全部挙げ、ダンプは最初の 1 つで止まる。判定を共有するため、`Finding` の型を足し、既存の判定（`checkTableType`、`checkAllColumnsVisible`、`firstNonInnoDB`、ビューの定義の可視性、ファイル名の長さと衝突）を、結果の列を返す関数と、先頭を返す包みに分ける（13.7 の表）。動作は変えない。
 - 仕様:
@@ -714,6 +697,7 @@
 ## B-117 [done|P3] ドライバのログを `slog` に通す
 ## B-118 [done|P3] `utf8mb4` に変換できない文字が `?` に化けるかを調べる
 ## B-119 [done|P2] `--exclude-table` でテーブルを出力から外せるようにする
+## B-120 [done|P3] `--no-data-table` でテーブルのスキーマだけを出力できるようにする
 ## B-138 [done|P2] 同じ出力先への並行実行を、出力ディレクトリのロックで拒否する
 ## B-139 [done|P2] リポジトリに LICENSE を置く
 ## B-140 [done|P2] 本物の `mysql` クライアントで復元する統合テストを足す

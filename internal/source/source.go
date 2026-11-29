@@ -45,6 +45,10 @@ type TableInfo struct {
 	// sets it from Defs for a writer that builds its definitions from structure,
 	// so that the writer sees it on every call without remembering anything.
 	Def *TableDef
+	// NoData is true for a table of Config.NoDataTables: its definition is read
+	// as for any table, but the caller must not read its rows (EachRow is for
+	// the others).
+	NoData bool
 }
 
 // Snapshot is a read-only consistent snapshot, held on a pinned connection
@@ -87,6 +91,9 @@ type Snapshot struct {
 	// excluded is the tables of Config.ExcludeTables, resolved by Open; it is
 	// read only, and shared by every reader.
 	excluded excludeSet
+	// noData is the tables of Config.NoDataTables, resolved by Open, with the
+	// same properties as excluded.
+	noData excludeSet
 	// grants is the SHOW GRANTS of the account, read once by readGrants;
 	// grantsOK is false when it could not be read or understood.
 	grants     grantSet

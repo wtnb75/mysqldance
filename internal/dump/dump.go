@@ -63,6 +63,14 @@ type Options struct {
 	// is not a base table of a database in DBs. The data file of such a table from
 	// an earlier dump is removed like any other file that is not written again.
 	ExcludeTables []string
+	// NoDataTables lists tables as DB.TABLE (exact names) that are dumped without
+	// rows: the schema, triggers and the rest are output as usual, and the data
+	// file has the same content as that of an empty table (the rows are not read).
+	// It is checked like ExcludeTables, and a table in both lists is an error. A
+	// masking rule for such a table is an error too, and --strict-columns does not
+	// ask for a decision on its columns. The data file of an earlier dump is
+	// replaced.
+	NoDataTables []string
 	// CaseSafeNames escapes the ASCII upper-case letters of the database and table
 	// names in file names too (A -> %41), so names that differ only in case do not
 	// collide (see naming.EscapeNameCaseSafe). Off, the file names are unchanged.
@@ -172,6 +180,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	cfg := opt.Source
 	cfg.Log = opt.Log
 	cfg.ExcludeTables = opt.ExcludeTables
+	cfg.NoDataTables = opt.NoDataTables
 	// The stage only holds settings until a file is made, so it can exist before
 	// Open; the sort of a table without a key makes its scratch files through it.
 	st := &stage{dir: opt.OutDir, mode: opt.FileMode, wrap: opt.FileWriter}
@@ -779,13 +788,18 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 	// A failure of the writer is reported as it is; a failure of the read is
 	// worded with the table.
 	var writeErr error
-	readErr := r.EachRow(ctx, t, func(row []sqlvalue.Value) error {
-		if writeErr = rw.Write(row); writeErr == nil {
-			res.rows++
-			opt.prog.addRow()
-		}
-		return writeErr
-	})
+	var readErr error
+	// A table without data is not read: the writer is closed without a row, which
+	// gives the file of an empty table.
+	if !t.NoData {
+		readErr = r.EachRow(ctx, t, func(row []sqlvalue.Value) error {
+			if writeErr = rw.Write(row); writeErr == nil {
+				res.rows++
+				opt.prog.addRow()
+			}
+			return writeErr
+		})
+	}
 	closeErr := rw.Close()
 	switch {
 	case writeErr != nil:
@@ -812,8 +826,13 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 	}
 	// Progress, not a result: the files are staged and the run can still fail
 	// before the commit (R-174).
-	opt.Log.Info("table dumped", "database", db, "table", t.Name,
-		"rows", res.rows, "bytes", res.bytes, "files", len(names), "duration", time.Since(start))
+	attrs := []any{"database", db, "table", t.Name,
+		"rows", res.rows, "bytes", res.bytes, "files", len(names), "duration", time.Since(start)}
+	if t.NoData {
+		// Only a table that was not read says so; the line of the others is as it was.
+		attrs = append(attrs, "data", "skipped")
+	}
+	opt.Log.Info("table dumped", attrs...)
 	return res, nil
 }
 

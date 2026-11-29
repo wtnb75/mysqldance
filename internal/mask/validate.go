@@ -48,16 +48,24 @@ type CatalogFK struct {
 }
 
 // CatalogTable is a table or view of a database being dumped. Excluded marks a
-// table left out of the dump by --exclude-table. OrderBy is the key the rows
-// are ordered by (empty when there is none).
+// table left out of the dump by --exclude-table, and NoData one that is dumped
+// without its rows by --no-data-table (its columns are not read here). OrderBy
+// is the key the rows are ordered by (empty when there is none).
 type CatalogTable struct {
 	Name        string
 	View        bool
 	Excluded    bool
+	NoData      bool
 	Columns     []CatalogColumn
 	OrderBy     []string
 	Indexes     []CatalogIndex
 	ForeignKeys []CatalogFK
+}
+
+// rowsNotOutput reports whether the table puts no rows in the output: a view, a
+// table left out, or a table dumped without data.
+func (t CatalogTable) rowsNotOutput() bool {
+	return t.View || t.Excluded || t.NoData
 }
 
 // Catalog is what the rules are checked against: the databases being dumped
@@ -116,6 +124,8 @@ func (c Catalog) lookupTable(k Key) (string, *CatalogTable, error) {
 			return "", nil, fmt.Errorf("%q is a view, not a base table; its rows are not output", k.Table)
 		case tbl.Excluded:
 			return "", nil, fmt.Errorf("table %q is excluded from the dump", k.Table)
+		case tbl.NoData:
+			return "", nil, fmt.Errorf("table %q is dumped without data (--no-data-table); its rows are not output", k.Table)
 		default:
 			return dbName, tbl, nil
 		}
@@ -160,7 +170,7 @@ func (r *Rules) CheckStrictColumns(cat Catalog) error {
 	var undecided []string
 	for _, db := range dbs {
 		for _, tbl := range cat.Databases[db] {
-			if tbl.View || tbl.Excluded || decided[cat.normKey(db, tbl.Name, Wildcard)] {
+			if tbl.rowsNotOutput() || decided[cat.normKey(db, tbl.Name, Wildcard)] {
 				continue
 			}
 			for _, col := range tbl.Columns {
@@ -450,7 +460,7 @@ func (c Catalog) checkKeys(db string, tbl CatalogTable, col CatalogColumn, t Tra
 		parentDB, parentTable, parentCol := "", "", fk.RefColumns[pos]
 		if name, tables, ok := c.database(fk.RefDB); ok {
 			for _, pt := range tables {
-				if c.sameTable(pt.Name, fk.RefTable) && !pt.View && !pt.Excluded {
+				if c.sameTable(pt.Name, fk.RefTable) && !pt.rowsNotOutput() {
 					parentDB, parentTable = name, pt.Name
 					break
 				}
@@ -493,7 +503,7 @@ func (c Catalog) referencingKeys(db string, tbl CatalogTable, col string) []fkRe
 	var out []fkRef
 	for _, name := range dbs {
 		for _, other := range c.Databases[name] {
-			if other.View || other.Excluded {
+			if other.rowsNotOutput() {
 				continue
 			}
 			for _, fk := range other.ForeignKeys {
