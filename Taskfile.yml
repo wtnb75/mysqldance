@@ -167,6 +167,23 @@ tasks:
     cmds:
       - "{{.SRC}} | awk -v mode=stats -f scripts/backlog.awk"
 
+  # Moves ID (B-NNN) to Done: BACKLOG.md keeps the heading, docs/backlog-done.md
+  # gets the whole block, both in ID order. NOTE is added as a "- 結果:" line.
+  # An item with an unchecked "- [ ]" is refused; ALL=1 marks every one [x], for
+  # when all the conditions hold.
+  backlog:done:
+    desc: Mark a ready backlog item done (ID=B-NNN, optional ALL=1, NOTE=...)
+    requires:
+      vars: [ID]
+    cmds:
+      - python3 -I scripts/backlog_done.py {{.ID}}{{if .ALL}} --all{{end}}{{if .NOTE}} --note {{.NOTE | squote}}{{end}}
+
+  # Needs pytest (not part of check, which has no Python dependency).
+  test:scripts:
+    desc: Run the tests of the helper scripts (scripts/*.py)
+    cmds:
+      - python3 -B -m pytest -q -p no:cacheprovider scripts
+
   backlog:next:
     desc: Show the top candidates (ready, then todo; highest priority, lowest ID first) and items blocked by dependencies
     vars:

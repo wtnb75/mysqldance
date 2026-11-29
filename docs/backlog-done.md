@@ -1013,6 +1013,16 @@
   - [x] `task test:integration:mysql57` で `TestTriggers` と `TestTriggersRoundTrip` が通る
   - [x] 5.7 のトリガーの出力が、作成順どおりに復元できることを往復で確かめる（8.0 / 8.4 と同じ条件で）
 
+## B-107 [done|P3] MySQL 5.7 で、DB 名で修飾して書かれたトリガーの出力を修飾なしにする
+- 概要: 5.7 の `SHOW CREATE TRIGGER` は、書いたとおりの文を返す（B-106 で確認）。`CREATE TRIGGER db.t ... ON db.b ...` と書かれたトリガーは、5.7 では修飾付きのまま出力に入り、別の DB 名へ復元できない（8.x の出力は修飾なしで、`TestTriggers` が「出力に DB 名を含まない」ことを確かめている）。5.7 で再現させてから、修飾なしにして出力する。
+- 仕様:
+  - 前提: 5.7 のトリガー本体の修飾の除去は、MariaDB 向けに入れた `schemafile.StripTriggerDB`（`internal/schemafile/triggers.go`）を 5.7 にも効かせる形を第一案にする（B-152）。5.7 の方言で呼ばれているかを着手時に確かめる。
+  - 前提: テストは `task test:integration:mysql57`（5.7.44）で先に失敗させる。既存の `TestTriggers`（8.x で修飾が出ないことの確認）は変えない。
+- 受け入れ条件:
+  - [x] 5.7 で、DB 名で修飾して作ったトリガーの出力に DB 名が含まれず、別名の DB へ復元できることを、失敗するテストを先に書いて確かめる
+  - [x] 8.0 / 8.4 の出力は変わらない
+- 結果: 着手時に前提を確かめたところ、B-152 で入れた `schemafile.StripTriggerDB` は方言で分けずに全サーバーで呼ばれており（`internal/writer/mysql.go`）、5.7 にも既に効いていた。`TestTriggersCreatedWithDatabaseNameRestoreUnderAnotherName` が `task test:integration:mysql57`（5.7.44）で通り、出力に DB 名が残らず、別名の DB へ復元できる。実装は変えていない（B-152 の「5.7 は同じ変更で直る」の確認のとおり）。
+
 ## B-108 [done|P3] 読み取りタイムアウトで切れたときの原因を、Open の後の失敗にも示す
 - 依存: B-015
 - 概要: `--read-timeout`（B-015）で接続が切れると、ドライバは原因を区別できない "invalid connection" だけを返す（標準エラーに `i/o timeout` を 1 行ログするだけ）。B-015 は `Open` の失敗にだけ「read timeout 内に応答しなかったかも」というヒントを付けた。`Open` の後の失敗（行の読み出し、スキーマやメタデータの取得）には付かず、使い手は原因を辿りにくい。同じヒントを、これらの失敗にも付ける。ヒントは `--read-timeout` を指定したときだけ、「may」と留保して付ける（B-015 の台帳 R-134 と同じ方針）。
@@ -1763,16 +1773,6 @@
 - 受け入れ条件:
   - [x] `regexTarget = "line"` の許可が、一致を含む行だけに当たる。複数行のセルで、別の行に当たった許可が、本物の秘密の検出を消さない（単体テスト）。複数行にまたがる一致は、全ての行を対象にする。単一行のセルと `path` だけのルールの結果は変わらない
   - [x] 設計書 20.2 と台帳の R-204 を新しい意味に更新し、20 節に、`paths` の扱いと、B-204 が標準ルール集を取り込む方針（上記）を書く
-
-## B-107 [done|P3] MySQL 5.7 で、DB 名で修飾して書かれたトリガーの出力を修飾なしにする
-- 概要: 5.7 の `SHOW CREATE TRIGGER` は、書いたとおりの文を返す（B-106 で確認）。`CREATE TRIGGER db.t ... ON db.b ...` と書かれたトリガーは、5.7 では修飾付きのまま出力に入り、別の DB 名へ復元できない（8.x の出力は修飾なしで、`TestTriggers` が「出力に DB 名を含まない」ことを確かめている）。5.7 で再現させてから、修飾なしにして出力する。
-- 仕様:
-  - 前提: 5.7 のトリガー本体の修飾の除去は、MariaDB 向けに入れた `schemafile.StripTriggerDB`（`internal/schemafile/triggers.go`）を 5.7 にも効かせる形を第一案にする（B-152）。5.7 の方言で呼ばれているかを着手時に確かめる。
-  - 前提: テストは `task test:integration:mysql57`（5.7.44）で先に失敗させる。既存の `TestTriggers`（8.x で修飾が出ないことの確認）は変えない。
-- 受け入れ条件:
-  - [x] 5.7 で、DB 名で修飾して作ったトリガーの出力に DB 名が含まれず、別名の DB へ復元できることを、失敗するテストを先に書いて確かめる
-  - [x] 8.0 / 8.4 の出力は変わらない
-- 結果: 着手時に前提を確かめたところ、B-152 で入れた `schemafile.StripTriggerDB` は方言で分けずに全サーバーで呼ばれており（`internal/writer/mysql.go`）、5.7 にも既に効いていた。`TestTriggersCreatedWithDatabaseNameRestoreUnderAnotherName` が `task test:integration:mysql57`（5.7.44）で通り、出力に DB 名が残らず、別名の DB へ復元できる。実装は変えていない（B-152 の「5.7 は同じ変更で直る」の確認のとおり）。
 
 ## B-223 [done|P2] git 世代: `--git-commit` と `--git-push` で、日次ブランチに世代を記録して push する（第 1 段階）
 - 概要: 出力ディレクトリを git リポジトリとして使い、ダンプの成功後に、その日（UTC）の世代を `daily/YYYY-MM-DD` に記録し、`--git-push` で送る。世代は固定の空 root から切る（古い世代を消しても履歴が残らない）。設計書は `docs/superpowers/specs/2026-11-27-git-generations.md`、計画は `docs/superpowers/plans/2026-11-29-git-generations-stage1.md`。第 2 段階は B-224、B-225。
