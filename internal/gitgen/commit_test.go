@@ -235,7 +235,6 @@ func TestCommitUTCDayBoundary(t *testing.T) {
 		{time.Date(2026, 11, 28, 23, 59, 59, 0, time.UTC).In(jst), "daily/2026-11-28"},
 		{time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC).In(jst), "daily/2026-11-29"},
 	} {
-		c := c
 		o := Options{Dir: dir, Message: "m", Now: func() time.Time { return c.at }}
 		if got := commit(t, o, "a.sql").Branch; got != c.want {
 			t.Fatalf("at %s: branch %s, want %s", c.at, got, c.want)

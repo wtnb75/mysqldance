@@ -1,0 +1,71 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"mysqldance/internal/dump"
+)
+
+func TestParseGitFlags(t *testing.T) {
+	got, err := parseArgs([]string{"-o", "d", "--git-commit", "--git-message", "m", "--git-push", "--git-remote", "up", "db"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Git == nil || got.Git.Message != "m" || !got.Git.Push || got.Git.Remote != "up" {
+		t.Fatalf("Git = %+v", got.Git)
+	}
+}
+
+func TestParseGitCommitOnly(t *testing.T) {
+	got, err := parseArgs([]string{"-o", "d", "--git-commit", "db"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Git == nil || got.Git.Push || got.Git.Remote != "origin" || got.Git.Message != "" {
+		t.Fatalf("Git = %+v, want a commit-only setting with remote origin and no message", got.Git)
+	}
+}
+
+func TestParseNoGitFlags(t *testing.T) {
+	got, err := parseArgs([]string{"-o", "d", "db"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Git != nil {
+		t.Fatalf("Git = %+v, want nil", got.Git)
+	}
+}
+
+func TestParseGitFlagsNeedTheirOwners(t *testing.T) {
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--git-push"}, "--git-push needs --git-commit"},
+		{[]string{"--git-message", "m"}, "--git-message needs --git-commit"},
+		{[]string{"--git-commit", "--git-remote", "up"}, "--git-remote needs --git-push"},
+	} {
+		var stderr bytes.Buffer
+		_, err := parseArgsTo(append(tt.args, "-o", "d", "db"), noEnv, &stderr)
+		if !errors.Is(err, errUsage) || !strings.Contains(stderr.String(), tt.want) {
+			t.Errorf("%v: err = %v, stderr = %q, want a usage error saying %q", tt.args, err, stderr.String(), tt.want)
+		}
+	}
+}
+
+// A failed git step comes after the dump is in place, so it is not logged as a
+// failed dump.
+func TestLogRunErrorGeneration(t *testing.T) {
+	var buf bytes.Buffer
+	logRunError(slog.New(slog.NewTextHandler(&buf, nil)), fmt.Errorf("%w: boom", dump.ErrGeneration))
+	out := buf.String()
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, `msg="git generation failed"`) ||
+		!strings.Contains(out, "in place") || strings.Contains(out, "dump failed") {
+		t.Fatalf("log = %s", out)
+	}
+}

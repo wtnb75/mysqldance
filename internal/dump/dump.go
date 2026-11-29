@@ -108,7 +108,7 @@ type Options struct {
 	// reported as ErrGeneration and does not undo the dump.
 	Git *gitgen.Options
 
-	clock   clock      // time source of the progress records; the zero value is the real clock
+	clock    clock      // time source of the progress records; the zero value is the real clock
 	prog     *progress  // set by Run; nil without progress records
 	maskPlan *mask.Plan // set by Run from Mask; nil without rules
 }
@@ -160,6 +160,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.Git != nil {
 		g := *opt.Git
 		g.Dir = opt.OutDir
+		g.Private = gitPrivate(opt.FileMode)
 		if g.Message == "" {
 			g.Message = defaultGitMessage(opt.DBs)
 		}
@@ -318,6 +319,14 @@ func Run(ctx context.Context, opt Options) (err error) {
 // ErrGeneration wraps the failure of the git step. The dump itself is complete
 // and in place when it is returned.
 var ErrGeneration = errors.New("git generation failed")
+
+// gitPrivate reports whether the repository must be closed to group and others:
+// the files were asked to be (a --file-mode with no group or other bit), and git
+// keeps copies of them that would otherwise follow the umask. A zero mode is the
+// default, which already follows the umask.
+func gitPrivate(fileMode os.FileMode) bool {
+	return fileMode != 0 && fileMode&0o077 == 0
+}
 
 // defaultGitMessage is the commit message when none is given.
 func defaultGitMessage(dbs []string) string {

@@ -52,7 +52,7 @@ func branchTips(ctx context.Context, r repo, args ...string) (map[string]string,
 		return nil, err
 	}
 	tips := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		hash, ref, ok := strings.Cut(strings.ReplaceAll(line, "\t", " "), " ")
 		name := strings.TrimPrefix(ref, "refs/heads/")
 		if ok && IsManagedBranch(name) {

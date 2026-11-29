@@ -33,6 +33,7 @@ task fmt                # go fmt と go fix
 | `internal/schemafile` | スキーマファイルの生成、`SHOW CREATE` の正規化 |
 | `internal/datafile` | データファイルの生成（1 行 1 レコード、内容ハッシュで `INSERT` を区切る） |
 | `internal/writer` | 出力ライタのインターフェースと、MySQL・SQLite・PostgreSQL 向けの実装（MySQL 向けは `datafile` / `schemafile` を包む） |
+| `internal/gitgen` | 出力ディレクトリの git リポジトリへの世代の記録（日次ブランチ、空 root、`gc`、push）。`git` を exec で呼ぶ |
 | `internal/extsort` | メモリに収まらない (key, value) レコードの外部ソート |
 | `internal/sqlvalue` | 値の SQL リテラル化 |
 | `internal/maskbench` | マスクの変換コストを測る Go ベンチマーク（`_test.go` のみ。製品のコードは含まない） |

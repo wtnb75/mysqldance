@@ -71,6 +71,19 @@ func TestRunGitPreflightBeforeConnect(t *testing.T) {
 	}
 }
 
+// The copies of the files in .git are closed to group and others when the files
+// themselves are (--file-mode); with the default mode, git's own is enough.
+func TestGitPrivate(t *testing.T) {
+	for _, tt := range []struct {
+		mode os.FileMode
+		want bool
+	}{{0, false}, {0o644, false}, {0o640, false}, {0o604, false}, {0o600, true}, {0o400, true}} {
+		if got := gitPrivate(tt.mode); got != tt.want {
+			t.Errorf("gitPrivate(%o) = %v, want %v", tt.mode, got, tt.want)
+		}
+	}
+}
+
 func TestDefaultGitMessage(t *testing.T) {
 	if got := defaultGitMessage([]string{"a", "b"}); got != "mysqldance: dump a b" {
 		t.Fatalf("message = %q", got)

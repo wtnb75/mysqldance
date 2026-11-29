@@ -20,6 +20,7 @@ import (
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/dump"
+	"mysqldance/internal/gitgen"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/source"
 	"mysqldance/internal/writer"
@@ -134,6 +135,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 func logRunError(log *slog.Logger, err error) {
 	if errors.Is(err, dump.ErrUnusedRules) {
 		log.Error("masking rule matched no row", "dump", "complete and in place", "error", err)
+		return
+	}
+	if errors.Is(err, dump.ErrGeneration) {
+		// The files are in place; only the git step failed, and a re-run records it.
+		log.Error("git generation failed", "dump", "complete and in place", "error", err)
 		return
 	}
 	log.Error("dump failed", "error", err)
@@ -367,6 +373,17 @@ rules for sensitive data). They count only as the first argument.
                              one (hash_keep_shape; at least 16 bytes; group and others must not
                              be able to read or write it), else MYSQLDANCE_SALT.
                              Needs --mask-rules. Checked whenever it is given
+      --git-commit           after the dump is in place, record it as the day's
+                             generation (UTC): the branch daily/YYYY-MM-DD of
+                             the git repository in the output directory, which
+                             is made if missing. The directory must be the top
+                             of a repository of its own, kept for this tool
+      --git-message TEXT     commit message of the generation (default
+                             "mysqldance: dump DB..."). Needs --git-commit
+      --git-push             push the generations the remote lacks. Needs
+                             --git-commit
+      --git-remote NAME      remote that --git-push sends to (default origin).
+                             Needs --git-push
       --log-level LEVEL      debug, info, warn or error (default info). Logs go
                              to standard error
       --log-format FORMAT    text or json (default text)
@@ -383,6 +400,8 @@ rules for sensitive data). They count only as the first argument.
 		logLevel, logFormat                      string
 		noLock, showVersion, caseSafeNames       bool
 		strictColumns, strictRules               bool
+		gitCommit, gitPush                       bool
+		gitMessage, gitRemote                    string
 		fileMode, dirMode                        string
 		sortMemory                               string
 		port, jobs                               int
@@ -429,6 +448,10 @@ rules for sensitive data). They count only as the first argument.
 	fs.StringVar(&saltFile, "salt-file", "", "")
 	fs.BoolVar(&strictColumns, "strict-columns", false, "")
 	fs.BoolVar(&strictRules, "strict-rules", false, "")
+	fs.BoolVar(&gitCommit, "git-commit", false, "")
+	fs.StringVar(&gitMessage, "git-message", "", "")
+	fs.BoolVar(&gitPush, "git-push", false, "")
+	fs.StringVar(&gitRemote, "git-remote", "", "")
 	fs.StringVar(&logLevel, "log-level", "info", "")
 	fs.StringVar(&logFormat, "log-format", "text", "")
 	fs.BoolVar(&showVersion, "version", false, "")
@@ -473,6 +496,12 @@ rules for sensitive data). They count only as the first argument.
 		return usage("--strict-columns needs --mask-rules")
 	case strictRules && maskRules == "":
 		return usage("--strict-rules needs --mask-rules")
+	case gitPush && !gitCommit:
+		return usage("--git-push needs --git-commit")
+	case gitMessage != "" && !gitCommit:
+		return usage("--git-message needs --git-commit")
+	case gitRemote != "" && !gitPush:
+		return usage("--git-remote needs --git-push")
 	case len(pgSchemas) > 0 && target != targetPostgres:
 		return usage("--pg-schema applies to --target %s only", targetPostgres)
 	case rowsPerInsert == 0 || rowsPerInsert > math.MaxUint32:
@@ -574,6 +603,14 @@ rules for sensitive data). They count only as the first argument.
 
 		ProgressInterval: progressInterval,
 		ProgressBar:      bar,
+	}
+	if gitCommit {
+		remote := gitRemote
+		if remote == "" {
+			remote = "origin"
+		}
+		// An empty message stays empty here: dump.Run fills it from the databases.
+		opt.Git = &gitgen.Options{Message: gitMessage, Push: gitPush, Remote: remote}
 	}
 	// dump builds the MySQL writer from Data; another writer takes the options
 	// itself, and dump refuses both.

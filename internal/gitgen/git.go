@@ -28,6 +28,11 @@ type Options struct {
 	// Now is the clock that names the generation; nil means time.Now. The value
 	// is used in UTC.
 	Now func() time.Time
+	// Private closes the .git directory to group and others (mode 0700), so the
+	// copies of the files that git keeps are no more readable than the files
+	// themselves. Set it when the files are made stricter than the umask would
+	// make them (--file-mode 0400, say).
+	Private bool
 	// Log receives the progress records; nil discards them.
 	Log *slog.Logger
 }
