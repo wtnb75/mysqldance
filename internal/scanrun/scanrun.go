@@ -17,17 +17,35 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"mysqldance/internal/mask"
 	"mysqldance/internal/scan"
 	"mysqldance/internal/source"
+	"mysqldance/internal/sqlvalue"
 )
+
+// maxPaths is how many distinct JSON paths one (column, rule) reports (B-178).
+// More are reported as one finding with the path overPath.
+const maxPaths = 100
+
+// overPath is the Path of the finding that stands for the paths of a (column,
+// rule) beyond maxPaths. It never starts with "$", as every real path does.
+const overPath = "*"
 
 // Finding says that the rows of a column matched a rule: Rows is how many rows
 // had a match (a row counts once however many times the rule matched in it), and
 // Scanned is how many rows of the column were scanned (a NULL is not).
+//
+// For a JSON column, a finding is per path: Path is where in the document the
+// rule matched ("$.profile.email", "$.list[*]"), and Rows counts the rows that
+// matched there. It is empty for any other column. It is overPath when the (column,
+// rule) matched at more than maxPaths distinct paths, and then Rows counts the
+// rows the rule matched at a path of the document (a value that is not JSON has
+// its own finding, with no path).
 type Finding struct {
 	DB      string `json:"database"`
 	Table   string `json:"table"`
 	Column  string `json:"column"`
+	Path    string `json:"path"`
 	Rule    string `json:"rule"`
 	Rows    int64  `json:"rows"`
 	Scanned int64  `json:"scanned"`
@@ -63,10 +81,16 @@ var notText = map[string]bool{
 func Scannable(typeName string) bool { return !notText[strings.ToUpper(typeName)] }
 
 // Run scans every table of dbs, in one pass over each, and returns the findings
-// ordered by database, table, column and rule (bytewise), so the same data gives
+// ordered by database, table, column, path and rule (bytewise), so the same data gives
 // the same report. Only a (column, rule) that matched at least one row is listed.
-// A failure names the table and never carries a value.
+// A failure names the table and never carries a value. Run logs nothing: Execute
+// is the one that warns about a (column, rule) with too many JSON paths.
 func Run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string) ([]Finding, error) {
+	return run(ctx, r, cfg, dbs, slog.New(slog.DiscardHandler))
+}
+
+// run is Run with a logger for the warnings.
+func run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string, log *slog.Logger) ([]Finding, error) {
 	var out []Finding
 	for _, db := range dbs {
 		if err := r.Use(ctx, db); err != nil {
@@ -77,7 +101,7 @@ func Run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string) ([]Findi
 			return nil, fmt.Errorf("database %q: %w", db, err)
 		}
 		for _, t := range tables {
-			found, err := scanTable(ctx, r, cfg, db, t)
+			found, err := scanTable(ctx, r, cfg, db, t, log)
 			if err != nil {
 				return nil, fmt.Errorf("table %s.%s: %w", db, t.Name, err)
 			}
@@ -85,48 +109,152 @@ func Run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string) ([]Findi
 		}
 	}
 	slices.SortFunc(out, func(a, b Finding) int {
-		return strings.Compare(a.DB+"\x00"+a.Table+"\x00"+a.Column+"\x00"+a.Rule,
-			b.DB+"\x00"+b.Table+"\x00"+b.Column+"\x00"+b.Rule)
+		return strings.Compare(a.DB+"\x00"+a.Table+"\x00"+a.Column+"\x00"+a.Path+"\x00"+a.Rule,
+			b.DB+"\x00"+b.Table+"\x00"+b.Column+"\x00"+b.Path+"\x00"+b.Rule)
 	})
 	return out, nil
 }
 
+// ruleState is what one (column, rule) has found so far.
+type ruleState struct {
+	rows int64 // rows the rule matched in, however many paths
+	// paths counts, per path, the rows that matched there. It is nil for a column
+	// that is not JSON, and nil again once the rule has more than maxPaths
+	// distinct paths (over): it never holds more than maxPaths entries.
+	paths map[string]int64
+	over  bool
+	// whole counts the rows of a JSON column that held a value that is not JSON
+	// and matched the rule: they have no path and take no place among maxPaths.
+	whole int64
+}
+
+// colScan scans the cells of one column and keeps what its rules found.
+type colScan struct {
+	cfg               *scan.Config
+	log               *slog.Logger
+	db, table, column string
+	path              string // DB.TABLE.COLUMN, what the rules see
+	json              bool
+	scanned           int64
+	rules             map[string]*ruleState
+	seenRule          map[string]bool    // the rules that matched in the current cell
+	seenPath          map[[2]string]bool // the (rule, path) pairs that matched in it
+}
+
+func newColScan(cfg *scan.Config, log *slog.Logger, db, table string, c sqlvalue.Column) *colScan {
+	return &colScan{
+		cfg: cfg, log: log, db: db, table: table, column: c.Name,
+		path:     db + "." + table + "." + c.Name,
+		json:     strings.EqualFold(c.TypeName, "JSON"),
+		rules:    map[string]*ruleState{},
+		seenRule: map[string]bool{}, seenPath: map[[2]string]bool{},
+	}
+}
+
+// cell scans the value of one row; a nil cell is NULL and is not scanned.
+func (c *colScan) cell(cell sql.RawBytes) {
+	if cell == nil {
+		return
+	}
+	c.scanned++
+	clear(c.seenRule)
+	clear(c.seenPath)
+	var doc any
+	if !c.json || json.Unmarshal(cell, &doc) != nil {
+		// Not a JSON column, or not JSON after all: scan it whole rather than skip it.
+		for _, m := range c.cfg.Scan(c.path, string(cell)) {
+			c.hit("", m.RuleID)
+		}
+		return
+	}
+	// A rule that has only a path flags the column, not a place in the document:
+	// it is asked once, for the whole text, and reported with no path.
+	for _, m := range c.cfg.ScanColumn(c.path, string(cell)) {
+		c.hit("", m.RuleID)
+	}
+	walkLeaves(doc, "$", func(path, s string) {
+		for _, m := range c.cfg.ScanValue(c.path, s) {
+			c.hit(path, m.RuleID)
+		}
+	})
+}
+
+func (c *colScan) hit(path, ruleID string) {
+	st := c.rules[ruleID]
+	if st == nil {
+		st = &ruleState{}
+		if c.json {
+			st.paths = map[string]int64{}
+		}
+		c.rules[ruleID] = st
+	}
+	if !c.seenRule[ruleID] {
+		c.seenRule[ruleID] = true
+		st.rows++
+	}
+	key := [2]string{ruleID, path}
+	if st.paths == nil && !st.over || c.seenPath[key] {
+		return
+	}
+	c.seenPath[key] = true
+	if path == "" {
+		// A value of a JSON column that is not JSON: no path, and no place in the limit.
+		st.whole++
+		return
+	}
+	if st.over {
+		return
+	}
+	st.paths[path]++
+	if len(st.paths) > maxPaths {
+		st.over, st.paths = true, nil
+		c.log.Warn("too many distinct JSON paths matched a rule; they are reported as one path \"*\"",
+			"database", c.db, "table", c.table, "column", c.column, "rule", ruleID, "limit", maxPaths)
+	}
+}
+
+// findings lists what the column found, unsorted.
+func (c *colScan) findings() []Finding {
+	var out []Finding
+	for rule, st := range c.rules {
+		f := Finding{DB: c.db, Table: c.table, Column: c.column, Rule: rule, Scanned: c.scanned}
+		if st.whole > 0 {
+			f.Rows = st.whole
+			out = append(out, f)
+		}
+		switch {
+		case st.over:
+			f.Path, f.Rows = overPath, st.rows-st.whole
+			out = append(out, f)
+		case st.paths != nil:
+			for p, n := range st.paths {
+				f.Path, f.Rows = p, n
+				out = append(out, f)
+			}
+		default:
+			f.Rows = st.rows
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // scanTable reads the scannable columns of one table.
-func scanTable(ctx context.Context, r Reader, cfg *scan.Config, db string, t source.TableInfo) ([]Finding, error) {
+func scanTable(ctx context.Context, r Reader, cfg *scan.Config, db string, t source.TableInfo, log *slog.Logger) ([]Finding, error) {
 	var names []string
+	var cols []*colScan
 	for _, c := range t.Columns {
 		if Scannable(c.TypeName) {
 			names = append(names, c.Name)
+			cols = append(cols, newColScan(cfg, log, db, t.Name, c))
 		}
 	}
 	if len(names) == 0 {
 		return nil, nil
 	}
-	paths := make([]string, len(names))
-	for i, n := range names {
-		paths[i] = db + "." + t.Name + "." + n
-	}
-	scanned := make([]int64, len(names))
-	rows := make([]map[string]int64, len(names))
-	// The rules that matched in one cell, so that a rule counts a row once.
-	seen := map[string]bool{}
 	err := r.EachCells(ctx, t.Name, names, func(cells []sql.RawBytes) error {
 		for i, cell := range cells {
-			if cell == nil {
-				continue
-			}
-			scanned[i]++
-			clear(seen)
-			for _, m := range cfg.Scan(paths[i], string(cell)) {
-				if seen[m.RuleID] {
-					continue
-				}
-				seen[m.RuleID] = true
-				if rows[i] == nil {
-					rows[i] = map[string]int64{}
-				}
-				rows[i][m.RuleID]++
-			}
+			cols[i].cell(cell)
 		}
 		return nil
 	})
@@ -134,12 +262,29 @@ func scanTable(ctx context.Context, r Reader, cfg *scan.Config, db string, t sou
 		return nil, err
 	}
 	var out []Finding
-	for i, byRule := range rows {
-		for rule, n := range byRule {
-			out = append(out, Finding{DB: db, Table: t.Name, Column: names[i], Rule: rule, Rows: n, Scanned: scanned[i]})
-		}
+	for _, c := range cols {
+		out = append(out, c.findings()...)
 	}
 	return out, nil
+}
+
+// walkLeaves calls fn with the path and the (decoded) value of every string in
+// doc. Numbers, booleans, nulls and the names of keys are not visited. The
+// elements of an array share one path, "[*]".
+func walkLeaves(doc any, path string, fn func(path, s string)) {
+	switch v := doc.(type) {
+	case string:
+		fn(path, v)
+	case map[string]any:
+		for k, e := range v {
+			walkLeaves(e, mask.JSONPathKey(path, k), fn)
+		}
+	case []any:
+		p := mask.JSONPathWildcard(path)
+		for _, e := range v {
+			walkLeaves(e, p, fn)
+		}
+	}
 }
 
 // Options is what Execute needs.
@@ -169,7 +314,7 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, snap.Close()) }()
-	return Run(ctx, snapshotReader{snap: snap, log: opt.Log}, opt.Config, opt.DBs)
+	return run(ctx, snapshotReader{snap: snap, log: opt.Log}, opt.Config, opt.DBs, opt.Log)
 }
 
 // snapshotReader adapts a Snapshot to Reader: it logs what Tables warns about.
@@ -197,11 +342,11 @@ func (r snapshotReader) EachCells(ctx context.Context, table string, columns []s
 // WriteTable writes the findings as a table of text.
 func WriteTable(w io.Writer, findings []Finding) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "DATABASE\tTABLE\tCOLUMN\tRULE\tROWS\tSCANNED"); err != nil {
+	if _, err := fmt.Fprintln(tw, "DATABASE\tTABLE\tCOLUMN\tPATH\tRULE\tROWS\tSCANNED"); err != nil {
 		return err
 	}
 	for _, f := range findings {
-		if _, err := fmt.Fprintln(tw, strings.Join([]string{f.DB, f.Table, f.Column, f.Rule,
+		if _, err := fmt.Fprintln(tw, strings.Join([]string{f.DB, f.Table, f.Column, f.Path, f.Rule,
 			strconv.FormatInt(f.Rows, 10), strconv.FormatInt(f.Scanned, 10)}, "\t")); err != nil {
 			return err
 		}

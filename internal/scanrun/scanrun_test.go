@@ -5,7 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -209,10 +211,330 @@ func TestRunFailureNamesTheTableAndNoValue(t *testing.T) {
 	}
 }
 
+func jsonTable(rows ...string) *fakeReader {
+	f := &fakeReader{
+		tables: map[string][]source.TableInfo{"shop": {{Name: "docs", Columns: cols("id", "INT", "doc", "JSON")}}},
+		rows:   map[string][][]sql.RawBytes{},
+	}
+	for i, r := range rows {
+		f.rows["shop.docs"] = append(f.rows["shop.docs"], row(strconv.Itoa(i), r))
+	}
+	return f
+}
+
+func emailPaths(t *testing.T, got []Finding) []string {
+	t.Helper()
+	var out []string
+	for _, g := range got {
+		if g.Rule == "pii-email" {
+			out = append(out, g.Path)
+		}
+	}
+	return out
+}
+
+func TestRunReportsTheLeavesOfAJSONColumnByPath(t *testing.T) {
+	f := jsonTable(`{"profile":{"email":"a@example.com"},"list":[{"m":"b@example.com"},"c@example.com"],` +
+		`"n":123,"ok":true,"a@example.com":1,"odd key":"d@example.com","nil":null}`)
+	got, err := Run(context.Background(), f, piiConfig(t), []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`$.list[*]`, `$.list[*].m`, `$.profile.email`, `$["odd key"]`}
+	if p := emailPaths(t, got); !slices.Equal(p, want) {
+		t.Errorf("paths = %q, want %q", p, want)
+	}
+	for _, g := range got {
+		if g.Rows != 1 || g.Scanned != 1 || g.Column != "doc" {
+			t.Errorf("finding = %+v", g)
+		}
+	}
+}
+
+func TestRunReportsAStringAtTheRootOfAJSONColumnAsDollar(t *testing.T) {
+	got, err := Run(context.Background(), jsonTable(`"a@example.com"`), piiConfig(t), []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := emailPaths(t, got); !slices.Equal(p, []string{"$"}) {
+		t.Errorf("paths = %q", p)
+	}
+}
+
+func TestRunDoesNotScanNumbersBooleansOrKeys(t *testing.T) {
+	f := jsonTable(`{"a@example.com":1,"b":12345,"c":false,"d":null}`, `[1,2,3]`)
+	got, err := Run(context.Background(), f, piiConfig(t), []string{"shop"})
+	if err != nil || len(got) != 0 {
+		t.Errorf("findings = %+v, %v", got, err)
+	}
+}
+
+func TestRunDecodesTheLeafBeforeScanning(t *testing.T) {
+	// The address is written with a JSON escape: only the decoded string matches.
+	f := jsonTable(`{"m":"a\u0040example.com"}`)
+	got, err := Run(context.Background(), f, piiConfig(t), []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := emailPaths(t, got); !slices.Equal(p, []string{"$.m"}) {
+		t.Errorf("paths = %q", p)
+	}
+}
+
+func TestRunCountsAPathAndRuleOncePerRow(t *testing.T) {
+	f := jsonTable(
+		`{"l":["a@example.com","b@example.com"],"x":"c@example.com"}`,
+		`{"l":["d@example.com"]}`,
+		`{"l":[]}`,
+		`null`,
+	)
+	got, err := Run(context.Background(), f, piiConfig(t), []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]int64{}
+	for _, g := range got {
+		if g.Rule == "pii-email" {
+			rows[g.Path] = g.Rows
+			if g.Scanned != 4 {
+				t.Errorf("scanned = %d, want 4 (the JSON null is a value, not NULL)", g.Scanned)
+			}
+		}
+	}
+	if len(rows) != 2 || rows["$.l[*]"] != 2 || rows["$.x"] != 1 {
+		t.Errorf("rows by path = %v", rows)
+	}
+}
+
+func TestRunOrdersFindingsByColumnThenPathThenRule(t *testing.T) {
+	cfg, err := scan.Parse([]byte("[[rules]]\nid = \"b\"\nregex = 'v'\n[[rules]]\nid = \"a\"\nregex = 'v'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Run(context.Background(), jsonTable(`{"z":"v","a":"v"}`), cfg, []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, g := range got {
+		lines = append(lines, g.Path+" "+g.Rule)
+	}
+	want := []string{"$.a a", "$.a b", "$.z a", "$.z b"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("order = %v, want %v", lines, want)
+	}
+}
+
+// manyPaths is a JSON object with n distinct keys that all hold an address.
+func manyPaths(n int, prefix string) string {
+	var parts []string
+	for i := range n {
+		parts = append(parts, `"`+prefix+strconv.Itoa(i)+`":"x@example.com"`)
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+func TestRunPathLimitIsExactlyMaxPaths(t *testing.T) {
+	// 100 distinct paths are all reported; 101 collapse into one "*" row.
+	got, err := Run(context.Background(), jsonTable(manyPaths(maxPaths, "k")), piiConfig(t), []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := emailPaths(t, got); len(p) != maxPaths || slices.Contains(p, "*") {
+		t.Fatalf("at the limit: %d paths, want %d", len(p), maxPaths)
+	}
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	f := jsonTable(manyPaths(maxPaths+1, "k"), manyPaths(2, "k"), `{"other":"nothing"}`)
+	got, err = run(context.Background(), f, piiConfig(t), []string{"shop"}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := emailPaths(t, got); !slices.Equal(p, []string{"*"}) {
+		t.Fatalf("over the limit: paths = %d %q", len(p), p)
+	}
+	for _, g := range got {
+		if g.Rule == "pii-email" && (g.Rows != 2 || g.Scanned != 3) {
+			t.Errorf("finding = %+v, want rows 2 (the rows the rule matched) and scanned 3", g)
+		}
+	}
+	out := logs.String()
+	for _, want := range []string{"level=WARN", "database=shop", "table=docs", "column=doc", "rule=pii-email"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "example.com") || strings.Contains(out, "$") || strings.Contains(out, "k1") {
+		t.Errorf("log holds a value or a path: %s", out)
+	}
+	if n := strings.Count(out, "level=WARN"); n != 1 {
+		t.Errorf("%d warnings, want 1", n)
+	}
+}
+
+func TestRunPathLimitDoesNotDependOnTheRowOrder(t *testing.T) {
+	// The same rows in two orders: the paths of the first row alone are under the
+	// limit, the union is over it.
+	a, b := manyPaths(60, "a"), manyPaths(60, "b")
+	var res [2][]Finding
+	for i, rows := range [][]string{{a, b}, {b, a}} {
+		got, err := Run(context.Background(), jsonTable(rows...), piiConfig(t), []string{"shop"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res[i] = got
+	}
+	if !slices.Equal(res[0], res[1]) {
+		t.Errorf("order changed the result:\n%+v\n%+v", res[0], res[1])
+	}
+	if p := emailPaths(t, res[0]); !slices.Equal(p, []string{"*"}) {
+		t.Errorf("paths = %d", len(p))
+	}
+}
+
+func TestRunKeepsOnlyMaxPathsPathsInMemory(t *testing.T) {
+	// A column keyed by ids must not grow the state with its rows.
+	var rows []string
+	for i := range 2000 {
+		rows = append(rows, `{"id`+strconv.Itoa(i)+`":"x@example.com"}`)
+	}
+	got, err := Run(context.Background(), jsonTable(rows...), piiConfig(t), []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := emailPaths(t, got); !slices.Equal(p, []string{"*"}) || got[0].Rows != 2000 {
+		t.Errorf("findings = %+v", got)
+	}
+}
+
+func TestRunLimitIsPerColumnAndRule(t *testing.T) {
+	// Another rule on the same column stays under its own limit.
+	cfg, err := scan.Parse([]byte("[[rules]]\nid = \"all\"\nregex = 'example'\n[[rules]]\nid = \"few\"\nregex = 'k0@'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts []string
+	for i := range maxPaths + 5 {
+		parts = append(parts, `"k`+strconv.Itoa(i)+`":"k`+strconv.Itoa(i)+`@example.com"`)
+	}
+	got, err := Run(context.Background(), jsonTable("{"+strings.Join(parts, ",")+"}"), cfg, []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all, few []string
+	for _, g := range got {
+		if g.Rule == "all" {
+			all = append(all, g.Path)
+		} else {
+			few = append(few, g.Path)
+		}
+	}
+	if !slices.Equal(all, []string{"*"}) || !slices.Equal(few, []string{"$.k0"}) {
+		t.Errorf("all = %q, few = %q", all, few)
+	}
+}
+
+func TestRunScansAnInvalidJSONValueAsAWholeString(t *testing.T) {
+	// A JSON column holds valid JSON, but a value that is not is not skipped.
+	got, err := Run(context.Background(), jsonTable(`{broken a@example.com`), piiConfig(t), []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Path != "" || got[0].Rows != 1 {
+		t.Errorf("findings = %+v", got)
+	}
+}
+
+func TestRunColumnRuleOnAJSONColumnIsOneFindingWithoutAPath(t *testing.T) {
+	// A rule that has only a path flags the column, not a place in the document:
+	// it is reported once, with no path, even when the document has no string at
+	// all, and it does not fan out into one finding per leaf.
+	cfg, err := scan.Parse([]byte("[[rules]]\nid = \"by-name\"\npath = '\\.doc$'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := jsonTable(`{"age":30}`, `{"a":"x","b":"y"}`, `[]`, `{"k":["p","q"]}`)
+	got, err := Run(context.Background(), f, cfg, []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Path != "" || got[0].Rows != 4 || got[0].Scanned != 4 {
+		t.Errorf("findings = %+v, want one with no path, 4 rows", got)
+	}
+}
+
+func TestRunColumnRuleAndValueRuleOnAJSONColumn(t *testing.T) {
+	cfg, err := scan.Parse([]byte("[[rules]]\nid = \"by-name\"\npath = '\\.doc$'\n" +
+		"[[rules]]\nid = \"mail\"\nregex = '[a-z]+@example\\.com'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Run(context.Background(), jsonTable(`{"m":"a@example.com"}`), cfg, []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, g := range got {
+		lines = append(lines, g.Rule+" "+g.Path)
+	}
+	if want := []string{"by-name ", "mail $.m"}; !slices.Equal(lines, want) {
+		t.Errorf("findings = %q, want %q", lines, want)
+	}
+}
+
+func TestRunInvalidJSONDoesNotTakeAPathSlot(t *testing.T) {
+	// maxPaths real paths plus a value that is not JSON: no "*", and the value
+	// shows up on its own line with no path.
+	f := jsonTable(manyPaths(maxPaths, "k"), `{broken a@example.com`, `{broken b@example.com`)
+	got, err := Run(context.Background(), f, piiConfig(t), []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := emailPaths(t, got)
+	if len(p) != maxPaths+1 || slices.Contains(p, "*") || p[0] != "" {
+		t.Fatalf("%d paths, want %d and the one with no path first", len(p), maxPaths+1)
+	}
+	for _, g := range got {
+		if g.Rule == "pii-email" && g.Path == "" && g.Rows != 2 {
+			t.Errorf("finding = %+v, want 2 rows", g)
+		}
+	}
+}
+
+func TestRunScansOtherColumnsAsAWholeValueWithoutAPath(t *testing.T) {
+	// A MariaDB JSON column is LONGTEXT, so it is scanned whole as well.
+	f := &fakeReader{
+		tables: map[string][]source.TableInfo{"shop": {{Name: "docs", Columns: cols("doc", "LONGTEXT", "t", "TEXT")}}},
+		rows:   map[string][][]sql.RawBytes{"shop.docs": {row(`{"m":"a@example.com"}`, "b@example.com")}},
+	}
+	got, err := Run(context.Background(), f, piiConfig(t), []string{"shop"})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("findings = %+v, %v", got, err)
+	}
+	for _, g := range got {
+		if g.Path != "" {
+			t.Errorf("finding = %+v, want no path", g)
+		}
+	}
+}
+
+func TestRunPathRuleSeesTheColumnPathNotTheLeafPath(t *testing.T) {
+	// B-206: the allowlist/rule path stays DB.TABLE.COLUMN for a JSON leaf.
+	cfg, err := scan.Parse([]byte("[[rules]]\nid = \"by-path\"\npath = '^shop\\.docs\\.doc$'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Run(context.Background(), jsonTable(`{"x":"v"}`), cfg, []string{"shop"})
+	// The rule saw DB.TABLE.COLUMN, and a rule on the column has no path of its own.
+	if err != nil || len(got) != 1 || got[0].Path != "" || got[0].Rows != 1 {
+		t.Errorf("findings = %+v, %v", got, err)
+	}
+}
+
 func sampleFindings() []Finding {
 	return []Finding{
 		{DB: "shop", Table: "users", Column: "mail", Rule: "pii-email", Rows: 2, Scanned: 3},
-		{DB: "shop", Table: "users", Column: "memo", Rule: "pii-email", Rows: 1, Scanned: 40},
+		{DB: "shop", Table: "users", Column: "memo", Rule: "pii-email", Path: "$.profile.email", Rows: 1, Scanned: 40},
 	}
 }
 
@@ -221,9 +543,9 @@ func TestWriteTable(t *testing.T) {
 	if err := WriteTable(&b, sampleFindings()); err != nil {
 		t.Fatal(err)
 	}
-	want := "DATABASE  TABLE  COLUMN  RULE       ROWS  SCANNED\n" +
-		"shop      users  mail    pii-email  2     3\n" +
-		"shop      users  memo    pii-email  1     40\n"
+	want := "DATABASE  TABLE  COLUMN  PATH             RULE       ROWS  SCANNED\n" +
+		"shop      users  mail                     pii-email  2     3\n" +
+		"shop      users  memo    $.profile.email  pii-email  1     40\n"
 	if b.String() != want {
 		t.Errorf("table:\n%s\nwant:\n%s", b.String(), want)
 	}
@@ -244,8 +566,8 @@ func TestWriteJSONIsOneObjectPerLine(t *testing.T) {
 	if err := WriteJSON(&b, sampleFindings()); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"database":"shop","table":"users","column":"mail","rule":"pii-email","rows":2,"scanned":3}` + "\n" +
-		`{"database":"shop","table":"users","column":"memo","rule":"pii-email","rows":1,"scanned":40}` + "\n"
+	want := `{"database":"shop","table":"users","column":"mail","path":"","rule":"pii-email","rows":2,"scanned":3}` + "\n" +
+		`{"database":"shop","table":"users","column":"memo","path":"$.profile.email","rule":"pii-email","rows":1,"scanned":40}` + "\n"
 	if b.String() != want {
 		t.Errorf("json:\n%s\nwant:\n%s", b.String(), want)
 	}
