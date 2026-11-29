@@ -32,7 +32,8 @@ type Result struct {
 	Tree      string   // the tree of the output directory
 	Created   bool     // this call created the branch
 	Unchanged bool     // the branch existed and its tip already has this tree
-	Removed   []string // the branches this call deleted because of KeepDaily, oldest first
+	Weekly    string   // the weekly branch of the day's ISO week, e.g. "weekly/2026-W48"; empty without KeepWeekly
+	Removed   []string // the branches this call deleted because of KeepDaily and KeepWeekly: the daily ones, then the weekly ones, each oldest first
 }
 
 // Commit records the output directory as the generation of the day o.Now falls
@@ -102,11 +103,33 @@ func Commit(ctx context.Context, o Options, written []string) (Result, error) {
 		log.Info("git generation committed", "branch", branch, "commit", res.Commit, "tree", res.Tree)
 	}
 
-	if o.KeepDaily > 0 {
-		if res.Removed, err = pruneDaily(ctx, r, o.KeepDaily, branch, log); err != nil {
+	// The order of the design (7.2, steps 4 to 6): the weekly branch is made before
+	// the checks of the deletions, which can refuse a run (review R-263).
+	if o.KeepWeekly > 0 {
+		if res.Weekly, err = writeWeekly(ctx, r, root, res.Commit, WeeklyBranch(now), log); err != nil {
 			return Result{}, err
 		}
 	}
+
+	// Both lists are made before any branch is deleted, so a refusal of one leaves
+	// the other kind whole too.
+	var removed []string
+	if o.KeepDaily > 0 {
+		if removed, err = planPrune(ctx, r, "daily", "--keep-daily", o.KeepDaily, branch); err != nil {
+			return Result{}, err
+		}
+	}
+	if o.KeepWeekly > 0 {
+		weekly, err := planPrune(ctx, r, "weekly", "--keep-weekly", o.KeepWeekly, res.Weekly)
+		if err != nil {
+			return Result{}, err
+		}
+		removed = append(removed, weekly...)
+	}
+	if err := removeBranches(ctx, r, removed, log); err != nil {
+		return Result{}, err
+	}
+	res.Removed = removed
 
 	start := time.Now()
 	if _, err := r.git(ctx, "reflog", "expire", "--expire=now", "--all"); err != nil {

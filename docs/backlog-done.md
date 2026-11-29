@@ -1789,3 +1789,17 @@
   - [x] `--git-push` で、ローカルから消したブランチだけがリモートからも消え、push に失敗したときはリモートの古い世代が残る
   - [x] README の「Old generations」と「Failure handling」を同じ変更で更新する
 - 結果: `internal/gitgen` に `Options.KeepDaily`、`Result.Removed`、`pruneDaily`、`DeleteRemote` を足し、`--keep-daily` を `dump.recordGeneration`（push の後に `DeleteRemote`）とフラグにつないだ。`task test:integration`（MySQL 8.0 / 8.4）まで通した。計画にない追加として、今日より後の日付の `daily/` ブランチがあって今日のブランチが消える対象に入るときは、何も消す前にエラーにする（時計が戻ったときに、古いブランチだけ消えて失敗するのを防ぐ）。`gc` や push の失敗でリモートに消し残した世代は、次の実行では消えない（仕様どおり。README に手で消す手順がある）。レビューで却下した指摘は `docs/review-decisions.md` の R-260、R-261。
+
+## B-225 [done|P2] git 世代: `--keep-weekly M` で週次ブランチ（`weekly/YYYY-Www`）を作り、保持数を超えた週次を消す（第 2 段階の 2）
+- 依存: B-224
+- 概要: 日次より長く残す世代として、ISO 週ごとに 1 世代を残す。設計書の 6.4、6.5、7.2 の手順 5・8 に従う。
+- 仕様:
+  - 設計書の 6.4 に従う。`--keep-weekly M`（M は 1 以上）は `--git-commit` が要る。実行のたびに、今日の日次の先頭の tree を写した 1 コミット（`git commit-tree <tree> -p <root>`、日付と作成者は日次の先頭のもの）を作り、`weekly/<今日の ISO 年>-W<ISO 週>` をそれに向ける。週の最後のダンプがその週の世代として残る。曜日の設定は持たない。
+  - 週次は、同じ週の途中の実行で作り直されるので、push は `+refs/heads/weekly/…:refs/heads/weekly/…` の force で送る（ツールが管理する名前に限る）。日次は force しない。リモートで `weekly/*` の force push を許す必要があることを README に書く。
+  - `--keep-weekly` を指定したときだけ週次を作り、消す。`--keep-daily` だけなら週次は作らず、消さない。
+  - `IsManagedBranch` に `^weekly/\d{4}-W\d{2}$` を足す。
+- 受け入れ条件:
+  - [x] 週次ブランチが、その週の最新の日次の tree を写した 1 コミット（親は root）として作られ、同じ週の次の実行で追いつく。ISO 年をまたぐ週（`2026-W53`、`2027-W01`）の名前が正しい
+  - [x] M 本を超えた週次が消える。`--keep-daily` だけのときは週次に触れない
+  - [x] `--git-push` で、週次が force で、日次が force なしで送られ、消した週次がリモートからも消える
+  - [x] README（Git generations 節と Failure handling）を同じ変更で更新する

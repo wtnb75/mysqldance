@@ -528,20 +528,6 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）
 
-## B-225 [ready|P2] git 世代: `--keep-weekly M` で週次ブランチ（`weekly/YYYY-Www`）を作り、保持数を超えた週次を消す（第 2 段階の 2）
-- 依存: B-224
-- 概要: 日次より長く残す世代として、ISO 週ごとに 1 世代を残す。設計書の 6.4、6.5、7.2 の手順 5・8 に従う。
-- 仕様:
-  - 設計書の 6.4 に従う。`--keep-weekly M`（M は 1 以上）は `--git-commit` が要る。実行のたびに、今日の日次の先頭の tree を写した 1 コミット（`git commit-tree <tree> -p <root>`、日付と作成者は日次の先頭のもの）を作り、`weekly/<今日の ISO 年>-W<ISO 週>` をそれに向ける。週の最後のダンプがその週の世代として残る。曜日の設定は持たない。
-  - 週次は、同じ週の途中の実行で作り直されるので、push は `+refs/heads/weekly/…:refs/heads/weekly/…` の force で送る（ツールが管理する名前に限る）。日次は force しない。リモートで `weekly/*` の force push を許す必要があることを README に書く。
-  - `--keep-weekly` を指定したときだけ週次を作り、消す。`--keep-daily` だけなら週次は作らず、消さない。
-  - `IsManagedBranch` に `^weekly/\d{4}-W\d{2}$` を足す。
-- 受け入れ条件:
-  - [ ] 週次ブランチが、その週の最新の日次の tree を写した 1 コミット（親は root）として作られ、同じ週の次の実行で追いつく。ISO 年をまたぐ週（`2026-W53`、`2027-W01`）の名前が正しい
-  - [ ] M 本を超えた週次が消える。`--keep-daily` だけのときは週次に触れない
-  - [ ] `--git-push` で、週次が force で、日次が force なしで送られ、消した週次がリモートからも消える
-  - [ ] README（Git generations 節と Failure handling）を同じ変更で更新する
-
 ## B-226 [ready|P3] git 世代: 第 1 段階の最終レビューで先送りした 5 点を直す
 - 依存: B-223
 - 概要: B-223 のコードレビューで Minor として先送りした、まれな環境での失敗と文言を直す。
@@ -751,3 +737,4 @@
 ## B-206 [done|P2] スキャン: 許可リストが検出を取りこぼす 2 つの場合（`paths` と `regexTarget = "line"`）を決める
 ## B-223 [done|P2] git 世代: `--git-commit` と `--git-push` で、日次ブランチに世代を記録して push する（第 1 段階）
 ## B-224 [done|P2] git 世代: `--keep-daily N` で、保持数を超えた日次ブランチをローカルとリモートから消す（第 2 段階の 1）
+## B-225 [done|P2] git 世代: `--keep-weekly M` で週次ブランチ（`weekly/YYYY-Www`）を作り、保持数を超えた週次を消す（第 2 段階の 2）
