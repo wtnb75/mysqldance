@@ -73,6 +73,7 @@ task fmt                # go fmt と go fix
 
 ```sh
 task backlog:done ID=B-NNN  # ready の項目を done にする（見出しは # Done 節、本文は docs/backlog-done.md、どちらも ID 昇順）。NOTE='...' で「結果」の行を足す
+                            # 未チェックの条件が残っているとエラー。全部を満たしているときだけ ALL=1 で全部を [x] にする
 task test:scripts           # scripts/*.py の単体テスト（pytest が要る。task check には含めない）
 task backlog:stats   # priority × status の件数表
 task backlog:next    # 着手可能な候補（ready 欄、todo 欄。N=5 で件数変更）と、依存が未完了の blocked 項目

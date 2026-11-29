@@ -231,7 +231,7 @@ max_visits = 3
 on_exceed = "report_stopped"
 
 [states.record_done]
-prompt = "実装と同じ変更の中で、`task backlog:done ID=B-NNN` を実行する（受け入れ条件を `[x]` にし、見出しを `[done|Pn]` にして `# Done` 節へ、本文は `docs/backlog-done.md` へ、どちらも ID の昇順の位置に入れる。結果を残すなら `NOTE='...'`）。実行後に `git diff` で、対象の項目だけが動いたことを確かめる。`BACKLOG.md` に実装中の中間状態は書かない。"
+prompt = "実装と同じ変更の中で、`task backlog:done ID=B-NNN ALL=1` を実行する（`verify` で全ての受け入れ条件を満たしたと確かめた後なので、`ALL=1` で全部を `[x]` にし、見出しを `[done|Pn]` にして `# Done` 節へ、本文は `docs/backlog-done.md` へ、どちらも ID の昇順の位置に入れる。結果を残すなら `NOTE='...'`）。実行後に `git diff` で、対象の項目だけが動いたことを確かめる。`BACKLOG.md` に実装中の中間状態は書かない。"
 notes = ["auto"]
 goto = "commit"
 

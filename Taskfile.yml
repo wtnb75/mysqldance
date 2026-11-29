@@ -169,12 +169,14 @@ tasks:
 
   # Moves ID (B-NNN) to Done: BACKLOG.md keeps the heading, docs/backlog-done.md
   # gets the whole block, both in ID order. NOTE is added as a "- 結果:" line.
+  # An item with an unchecked "- [ ]" is refused; ALL=1 marks every one [x], for
+  # when all the conditions hold.
   backlog:done:
-    desc: Mark a ready backlog item done (ID=B-NNN, optional NOTE=...)
+    desc: Mark a ready backlog item done (ID=B-NNN, optional ALL=1, NOTE=...)
     requires:
       vars: [ID]
     cmds:
-      - python3 -I scripts/backlog_done.py {{.ID}}{{if .NOTE}} --note {{.NOTE | squote}}{{end}}
+      - python3 -I scripts/backlog_done.py {{.ID}}{{if .ALL}} --all{{end}}{{if .NOTE}} --note {{.NOTE | squote}}{{end}}
 
   # Needs pytest (not part of check, which has no Python dependency).
   test:scripts:

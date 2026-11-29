@@ -4,9 +4,11 @@
 Moves the block of ID from the "# Backlog" section of BACKLOG.md to
 docs/backlog-done.md, and leaves its heading line in the "# Done" section. Both
 go in ascending ID order. The heading becomes [done|Pn] and every "- [ ]" in
-the block becomes "- [x]" (the caller has checked that the conditions hold).
+the block becomes "- [x]" when --all is given.
 
-Usage: backlog_done.py B-NNN [--note TEXT] [--backlog FILE] [--done-file FILE]
+An item with an unchecked "- [ ]" is refused unless --all is given.
+
+Usage: backlog_done.py B-NNN [--all] [--note TEXT] [--backlog FILE] [--done-file FILE]
 Format: see .claude/skills/mgmt-backlog/SKILL.md
 """
 
@@ -52,8 +54,15 @@ def insert_position(lines, lo, hi, num):
     return hi
 
 
-def mark_done(backlog, done, item, note=None):
-    """Return the new texts of BACKLOG.md and docs/backlog-done.md."""
+UNCHECKED = re.compile(r"^(\s*- )\[ \]")
+
+
+def mark_done(backlog, done, item, note=None, mark_all=False):
+    """Return the new texts of BACKLOG.md and docs/backlog-done.md.
+
+    A block with an unchecked "- [ ]" is refused unless mark_all is set: then they
+    all become "- [x]". Without it the caller ticks the conditions that hold first,
+    so that one that does not hold cannot be recorded as met by accident."""
     b = backlog.split("\n")
     d = done.split("\n")
     done_at = split_sections(b)
@@ -65,8 +74,14 @@ def mark_done(backlog, done, item, note=None):
         raise SystemExit(f"{item} is {status}, not ready")
     if any(id_num(x) == num for x in d if x.startswith("## ")) or any(id_num(x) == num for x in b[done_at:]):
         raise SystemExit(f"{item} is already in the Done records")
+    open_lines = [x.strip() for x in block if UNCHECKED.match(x)]
+    if open_lines and not mark_all:
+        raise SystemExit(
+            f"{item} has {len(open_lines)} unchecked condition(s); tick the ones that hold, "
+            "or pass --all when all of them hold:\n  " + "\n  ".join(open_lines)
+        )
     block[0] = block[0].replace("[ready|", "[done|", 1)
-    block = [re.sub(r"^(\s*- )\[ \]", r"\1[x]", x) for x in block]
+    block = [UNCHECKED.sub(r"\1[x]", x) for x in block]
     while block and block[-1] == "":
         block.pop()
     if note:
@@ -96,6 +111,8 @@ def mark_done(backlog, done, item, note=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("item", help="B-NNN")
+    p.add_argument("--all", action="store_true", dest="mark_all",
+                   help="mark every unchecked condition [x] (use only when all of them hold)")
     p.add_argument("--note", help="a line '- 結果: ...' added to the block")
     p.add_argument("--backlog", default="BACKLOG.md")
     p.add_argument("--done-file", default="docs/backlog-done.md")
@@ -106,7 +123,7 @@ def main():
         backlog = f.read()
     with open(a.done_file, encoding="utf-8") as f:
         done = f.read()
-    new_backlog, new_done = mark_done(backlog, done, a.item, a.note)
+    new_backlog, new_done = mark_done(backlog, done, a.item, a.note, a.mark_all)
     with open(a.backlog, "w", encoding="utf-8") as f:
         f.write(new_backlog)
     with open(a.done_file, "w", encoding="utf-8") as f:
