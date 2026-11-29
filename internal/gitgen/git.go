@@ -25,6 +25,10 @@ type Options struct {
 	Push bool
 	// Remote is where Push sends them; empty means "origin".
 	Remote string
+	// KeepDaily, when above zero, is the number of daily branches to keep: the
+	// managed ones with the newest names. The older ones are deleted after the
+	// day is recorded. Zero keeps every branch.
+	KeepDaily int
 	// Now is the clock that names the generation; nil means time.Now. The value
 	// is used in UTC.
 	Now func() time.Time

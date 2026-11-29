@@ -389,6 +389,10 @@ rules for sensitive data). They count only as the first argument.
                              --git-commit
       --git-remote NAME      remote that --git-push sends to (default origin).
                              Needs --git-push
+      --keep-daily N         keep the N newest daily branches and delete the
+                             older ones (1 or more; today's counts). With
+                             --git-push, those deleted in this run are deleted
+                             from the remote too. Needs --git-commit
       --log-level LEVEL      debug, info, warn or error (default info). Logs go
                              to standard error
       --log-format FORMAT    text or json (default text)
@@ -409,7 +413,7 @@ rules for sensitive data). They count only as the first argument.
 		gitMessage, gitRemote                    string
 		fileMode, dirMode                        string
 		sortMemory                               string
-		port, jobs                               int
+		port, jobs, keepDaily                    int
 		rowsPerInsert, rowsPerFile               uint64
 		maxInsertBytes                           int
 		lockTimeout                              time.Duration
@@ -457,6 +461,7 @@ rules for sensitive data). They count only as the first argument.
 	fs.StringVar(&gitMessage, "git-message", "", "")
 	fs.BoolVar(&gitPush, "git-push", false, "")
 	fs.StringVar(&gitRemote, "git-remote", "", "")
+	fs.IntVar(&keepDaily, "keep-daily", 0, "")
 	fs.StringVar(&logLevel, "log-level", "info", "")
 	fs.StringVar(&logFormat, "log-format", "text", "")
 	fs.BoolVar(&showVersion, "version", false, "")
@@ -475,6 +480,10 @@ rules for sensitive data). They count only as the first argument.
 	if showVersion {
 		return dump.Options{}, errVersion
 	}
+	// 0 is a value the user can give, and an invalid one, so "not given" is told
+	// from it by visiting the flags that were set.
+	keepDailyGiven := false
+	fs.Visit(func(f *flag.Flag) { keepDailyGiven = keepDailyGiven || f.Name == "keep-daily" })
 	usage := func(format string, a ...any) (dump.Options, error) {
 		_, _ = fmt.Fprintf(stderr, "mysqldance: "+format+"\n", a...)
 		fs.Usage()
@@ -507,6 +516,11 @@ rules for sensitive data). They count only as the first argument.
 		return usage("--git-message needs --git-commit")
 	case gitRemote != "" && !gitPush:
 		return usage("--git-remote needs --git-push")
+	case keepDailyGiven && !gitCommit:
+		return usage("--keep-daily needs --git-commit")
+	case keepDailyGiven && keepDaily < 1:
+		// Zero would delete every generation, including today's.
+		return usage("--keep-daily must be 1 or more, not %d", keepDaily)
 	case len(pgSchemas) > 0 && target != targetPostgres:
 		return usage("--pg-schema applies to --target %s only", targetPostgres)
 	case rowsPerInsert == 0 || rowsPerInsert > math.MaxUint32:
@@ -615,7 +629,7 @@ rules for sensitive data). They count only as the first argument.
 			remote = "origin"
 		}
 		// An empty message stays empty here: dump.Run fills it from the databases.
-		opt.Git = &gitgen.Options{Message: gitMessage, Push: gitPush, Remote: remote}
+		opt.Git = &gitgen.Options{Message: gitMessage, Push: gitPush, Remote: remote, KeepDaily: keepDaily}
 	}
 	// dump builds the MySQL writer from Data; another writer takes the options
 	// itself, and dump refuses both.

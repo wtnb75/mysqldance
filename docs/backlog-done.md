@@ -1772,3 +1772,20 @@
   - [x] git の処理の失敗は `ErrGeneration` で、ダンプは書かれたまま。`--strict-rules` で失敗した実行は世代にしない
   - [x] README の「Git generations」と「Failure handling」を同じ変更で更新する
 - 結果: `internal/gitgen`（事前検査、記録、push）を足し、`dump.Run` とフラグ（`--git-commit`、`--git-message`、`--git-push`、`--git-remote`）につないだ。実機の `git`（2.47.3）で、`task test:integration`（MySQL 8.0 / 8.4）まで通した。計画にない追加として、`--file-mode` から `.git` の権限を導いた（`DirMode`）。最終レビューの指摘のうち、世代の日付を実行の開始時刻にすること、中断で git を SIGINT で止めることは直した。先送りした点は B-226、gc の負荷は B-227。
+
+## B-224 [done|P2] git 世代: `--keep-daily N` で、保持数を超えた日次ブランチをローカルとリモートから消す（第 2 段階の 1）
+- 依存: B-223
+- 概要: 日次ブランチの保持数を指定でき、超えた古い世代がブランチごと消えて `gc` で容量が戻る。設計書（`docs/superpowers/specs/2026-11-27-git-generations.md`）の 6.5、7.2 の手順 6・8、9 節に従う。
+- 仕様:
+  - 設計書の 6.5 に従う。`--keep-daily N`（N は 1 以上。0 以下は使い方のエラー）は `--git-commit` が要る。管理対象（`^daily/\d{4}-\d{2}-\d{2}$`）のうち名前が新しい N 本を残し、残りを `git branch -D` で消す。今日のブランチは数に入る。本数で数える（ダンプの無い日があっても世代は減らない）。
+  - 順序は、記録 → 削除 → `reflog expire` と `gc` → push → リモートの削除。新しい世代を送ってから、古い世代をリモートから消す（push に失敗したら、リモートの古い世代は消さない）。
+  - リモートから消すのは、この実行でローカルから消したものだけ（ローカルに無いだけのリモートのブランチは消さない。新しいマシンの空のリポジトリがリモートの世代を全部消さないため）。消し残したものは `git push REMOTE --delete` で手で消す（README に書く）。
+  - ログは `INFO` の `git branch removed`（`branch`）。
+  - 前提: 利用者のブランチ・タグは、名前が管理対象に一致しない限り読むことも書くこともしない。
+- 受け入れ条件:
+  - [x] `--keep-daily` を `--git-commit` なしで指定、または 0 以下を指定すると使い方のエラーになる
+  - [x] 保持数を超えた管理対象の日次ブランチだけが消え、利用者のブランチとタグは残る。消えた世代にしか無い blob が `gc` の後で到達できない
+  - [x] ダンプの無い日があっても、残る世代が減らない（本数で数える）
+  - [x] `--git-push` で、ローカルから消したブランチだけがリモートからも消え、push に失敗したときはリモートの古い世代が残る
+  - [x] README の「Old generations」と「Failure handling」を同じ変更で更新する
+- 結果: `internal/gitgen` に `Options.KeepDaily`、`Result.Removed`、`pruneDaily`、`DeleteRemote` を足し、`--keep-daily` を `dump.recordGeneration`（push の後に `DeleteRemote`）とフラグにつないだ。`task test:integration`（MySQL 8.0 / 8.4）まで通した。計画にない追加として、今日より後の日付の `daily/` ブランチがあって今日のブランチが消える対象に入るときは、何も消す前にエラーにする（時計が戻ったときに、古いブランチだけ消えて失敗するのを防ぐ）。`gc` や push の失敗でリモートに消し残した世代は、次の実行では消えない（仕様どおり。README に手で消す手順がある）。レビューで却下した指摘は `docs/review-decisions.md` の R-260、R-261。
