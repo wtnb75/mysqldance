@@ -23,8 +23,10 @@ import (
 // It uses no key, because the value it reads is already masked, so there is no
 // salt and no domain. It BreaksKeys and is UniqueChecked: lower, upper and trim
 // can give two rows one value, so a unique index on the column is compared after
-// the transform. It is refused on the primary key and the ordering key (the rows
-// would have to be sorted by a value that is made after the sort), see checkDerive.
+// the transform. It is refused on the primary key and the ordering key because the
+// acceptance condition of B-187 says so, not because it cannot work: the value is
+// made in the per-row transform, before the rows are sorted (B-171). Allowing it is
+// a separate item; see checkDerive.
 var deriveTransform = Transform{
 	Name: "derive",
 	Args: []ArgDef{
