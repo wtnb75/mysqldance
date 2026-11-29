@@ -577,6 +577,63 @@ func TestWriteJSONIsOneObjectPerLine(t *testing.T) {
 	}
 }
 
+func markedFindings() []Finding {
+	f := sampleFindings()
+	f[0].Masked = true
+	return f
+}
+
+func TestWriteTableMaskedAddsTheColumn(t *testing.T) {
+	var b bytes.Buffer
+	if err := WriteTableMasked(&b, markedFindings()); err != nil {
+		t.Fatal(err)
+	}
+	want := "DATABASE  TABLE  COLUMN  PATH             RULE       ROWS  SCANNED  MASKED\n" +
+		"shop      users  mail                     pii-email  2     3        yes\n" +
+		"shop      users  memo    $.profile.email  pii-email  1     40       no\n"
+	if b.String() != want {
+		t.Errorf("table:\n%s\nwant:\n%s", b.String(), want)
+	}
+}
+
+func TestWriteJSONMaskedAddsTheKey(t *testing.T) {
+	var b bytes.Buffer
+	if err := WriteJSONMasked(&b, markedFindings()); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"database":"shop","table":"users","column":"mail","path":"","rule":"pii-email","rows":2,"scanned":3,"masked":true}` + "\n" +
+		`{"database":"shop","table":"users","column":"memo","path":"$.profile.email","rule":"pii-email","rows":1,"scanned":40,"masked":false}` + "\n"
+	if b.String() != want {
+		t.Errorf("json:\n%s\nwant:\n%s", b.String(), want)
+	}
+	// Without rules the output is the one it was before B-179, whatever Masked holds.
+	var plain bytes.Buffer
+	if err := WriteJSON(&plain, markedFindings()); err != nil || strings.Contains(plain.String(), "masked") {
+		t.Errorf("WriteJSON = %q, %v", plain.String(), err)
+	}
+	var tbl bytes.Buffer
+	if err := WriteTable(&tbl, markedFindings()); err != nil || strings.Contains(tbl.String(), "MASKED") {
+		t.Errorf("WriteTable = %q, %v", tbl.String(), err)
+	}
+}
+
+type fakeCover map[string]bool
+
+func (f fakeCover) Masked(db, table, column, path string) bool {
+	return f[db+"."+table+"."+column+"|"+path]
+}
+
+func TestMarkSetsMaskedAndUnmaskedCountsTheOthers(t *testing.T) {
+	fs := sampleFindings()
+	Mark(fs, fakeCover{"shop.users.memo|$.profile.email": true})
+	if n := Unmasked(fs); fs[0].Masked || !fs[1].Masked || n != 1 {
+		t.Errorf("findings = %+v, unmasked = %d", fs, n)
+	}
+	if n := Unmasked(nil); n != 0 {
+		t.Errorf("unmasked of nothing = %d", n)
+	}
+}
+
 func TestOutputNeverHoldsTheValue(t *testing.T) {
 	const secret = "alice.secret@example.com"
 	f := &fakeReader{

@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"mysqldance/internal/mask"
 	"mysqldance/internal/source"
 )
 
@@ -129,5 +130,71 @@ func TestExecuteOnAServer(t *testing.T) {
 		if strings.Contains(out.String(), v) || strings.Contains(logs.String(), v) {
 			t.Errorf("the output or the log holds %q:\nout:\n%s\nlog:\n%s", v, out.String(), logs.String())
 		}
+	}
+}
+
+// B-179: with masking rules for some of the columns only, the findings of those
+// columns are masked and the others are not.
+func TestExecuteMarksWhatTheRulesCoverOnAServer(t *testing.T) {
+	cfg, dsn := testServer(t)
+	admin, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	db := "mysqldance_test_" + hex.EncodeToString(buf)
+	ctx := context.Background()
+	conn, err := admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.ExecContext(context.Background(), "DROP DATABASE IF EXISTS `"+db+"`")
+		_ = conn.Close()
+	})
+	for _, stmt := range []string{
+		"CREATE DATABASE `" + db + "`",
+		"USE `" + db + "`",
+		"CREATE TABLE users (id INT PRIMARY KEY, mail VARCHAR(60), alt VARCHAR(60), memo VARCHAR(60), doc JSON)",
+		"INSERT INTO users VALUES (1,'alice.secret@example.com','bob.secret@example.org','carol.secret@example.net'," +
+			"'{\"a\":{\"mail\":\"dave.secret@example.com\"},\"b\":\"erin.secret@example.com\"}')",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	rules, err := mask.Parse([]byte("version: 1\nrules:\n"+
+		"  "+db+".users.mail:\n    use: fixed\n    value: x\n"+
+		"  "+db+".users.alt:\n    use: keep\n"+
+		"  "+db+".users.doc:\n    paths:\n      $.a:\n        use: nullify\n"), mask.DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Execute(ctx, Options{Source: cfg, DBs: []string{db}, Config: piiConfig(t), Rules: rules})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	var have []string
+	for _, f := range got {
+		have = append(have, f.Column+f.Path+":"+strconv.FormatBool(f.Masked))
+	}
+	want := []string{"alt:false", "doc$.a.mail:true", "doc$.b:false", "mail:true", "memo:false"}
+	if strings.Join(have, " ") != strings.Join(want, " ") {
+		t.Errorf("findings = %v\nwant       %v", have, want)
+	}
+	if Unmasked(got) != 3 {
+		t.Errorf("Unmasked = %d, want 3", Unmasked(got))
+	}
+	// A rule that does not fit the catalog fails before anything is read.
+	bad, err := mask.Parse([]byte("version: 1\nrules:\n  "+db+".users.nope:\n    use: keep\n"), mask.DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Execute(ctx, Options{Source: cfg, DBs: []string{db}, Config: piiConfig(t), Rules: bad}); err == nil {
+		t.Error("a rule for a column that does not exist was accepted")
 	}
 }
