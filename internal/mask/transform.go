@@ -38,6 +38,10 @@ type BuildContext struct {
 	// Key is DeriveKey of the salt, the name and the version of the transform; nil
 	// for a transform that does not need a salt.
 	Key []byte
+	// Database and Table are the catalog's spelling of the table of the column, and
+	// Dir the directory of the rule file (Rules.Dir). A transform that applies rules
+	// by the path DB.TABLE.COLUMN (scan_replace) needs them; the rest ignore them.
+	Database, Table, Dir string
 }
 
 // Input is what a Func is given for one row. Row holds every column of the row
@@ -47,6 +51,10 @@ type Input struct {
 	Value sqlvalue.Value
 	Row   []sqlvalue.Value
 	Index int
+	// Hit is set only for a transform with OwnHits: the Func sets *Hit when it
+	// changed the value (or a part of it), and the plan counts the row as a hit
+	// (rows_hit). It is nil for every other transform.
+	Hit *bool
 }
 
 // Func computes the new value of one column of one row. It must be a pure

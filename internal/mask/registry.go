@@ -85,6 +85,14 @@ type Transform struct {
 	// another column of the same row (B-187). The plan applies it after every other
 	// rule of the table, so that Input.Row holds the values those rules wrote.
 	Derived bool
+	// OwnHits is true for a transform that says itself whether it did anything to
+	// a row (B-188): it sets *Input.Hit, and rows_hit counts those rows instead of
+	// every row that is not NULL. scan_replace is one: a row with no match is not a hit.
+	OwnHits bool
+	// Partial is true for a transform that changes only the parts of a value that it
+	// finds (scan_replace, B-188). The scan check (B-179) does not count its column as
+	// masked: a finding that the transform did not describe is still in the output.
+	Partial bool
 	// NoChange is true for a transform that leaves every value as it is (keep). It
 	// only records that the column was looked at, so it costs nothing per row and
 	// may be used on any column, a column of a key included.

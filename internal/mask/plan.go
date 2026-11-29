@@ -29,6 +29,8 @@ type plannedRule struct {
 	from    int
 	// fromCol is the name of that column, checked in Table like col.
 	fromCol string
+	// ownHits is true for a rule whose transform reports its own hits (OwnHits).
+	ownHits bool
 }
 
 // planTable is what a table of the plan keeps besides its rules: its name, and
@@ -87,6 +89,13 @@ func (p *Plan) markDerived(db, table string, from Column) {
 	rules[len(rules)-1].derived = true
 	rules[len(rules)-1].from = from.Index
 	rules[len(rules)-1].fromCol = from.Name
+}
+
+// markOwnHits marks the rule added last as one whose transform counts its own
+// hits (B-188).
+func (p *Plan) markOwnHits(db, table string) {
+	rules := p.tables[planKey(db, table)]
+	rules[len(rules)-1].ownHits = true
 }
 
 // RuleUsage is how many rows a rule was used on, for the report at the end of a
@@ -184,6 +193,18 @@ func (p *Plan) Table(db, table string, cols []sqlvalue.Column) (func(row []sqlva
 			// (the rows_hit of B-187, by decision: not the change of its own column;
 			// see review ledger R-253).
 			hit = r.from
+		}
+		if r.ownHits {
+			// The transform says whether it changed the row (B-188).
+			var hit bool
+			v, err := r.fn(Input{Value: row[r.index], Row: row, Index: r.index, Hit: &hit})
+			if err != nil {
+				return sqlvalue.Value{}, fmt.Errorf("column %q (rule %s): %w", r.col, r.spec, err)
+			}
+			if hit && r.hits != nil {
+				r.hits.Add(1)
+			}
+			return v, nil
 		}
 		if r.hits != nil && !row[hit].IsNull() {
 			r.hits.Add(1)

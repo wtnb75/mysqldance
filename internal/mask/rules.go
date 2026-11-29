@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -64,6 +65,11 @@ type Entry struct {
 // Rules is a parsed rule file; the entries are in file order.
 type Rules struct {
 	Entries []Entry
+	// Dir is the directory of the rule file (Load), which a transform that names
+	// another file (scan_replace, B-188) reads it from. It is empty for rules that
+	// Parse read from memory, and a relative name is then relative to the working
+	// directory.
+	Dir string
 }
 
 // SplitKey splits DB.TABLE.COLUMN. The database is the part before the first
@@ -93,6 +99,7 @@ func Load(path string, reg *Registry) (*Rules, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	rules.Dir = filepath.Dir(path)
 	return rules, nil
 }
 
