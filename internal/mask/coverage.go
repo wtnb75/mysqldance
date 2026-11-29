@@ -22,6 +22,14 @@ func (r *Rules) Coverage(cat Catalog, reg *Registry) (*Coverage, error) {
 		return nil, err
 	}
 	c := &Coverage{cat: cat, whole: map[string]bool{}, paths: map[string][]pathRule{}}
+	// A derive rule is looked at after the others: it covers its column when the
+	// column it reads is covered (B-187). A hash does not: an unsalted hash of a value
+	// that is not masked can be found again by trying the likely values.
+	type derivedEntry struct {
+		key, db, table string
+		rule           Rule
+	}
+	var derived []derivedEntry
 	for _, e := range r.Entries {
 		if e.Key.Column == Wildcard {
 			continue // DB.TABLE.* is keep only: it changes nothing
@@ -33,6 +41,10 @@ func (r *Rules) Coverage(cat Catalog, reg *Registry) (*Coverage, error) {
 		}
 		key := cat.normKey(dbName, tbl.Name, e.Key.Column)
 		if len(e.Rule.Paths) == 0 {
+			if t, ok := reg.Lookup(e.Rule.Use); ok && t.Derived {
+				derived = append(derived, derivedEntry{key: key, rule: e.Rule, db: dbName, table: tbl.Name})
+				continue
+			}
 			if transforms(e.Rule, reg) {
 				c.whole[key] = true
 			}
@@ -47,6 +59,12 @@ func (r *Rules) Coverage(cat Catalog, reg *Registry) (*Coverage, error) {
 				return nil, fmt.Errorf("rule %s: path %q: %w", e.Spec, p.Path, err)
 			}
 			c.paths[key] = append(c.paths[key], pathRule{steps: steps, container: p.Rule.Use == nullifyTransform.Name})
+		}
+	}
+	for _, d := range derived {
+		from, _ := d.rule.Args["from"].(string)
+		if c.whole[cat.normKey(d.db, d.table, from)] {
+			c.whole[d.key] = true
 		}
 	}
 	return c, nil

@@ -290,6 +290,12 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 			// Nothing is transformed, so no key can break.
 			continue
 		}
+		if t.Derived {
+			if err := cat.checkDerive(dbName, *tbl, *col, e.Rule, reg, byColumn); err != nil {
+				bad("%v", err)
+				continue
+			}
+		}
 		if err := cat.checkKeys(dbName, *tbl, *col, t, e.Rule, byColumn); err != nil {
 			bad("%v", err)
 			continue
@@ -302,6 +308,10 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 			continue
 		}
 		plan.add(dbName, tbl.Name, c, e.Spec, t.Name, fn, nil)
+		if t.Derived {
+			from, _ := e.Rule.Args["from"].(string)
+			plan.markDerived(dbName, tbl.Name, columnOf(cols, from))
+		}
 		if t.UniqueChecked {
 			plan.noteChecked(dbName, *tbl, col.Name)
 			if containsFold(tbl.OrderBy, col.Name) {

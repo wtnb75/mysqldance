@@ -22,6 +22,13 @@ type plannedRule struct {
 	// leaves are the paths of a rule with paths, in the order of the file, that
 	// change a value (a keep path is not here: it cannot miss).
 	leaves []*pathLeaf
+	// derived is true for a rule that makes its column from the column at position
+	// from (B-187). Such a rule is applied after the others, and its hits are the
+	// rows where that column is not NULL.
+	derived bool
+	from    int
+	// fromCol is the name of that column, checked in Table like col.
+	fromCol string
 }
 
 // planTable is what a table of the plan keeps besides its rules: its name, and
@@ -70,6 +77,16 @@ func (p *Plan) add(db, table string, col Column, spec, use string, fn Func, leav
 		r.hits = new(atomic.Int64)
 	}
 	p.tables[key] = append(p.tables[key], r)
+}
+
+// markDerived marks the rule added last as one that reads the column at position
+// from of the row (a derive rule, B-187): it is applied after the other rules, and
+// counts a hit when that column is not NULL.
+func (p *Plan) markDerived(db, table string, from Column) {
+	rules := p.tables[planKey(db, table)]
+	rules[len(rules)-1].derived = true
+	rules[len(rules)-1].from = from.Index
+	rules[len(rules)-1].fromCol = from.Name
 }
 
 // RuleUsage is how many rows a rule was used on, for the report at the end of a
@@ -131,8 +148,10 @@ func (p *Plan) Empty() bool { return p == nil || len(p.tables) == 0 }
 // another column.
 //
 // Every transform sees the row as it was read, whatever the rules before it did
-// to other columns, so the order of the rules in the file does not matter. An
-// error names the column and the rule and never a value.
+// to other columns, so the order of the rules in the file does not matter. The
+// exception is a derive rule (B-187): it is applied after all the others, and sees
+// the row with the values they wrote. An error names the column and the rule and
+// never a value.
 func (p *Plan) Table(db, table string, cols []sqlvalue.Column) (func(row []sqlvalue.Value) error, error) {
 	if p == nil {
 		return nil, nil
@@ -145,6 +164,9 @@ func (p *Plan) Table(db, table string, cols []sqlvalue.Column) (func(row []sqlva
 		if r.index < 0 || r.index >= len(cols) || !strings.EqualFold(cols[r.index].Name, r.col) {
 			return nil, fmt.Errorf("rule %s: column %q is not where it was when the rules were checked", r.spec, r.col)
 		}
+		if r.derived && (r.from < 0 || r.from >= len(cols) || !strings.EqualFold(cols[r.from].Name, r.fromCol)) {
+			return nil, fmt.Errorf("rule %s: the column it is derived from is not where it was when the rules were checked", r.spec)
+		}
 		if r.fn == nil {
 			return nil, fmt.Errorf("rule %s: the transform has no implementation", r.spec)
 		}
@@ -156,7 +178,14 @@ func (p *Plan) Table(db, table string, cols []sqlvalue.Column) (func(row []sqlva
 	apply := func(row []sqlvalue.Value, r plannedRule) (sqlvalue.Value, error) {
 		// A NULL is not a hit on purpose (B-172: a column that is NULL in every row
 		// is reported as unused), and no transform writes over a NULL.
-		if r.hits != nil && !row[r.index].IsNull() {
+		hit := r.index
+		if r.derived {
+			// A derive rule hits when the column it reads has a value to derive from
+			// (the rows_hit of B-187, by decision: not the change of its own column;
+			// see review ledger R-253).
+			hit = r.from
+		}
+		if r.hits != nil && !row[hit].IsNull() {
 			r.hits.Add(1)
 		}
 		v, err := r.fn(Input{Value: row[r.index], Row: row, Index: r.index})
@@ -165,8 +194,32 @@ func (p *Plan) Table(db, table string, cols []sqlvalue.Column) (func(row []sqlva
 		}
 		return v, nil
 	}
-	if len(rules) == 1 {
-		r := rules[0]
+	// The derive rules go last: they read the values the others wrote. No derive
+	// rule reads another (checkDerive), so they can be written one by one.
+	var plain, derived []plannedRule
+	for _, r := range rules {
+		if r.derived {
+			derived = append(derived, r)
+		} else {
+			plain = append(plain, r)
+		}
+	}
+	applyPlain := func(row []sqlvalue.Value) error {
+		out := make([]sqlvalue.Value, len(plain))
+		for i, r := range plain {
+			v, err := apply(row, r)
+			if err != nil {
+				return err
+			}
+			out[i] = v
+		}
+		for i, r := range plain {
+			row[r.index] = out[i]
+		}
+		return nil
+	}
+	if len(plain) == 1 && len(derived) == 0 {
+		r := plain[0]
 		return func(row []sqlvalue.Value) error {
 			info.rows.Add(1)
 			v, err := apply(row, r)
@@ -177,18 +230,23 @@ func (p *Plan) Table(db, table string, cols []sqlvalue.Column) (func(row []sqlva
 			return nil
 		}, nil
 	}
+	if len(derived) == 0 {
+		return func(row []sqlvalue.Value) error {
+			info.rows.Add(1)
+			return applyPlain(row)
+		}, nil
+	}
 	return func(row []sqlvalue.Value) error {
 		info.rows.Add(1)
-		out := make([]sqlvalue.Value, len(rules))
-		for i, r := range rules {
+		if err := applyPlain(row); err != nil {
+			return err
+		}
+		for _, r := range derived {
 			v, err := apply(row, r)
 			if err != nil {
 				return err
 			}
-			out[i] = v
-		}
-		for i, r := range rules {
-			row[r.index] = out[i]
+			row[r.index] = v
 		}
 		return nil
 	}, nil

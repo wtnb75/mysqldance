@@ -332,6 +332,13 @@ func (p *parser) argValue(v *yaml.Node, def ArgDef, what string) (any, bool) {
 		ok = v.Kind == yaml.ScalarNode && v.Tag == "!!int"
 	case ArgBool:
 		ok = v.Kind == yaml.ScalarNode && v.Tag == "!!bool"
+	case ArgStringList:
+		ok = v.Kind == yaml.SequenceNode
+		for _, item := range v.Content {
+			if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
+				ok = false
+			}
+		}
 	case ArgScalar:
 		// An unquoted 2020-01-02 is a !!timestamp; the date columns take it as the
 		// string it was written as.
@@ -348,6 +355,13 @@ func (p *parser) argValue(v *yaml.Node, def ArgDef, what string) (any, bool) {
 			return nil, false
 		}
 		return s, true
+	}
+	if def.Kind == ArgStringList {
+		out := make([]string, len(v.Content))
+		for i, item := range v.Content {
+			out[i] = item.Value
+		}
+		return out, true
 	}
 	if def.Kind == ArgInt {
 		// One Go type for every integer, and a value out of range is an error here.
