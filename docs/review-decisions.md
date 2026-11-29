@@ -1765,3 +1765,24 @@
 - 却下の理由: B-117 の確定した仕様が「漏れの防止として、文に接続のパスワード（空でないとき）が含まれていたら `***` に置き換える」で、受け入れ条件にも「パスワードが空のときは置換しない」だけが例外として書いてある。ドライバには DSN を渡さないので、実際にはパスワードが文に入る経路は無く、置換は念のための保険（誤って漏らすより、まれに文が読みにくくなるほうを選ぶ）。別の形での漏れは保険の範囲外。
 - 初出: B-117
 - 再出: 0
+
+## R-246 主キーの衝突の検査は、`_ci` 以外の照合順序で「等しい」値を見つけられない
+- 対象: internal/mask/unique.go の buildUniques（主キーを検査に含める）、foldsCase
+- 指摘: 主キーが `utf8mb4_0900_ai_ci` などのとき、アクセントや全角半角だけが違う 2 つの値は照合順序では等しいのに、検査はバイトの違いとして通す。復元で主キーの重複になる。主キーの変換を拒否するか、実際の照合順序で比べるべき。
+- 却下の理由: B-168 の確定した仕様（ユーザーが選択）が、ASCII の英大小だけを畳み、他は「復元時に初めて分かりうる」として README に書くと決めている。B-171 の仕様は主キーの組を B-168 の検査（`newUniqueChecker`）に載せると決めており、検査を変えるのは範囲外。README の「Collisions on a unique index」が主キーも含むと明記している。バイトが等しい鍵は照合順序によらず衝突として検出するので、並べ替えのキーに同点は残らない。
+- 初出: B-171
+- 再出: 0
+
+## R-247 `nullify` など、`BreaksKeys` でない変換を並び替えのキーに掛けても、並べ直さない
+- 対象: internal/mask/validate.go の Resolve（`noteReorder` は `UniqueChecked` のときだけ）
+- 指摘: 主キーの列に `UniqueChecked` でない変換が掛かると、行は元の順のまま出る。
+- 却下の理由: B-171 の確定した仕様が「`nullify` の扱いは変えない」と決め、並べ直すのは `UniqueChecked` の変換（`hash_keep_shape`、`hash_email`）に限る。`fixed` は `BreaksKeys` で拒否される。登録済みの変換で主キーに掛かりうる残りは `keep`（値を変えない）と `nullify` だけで、`nullify` は `buildNullify`（internal/mask/fixed.go）が NOT NULL の列を拒否する（`!c.Column.Nullable`）。並び替えのキーの列は常に NOT NULL なので、主キーが NULL になる行は作れない。
+- 初出: B-171
+- 再出: 0
+
+## R-248 並び替えのキーの整数の解析が、変換の出力が整数でないときに読み取りの途中で失敗する
+- 対象: internal/source/rowcodec.go の appendOrderKey（`ParseInt` / `ParseUint`）
+- 指摘: `checkSortable` は整数型の列を受け入れるが、変換が整数でない文字列を返すと、計画の時点でなく読み取りの途中で失敗する。
+- 却下の理由: `UniqueChecked` の変換（`hash_keep_shape`、`hash_email`）は文字列型（`CHAR`、`VARCHAR`、`TEXT`）にしか使えない（`checkApplies`）ので、変換が掛かるのは文字列の列で、整数の列は変換されずに読んだままの値が入る。整数でない値が入るのは壊れたデータだけで、そのときは値を出さないエラーで止まる（`TestOrderKeyRefusesWhatItCannotSort`）。
+- 初出: B-171
+- 再出: 0

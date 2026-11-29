@@ -304,6 +304,9 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		plan.add(dbName, tbl.Name, c, e.Spec, t.Name, fn, nil)
 		if t.UniqueChecked {
 			plan.noteChecked(dbName, *tbl, col.Name)
+			if containsFold(tbl.OrderBy, col.Name) {
+				plan.noteReorder(dbName, *tbl)
+			}
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -384,9 +387,11 @@ func (r *Rules) columnRules(cat Catalog) map[string]Rule {
 // be transformed only if every child column of those keys has the same rule
 // (same transform, arguments and domain, so the same value gives the same
 // output), and the column is not the child side of a key itself. A transform
-// that BreaksKeys is also refused on the ordering key and on the columns of a
-// unique index, and on the child side of a foreign key unless the parent column
-// has the same rule. byColumn holds the rules of the file. The message names the
+// that BreaksKeys is also refused on the child side of a foreign key unless the
+// parent column has the same rule, and on the ordering key and the columns of a
+// unique index unless it is UniqueChecked: then the dump compares the rows on the
+// index after the transform, and on the ordering key sorts them by the new key
+// (so the key must be of types it can sort, see checkSortable). byColumn holds the rules of the file. The message names the
 // kind of key, never a value. "The same rule" gives the same output for the same
 // bytes only; the server matches a key under the collation of the column, which
 // this does not look at (B-222).
@@ -409,7 +414,14 @@ func (c Catalog) checkKeys(db string, tbl CatalogTable, col CatalogColumn, t Tra
 		return nil
 	}
 	if containsFold(tbl.OrderBy, col.Name) {
-		return keyError(t, col, tbl, "part of the key the rows are ordered by")
+		if !t.UniqueChecked {
+			return keyError(t, col, tbl, "part of the key the rows are ordered by")
+		}
+		// The dump compares the rows on the key after the transform (the primary
+		// key is a unique check, see uniqueKind) and sorts them by the new key.
+		if err := checkSortable(tbl, col, t); err != nil {
+			return err
+		}
 	}
 	if k := uniqueKind(tbl, col.Name, t.UniqueChecked); k != "" {
 		return keyError(t, col, tbl, k)
@@ -487,8 +499,8 @@ func (c Catalog) referencingKeys(db string, tbl CatalogTable, col string) []fkRe
 }
 
 // uniqueKind says why the unique indexes of the table forbid a transform that
-// breaks keys on the column, or returns "" if none does. The primary key always
-// forbids it. Another unique index forbids it unless the transform is
+// breaks keys on the column, or returns "" if none does. A unique index (the
+// primary key included) forbids it unless the transform is
 // UniqueChecked and the dump can compare the rows on the index: it cannot when
 // only a prefix of the column is indexed (the prefix may collide when the whole
 // value does not), or when a part of the index is an expression or a generated
@@ -499,7 +511,7 @@ func uniqueKind(tbl CatalogTable, col string, checked bool) string {
 			continue
 		}
 		switch {
-		case ix.Name == "PRIMARY":
+		case !checked && ix.Name == "PRIMARY":
 			return "part of the primary key"
 		case !checked:
 			return fmt.Sprintf("part of the unique index %q", ix.Name)

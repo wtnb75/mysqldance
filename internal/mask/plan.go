@@ -46,6 +46,9 @@ type Plan struct {
 	// planned for; Resolve turns it into the unique checks (see Uniques).
 	checked map[string]*checkedTable
 	uniques uniqueChecks
+	// reorders are the tables whose ordering key a UniqueChecked transform
+	// changes; their rows are sorted by the new key (see Reorder).
+	reorders map[string]CatalogTable
 }
 
 func planKey(db, table string) string { return db + "\x00" + table }

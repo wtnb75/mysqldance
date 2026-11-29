@@ -36,6 +36,11 @@ type TableInfo struct {
 	// Unique lists the unique indexes on which EachRow compares the rows after Mask
 	// and fails if two are equal (see mask.Plan.Uniques). Tables does not fill it.
 	Unique []mask.UniqueCheck
+	// Reorder, when set, names the OrderBy columns whose values Mask changes: the
+	// rows are then sorted by their new values after the read (see EachRow), and
+	// the server is not asked to order them. Tables does not fill it (see
+	// mask.Plan.Reorder).
+	Reorder []mask.KeyPart
 	// Def is the structure of the table. Tables does not fill it; the caller
 	// sets it from Defs for a writer that builds its definitions from structure,
 	// so that the writer sees it on every call without remembering anything.

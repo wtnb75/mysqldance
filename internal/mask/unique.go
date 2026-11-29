@@ -45,9 +45,9 @@ func (p *Plan) noteChecked(db string, tbl CatalogTable, column string) {
 type uniqueChecks map[string][]UniqueCheck
 
 // buildUniques turns the noted columns into the checks: one for each unique
-// index (the primary key is never one: a transform that breaks keys is refused
-// on it) that has a noted column. Indexes are in name order, so the checks do
-// not depend on the order of the rules.
+// index (the primary key included, when a UniqueChecked transform is on one of
+// its columns) that has a noted column. Indexes are in name order, so the checks
+// do not depend on the order of the rules.
 func (p *Plan) buildUniques() {
 	p.uniques = uniqueChecks{}
 	for key, ct := range p.checked {
@@ -56,7 +56,7 @@ func (p *Plan) buildUniques() {
 		slices.SortFunc(indexes, func(a, b CatalogIndex) int { return strings.Compare(a.Name, b.Name) })
 		var checks []UniqueCheck
 		for _, ix := range indexes {
-			if !ix.Unique || ix.Name == "PRIMARY" || !slices.ContainsFunc(ix.Columns, func(c string) bool { return containsFold(ct.columns, c) }) {
+			if !ix.Unique || !slices.ContainsFunc(ix.Columns, func(c string) bool { return containsFold(ct.columns, c) }) {
 				continue
 			}
 			uc := UniqueCheck{Index: ix.Name}

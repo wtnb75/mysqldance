@@ -8,22 +8,9 @@ import (
 	"strings"
 
 	"mysqldance/internal/extsort"
+	"mysqldance/internal/mask"
 	"mysqldance/internal/sqlvalue"
 )
-
-// stringKeyTypes are the DATA_TYPE values of key columns compared as binary
-// in ORDER BY, so collations cannot change the order. Values distinct under a
-// unique key's collation always differ in bytes, so the order stays total.
-// The session pins max_sort_length to its maximum (sessionPrelude) as a
-// precaution: with the default of 1024 bytes no ascending order was seen to
-// break (MariaDB 10.11, keys sharing 1100 bytes), only a descending one, which
-// dump does not use (B-144). A unique key is decided within its first 3072
-// bytes (the index limit), well under the maximum, even for a TEXT column.
-// ENUM/SET sort by their member index, which is already collation-independent.
-var stringKeyTypes = map[string]bool{
-	"char": true, "varchar": true,
-	"tinytext": true, "text": true, "mediumtext": true, "longtext": true,
-}
 
 // Rows returns the rows of t as typed values, one []sqlvalue.Value per row in
 // t.Columns order, collected from EachRow. It holds every row in memory; dump
@@ -52,11 +39,10 @@ func (s *Snapshot) EachRow(ctx context.Context, t TableInfo, fn func(row []sqlva
 	// read timeout. Only an error that wraps the driver's one gets the hint, so
 	// an error of fn passes through unless it wraps that error.
 	defer func() { err = s.hint(err) }()
-	orderBy, err := orderByClause(t.OrderBy, t.OrderByTypes)
+	query, err := s.rowsQuery(t)
 	if err != nil {
 		return fmt.Errorf("table %s: %w", sqlvalue.QuoteIdent(t.Name), err)
 	}
-	query := "SELECT " + selectList(t.Columns) + " FROM " + s.qualified(t.Name) + orderBy
 
 	// No query arguments: the text protocol delivers values as the server
 	// formats them, and sql.RawBytes keeps them unconverted.
@@ -69,6 +55,20 @@ func (s *Snapshot) EachRow(ctx context.Context, t TableInfo, fn func(row []sqlva
 	// stays usable (review ledger R-084).
 	defer func() { _ = rows.Close() }()
 	return s.eachRowOf(rows, t, fn)
+}
+
+// rowsQuery returns the query that reads the rows of t. The server orders them by
+// the key, except for a table whose key is transformed (t.Reorder): its rows are
+// sorted by the new key after the read, so the server need not order them.
+func (s *Snapshot) rowsQuery(t TableInfo) (string, error) {
+	var orderBy string
+	if len(t.Reorder) == 0 {
+		var err error
+		if orderBy, err = orderByClause(t.OrderBy, t.OrderByTypes); err != nil {
+			return "", err
+		}
+	}
+	return "SELECT " + selectList(t.Columns) + " FROM " + s.qualified(t.Name) + orderBy, nil
 }
 
 // rowScanner is what eachRowOf reads rows from: a *sql.Rows, or a fake in tests.
@@ -99,16 +99,29 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 	}
 	emit := fn
 	var srt *extsort.Sorter
-	if len(t.OrderBy) == 0 {
+	if len(t.OrderBy) == 0 || len(t.Reorder) > 0 {
 		// A table without a key is ordered by the text of its rows. Each row is
 		// added to a sorter (which spills to scratch files with Config.SortFile)
 		// and played back in order after the read. Rendering the literals here and
 		// again in the writer is accepted (review ledger R-045).
+		//
+		// A table whose key the mask changed (t.Reorder) goes through the sorter the
+		// same way, but by its new key: the server read it in no order, and the
+		// masked rows are all the sorter ever holds. The key has no ties: a
+		// collision of the new key is an error before the first row is passed on.
 		srt = extsort.New(memory, s.sortFile)
 		defer func() { err = errors.Join(err, srt.Close()) }()
 		var key, val []byte
 		emit = func(row []sqlvalue.Value) error {
-			key, val = appendSortKey(key[:0], row), encodeRow(val[:0], row)
+			if len(t.Reorder) > 0 {
+				var err error
+				if key, err = appendOrderKey(key[:0], t.Reorder, row); err != nil {
+					return fmt.Errorf("table %s: %w", sqlvalue.QuoteIdent(t.Name), err)
+				}
+			} else {
+				key = appendSortKey(key[:0], row)
+			}
+			val = encodeRow(val[:0], row)
 			return srt.Add(key, val)
 		}
 	}
@@ -182,7 +195,9 @@ func orderByClause(key, types []string) (string, error) {
 			return "", fmt.Errorf("key column %s has no data type", sqlvalue.QuoteIdent(c))
 		}
 		terms[i] = sqlvalue.QuoteIdent(c)
-		if stringKeyTypes[types[i]] {
+		// The string types are compared as binary, so collations cannot change the
+		// order (mask.KeyKindOf lists them and says why that is safe).
+		if mask.KeyKindOf(types[i]) == mask.KeyString {
 			terms[i] = "CAST(" + terms[i] + " AS BINARY)"
 		}
 	}

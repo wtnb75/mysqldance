@@ -64,12 +64,15 @@ type Transform struct {
 	NeedsSalt bool
 	// BreaksKeys is true for a transform that can give two rows one value or a
 	// value that no parent row has, so that it cannot be used on a column of a
-	// key (the ordering key, a unique index, the child side of a foreign key; the
-	// child side is allowed when the parent column has the same rule, see checkKeys).
+	// key (the ordering key, a unique index, the child side of a foreign key). The
+	// exceptions: a UniqueChecked transform is allowed on the ordering key and on a
+	// unique index, and on the child side when the parent column has the same rule
+	// (see checkKeys).
 	BreaksKeys bool
 	// UniqueChecked is true for a BreaksKeys transform that may be used on a column
-	// of a unique index (not the primary key): the dump compares the transformed
-	// rows and stops with an error if two of them collide.
+	// of a unique index, the primary key and the ordering key included: the dump
+	// compares the transformed rows and stops with an error if two of them collide.
+	// On the ordering key the rows are also sorted by the new key (B-171).
 	UniqueChecked bool
 	// NoDomain is true for a transform that uses a key but takes no domain (B-170):
 	// its output must not depend on the column, so a rule that names one is refused.

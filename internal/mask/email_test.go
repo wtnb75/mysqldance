@@ -63,12 +63,13 @@ func TestHashEmailIsRegistered(t *testing.T) {
 
 func TestHashEmailColumns(t *testing.T) {
 	salt := shapeSaltOf(t, shapeSalt)
-	for _, c := range []string{"v", "u3", "l1", "t", "code"} {
+	// id is the primary key: allowed, the rows are sorted by the new key (B-171).
+	for _, c := range []string{"v", "u3", "l1", "t", "code", "id"} {
 		if _, err := resolveRules(t, shapeCatalog(), emailRules(c, ""), salt); err != nil {
 			t.Errorf("%s: %v", c, err)
 		}
 	}
-	for _, c := range []struct{ column, want string }{{"n", "does not apply"}, {"b", "does not apply"}, {"id", "key"}} {
+	for _, c := range []struct{ column, want string }{{"n", "does not apply"}, {"b", "does not apply"}} {
 		_, err := resolveRules(t, shapeCatalog(), emailRules(c.column, ""), salt)
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.column, err, c.want)

@@ -3,7 +3,10 @@ package source
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"strconv"
 
+	"mysqldance/internal/mask"
 	"mysqldance/internal/sqlvalue"
 )
 
@@ -20,6 +23,54 @@ func appendSortKey(dst []byte, row []sqlvalue.Value) []byte {
 		dst = append(dst, v.Literal()...)
 	}
 	return dst
+}
+
+// appendOrderKey appends the sort key of a row of a table whose key the mask
+// changed (B-171): the key columns in order, each encoded so that comparing the
+// bytes of two keys gives the order the server gives the same rows by the key
+// (see orderByClause). A string is its bytes, with 0x00 written as 0x00 0xFF and
+// the end as 0x00 0x00, so that a string that starts another comes first and no
+// column runs into the next. An integer is 8 bytes, big-endian, of the number
+// (a signed one with its sign bit flipped, so a negative number comes first;
+// an unsigned one as it is, so a value above 2^63 fits). A NULL, or an integer
+// the text of which is not one, is an error naming the column and never the value.
+func appendOrderKey(dst []byte, parts []mask.KeyPart, row []sqlvalue.Value) ([]byte, error) {
+	for _, p := range parts {
+		if p.Position < 0 || p.Position >= len(row) {
+			return nil, fmt.Errorf("key column %s is not in the row", sqlvalue.QuoteIdent(p.Column))
+		}
+		v := row[p.Position]
+		if v.IsNull() {
+			return nil, fmt.Errorf("key column %s is NULL after the mask, so the rows cannot be sorted by it", sqlvalue.QuoteIdent(p.Column))
+		}
+		switch p.Kind {
+		case mask.KeyString:
+			for _, b := range v.Bytes() {
+				dst = append(dst, b)
+				if b == 0 {
+					dst = append(dst, 0xFF)
+				}
+			}
+			dst = append(dst, 0, 0)
+		case mask.KeyInt:
+			var n uint64
+			var err error
+			if p.Unsigned {
+				n, err = strconv.ParseUint(string(v.Bytes()), 10, 64)
+			} else {
+				var s int64
+				s, err = strconv.ParseInt(string(v.Bytes()), 10, 64)
+				n = uint64(s) ^ 1<<63
+			}
+			if err != nil {
+				return nil, fmt.Errorf("key column %s does not hold an integer after the mask", sqlvalue.QuoteIdent(p.Column))
+			}
+			dst = binary.BigEndian.AppendUint64(dst, n)
+		default:
+			return nil, fmt.Errorf("key column %s has a type the rows cannot be sorted by", sqlvalue.QuoteIdent(p.Column))
+		}
+	}
+	return dst, nil
 }
 
 // encodeRow appends row to dst: per cell, 0 for NULL, else the length plus one

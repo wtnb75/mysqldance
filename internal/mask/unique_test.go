@@ -56,9 +56,8 @@ func uniqueCatalog() Catalog {
 
 // hash_keep_shape may be used on the columns of a unique index that is not the
 // primary key, because the dump checks that no two rows collide. The columns the
-// dump cannot check (a prefix, an expression, a generated column) and the keys
-// that stay refused (the ordering key, the primary key, a foreign key) are
-// refused before the dump.
+// dump cannot check (a prefix, an expression, a generated column) and a foreign
+// key child without a parent of the same rule are refused before the dump.
 func TestHashKeepShapeOnUniqueColumns(t *testing.T) {
 	salt := shapeSaltOf(t, shapeSalt)
 	cases := []struct {
@@ -69,7 +68,7 @@ func TestHashKeepShapeOnUniqueColumns(t *testing.T) {
 		{"code", ""},
 		{"a", ""}, // part of a composite unique index
 		{"free", ""},
-		{"id", "key"},
+		{"id", ""}, // the primary key is checked like a unique index (B-171)
 		{"child", "foreign key"},
 		{"long", "prefix"},
 		{"mixed", "prefix"}, // another column of its index is indexed by a prefix
