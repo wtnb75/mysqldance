@@ -427,25 +427,6 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）
 
-## B-204 [ready|P2] スキャン: gitleaks の標準ルール集を同梱し、`[extend] useDefault = true` に対応する
-- 依存: B-176, B-206
-- 概要: ユーザーが「同梱する」を選んだ。gitleaks の標準 `gitleaks.toml` を、バージョンを固定して `go:embed` で取り込み、`[extend] useDefault = true` で標準ルールの上に利用者のルールを足せるようにする（同じ `id` は利用者のルールが優先）。MIT のライセンス表示を併記する。標準ルールが使うキーを B-176 が読めない場合は、黙って落とさず、B-176 の範囲を広げるか、そのルールを外して一覧を README に書く。更新の手順（`task` から取り込む。B-176 のテスト用には `task fetch:gitleaks-config` が `internal/scan/testdata/` へ取得するだけで、リポジトリには置いていない。同梱するときは `go:embed` のためにコミットが要るか、ビルド時に取得するかも決める）と、設定を渡さないときの既定（標準ルールだけを使うか）を、仕様で決める。`[extend] path` は対象外。
-- 仕様:
-  - ユーザーが選択: 標準ルール集（gitleaks の `config/gitleaks.toml`）は**ビルド時に取得**して `go:embed` で取り込む（リポジトリには置かない）。さらにユーザーが選択: 取り込みは**ビルドタグ**（名前は `gitleaks_default`）で切る。タグなしの `go build ./cmd/mysqldance` と `go install` は今のまま通り、そのビルドで `[extend] useDefault = true` を書いたときは「このビルドには標準ルールが入っていない」というエラー（キー名とタグ名を含む）にする。`task build`、`task snapshot`（GoReleaser）、コンテナ、リリースはタグを付けて、取得したファイルを取り込む。
-  - 前提: 取得は今の `task fetch:gitleaks-config`（`Taskfile.yml`。`GITLEAKS_VERSION` で版を固定。今は `internal/scan/testdata/gitleaks.toml` に取得してテストが読む）を使い回し、取得先をテストと埋め込みで 1 つにする（場所は実装時に決め、`.gitignore` に足す）。版に加えて SHA-256 を `Taskfile.yml` に固定し、取得したファイルが一致しないときはエラーにする。更新の手順（版と SHA-256 を直して取得し直す）を `Taskfile.yml` のコメントと README に書く。
-  - 前提: `[extend] useDefault = true` を `internal/scan/scan.go` が読む（今は `useDefault` と `path` を B-204 の名前つきのエラーで拒否している。`useDefault` の拒否はやめ、`path` の拒否は残す）。標準ルールの上に利用者のルールを足し、同じ `id` は利用者のルールが優先する。`useBuiltin`（B-180）と併記できる。優先は 利用者 > 組み込み（`pii` など）> 標準。`useDefault = false` は何も足さない。
-  - 前提: 標準ルール集を取り込むときの許可リストは、B-206 で決めた方針（設計書 20.2 の末尾）に従う: `paths` を持つ許可リストは、条件が `OR`（既定）なら `paths` だけを捨てる（残る条件が無ければ許可リストごと捨てる）。`AND` なら許可リストごと捨てる。
-  - 前提: 設定を渡さないときの既定は今のまま組み込みの `pii` だけ（`scan.WithBuiltin`）。標準ルールは `useDefault = true` を書いた設定のときだけ効く。
-  - 前提: 標準ルール集（v8.30.1）の全キーを B-176 が読めることは確かめた（`description`、`id`、`regex`、`keywords`、`entropy`、`secretGroup`、`path`、許可リストの `regexes`、`regexTarget`、`paths`、`stopwords`、`condition`。`required`・`commits` は使われていない）。版を上げたときに未対応のキーが現れたら、読み込みがキー名つきのエラーになる（黙って落とさない）ことをテストで保つ。
-  - 前提: MIT のライセンス表示を、リポジトリの `THIRD_PARTY_LICENSES`（取得するファイルと同じ版のライセンス全文）に置き、README と、GoReleaser の配布物（`files`）に含める。
-  - 前提: README の「Scanning for sensitive values」に、`useDefault`、取り込み方、タグ、更新の手順、標準ルールが DB 向けに `paths` を捨てることを書く。設計書 20 節の `useDefault` の記述（20.1 の表）も更新する。
-- 受け入れ条件:
-  - [ ] `gitleaks_default` タグつきのビルドで、`[extend] useDefault = true` が標準ルールを読み込み、利用者のルールを足せる（同じ `id` は利用者が優先）。タグなしのビルドは、`useDefault = true` を理由つきのエラーにし、それ以外は今と同じに動く（単体テスト。タグつきとタグなしの両方を `task` で通す）
-  - [ ] 標準の許可リストは `paths` が B-206 の方針で捨てられ（`OR` は `paths` だけ、`AND` は許可リストごと）、DB の列名に当たって検出を弱めない（単体テスト）
-  - [ ] 取得したファイルの SHA-256 が `Taskfile.yml` の値と違うとエラーになる。`task build` / `task snapshot` / コンテナ / CI がタグつきで通る
-  - [ ] 設定を渡さない `scan` の出力は変わらない（`pii` だけ）
-  - [ ] README、設計書 20 節、`THIRD_PARTY_LICENSES` を更新する
-
 ## B-205 [todo|P3] マスク: MariaDB の JSON 列（`LONGTEXT`）にも `paths` のルールを使えるようにする
 - 依存: B-169
 - 概要: MariaDB は JSON を `LONGTEXT` として持ち、ドライバとカタログも `LONGTEXT` と報告する。B-165 の検証は型名が `JSON` の列にだけ `paths` を許すので、MariaDB の JSON 列には JSON のパスごとのルールを書けない。カタログから JSON の列を見分ける方法（`JSON_VALID` の CHECK 制約など）と、`task test:integration:mariadb` での確認を、仕様で決める。
@@ -782,5 +763,6 @@
 ## B-201 [done|P2] 調査: 行ごとの変換（HMAC、JSON の解釈）がダンプ時間とメモリに与える影響を測る
 ## B-202 [done|P2] 表の読み出し中に、一定時間ごとの進捗を `INFO` ログで出す
 ## B-203 [done|P2] 端末のときにプログレスバーを描く（`--progress auto|bar|log|none`）
+## B-204 [done|P2] スキャン: gitleaks の標準ルール集を同梱し、`[extend] useDefault = true` に対応する
 ## B-206 [done|P2] スキャン: 許可リストが検出を取りこぼす 2 つの場合（`paths` と `regexTarget = "line"`）を決める
 ## B-223 [done|P2] git 世代: `--git-commit` と `--git-push` で、日次ブランチに世代を記録して push する（第 1 段階）

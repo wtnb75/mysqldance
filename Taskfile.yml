@@ -6,6 +6,13 @@ version: "3"
 # for a single run, e.g. `task compat:up NAME=tidb COMPAT_TIDB_IMAGE=pingcap/tidb:v8.1.0`.
 vars:
   GITLEAKS_VERSION: '{{.GITLEAKS_VERSION | default "v8.30.1"}}'
+  # SHA-256 of config/gitleaks.toml at GITLEAKS_VERSION. The fetch fails if the
+  # downloaded file differs. scripts/fetch-gitleaks-config.sh also reads these
+  # two lines when it runs without task (CI, GoReleaser): keep their shape.
+  GITLEAKS_SHA256: '{{.GITLEAKS_SHA256 | default "e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf"}}'
+  # Build tag that embeds the standard gitleaks rules ([extend] useDefault).
+  # Without it `go build` still works, and useDefault = true is an error.
+  GO_TAGS: gitleaks_default
   COMPAT_TIDB_IMAGE: '{{.COMPAT_TIDB_IMAGE | default "pingcap/tidb:v8.5.7"}}'
   COMPAT_COCKROACH_IMAGE: '{{.COMPAT_COCKROACH_IMAGE | default "cockroachdb/cockroach:v26.4.0"}}'
   COMPAT_CLICKHOUSE_IMAGE: '{{.COMPAT_CLICKHOUSE_IMAGE | default "clickhouse/clickhouse-server:26.10"}}'
@@ -16,27 +23,32 @@ tasks:
     cmds:
       - task -l --sort=alphanumeric
 
-  # Downloads the standard gitleaks.toml that internal/scan's tests load (MIT
-  # licensed, not kept in this repository). The tag is pinned in
-  # GITLEAKS_VERSION; to move it, change the var (or pass it for one run) and
-  # delete the file, e.g. `rm internal/scan/testdata/gitleaks.toml && task
-  # fetch:gitleaks-config`. The file is skipped if it already exists.
+  # Downloads the standard gitleaks.toml (MIT licensed, not kept in this
+  # repository) into internal/scan/gitleaks/. The scan tests read it, and the
+  # builds with the gitleaks_default tag embed it. It is checked against
+  # GITLEAKS_SHA256, and the fetch fails if they differ.
+  #
+  # To update: change GITLEAKS_VERSION and GITLEAKS_SHA256 above (the SHA-256 of
+  # config/gitleaks.toml at the new tag: `curl -fsSL
+  # https://raw.githubusercontent.com/gitleaks/gitleaks/<tag>/config/gitleaks.toml
+  # | sha256sum`), put the license text of that tag into THIRD_PARTY_LICENSES,
+  # and run `task fetch:gitleaks-config` and `task check`. A key that the new
+  # file brings and the scanner does not read fails the load by name.
   fetch:gitleaks-config:
-    desc: Download the standard gitleaks.toml used by the scan tests
-    vars:
-      DEST: internal/scan/testdata/gitleaks.toml
-    status:
-      - test -s {{.DEST}}
+    desc: Download the standard gitleaks.toml (pinned version and SHA-256) used by the scan tests and the gitleaks_default build
+    env:
+      GITLEAKS_VERSION: '{{.GITLEAKS_VERSION}}'
+      GITLEAKS_SHA256: '{{.GITLEAKS_SHA256}}'
     cmds:
-      - mkdir -p internal/scan/testdata
-      - curl -fsSL -o {{.DEST}}.tmp https://raw.githubusercontent.com/gitleaks/gitleaks/{{.GITLEAKS_VERSION}}/config/gitleaks.toml
-      - mv {{.DEST}}.tmp {{.DEST}}
+      - scripts/fetch-gitleaks-config.sh
 
+  # Both builds are tested: without the tag (a plain `go build`) and with it.
   test:
-    desc: Run unit tests
+    desc: Run unit tests without and with the gitleaks_default tag
     cmds:
       - task: fetch:gitleaks-config
       - go test ./...
+      - go test -tags {{.GO_TAGS}} ./...
 
   # Unit tests with the race detector (needs cgo and a C compiler).
   test:race:
@@ -44,22 +56,27 @@ tasks:
     cmds:
       - task: fetch:gitleaks-config
       - go test -race ./...
+      - go test -race -tags {{.GO_TAGS}} ./...
 
   # Writes the profile to COVER (default coverage.out, ignored by git) and
-  # prints the per-function summary.
+  # prints the per-function summary. The tagged build is the one measured.
   test:cover:
     desc: Run unit tests with coverage and print the per-function summary
     vars:
       COVER: '{{.COVER | default "coverage.out"}}'
     cmds:
       - task: fetch:gitleaks-config
-      - go test -coverprofile={{.COVER}} ./...
+      - go test -tags {{.GO_TAGS}} -coverprofile={{.COVER}} ./...
       - go tool cover -func={{.COVER}}
 
+  # The files of the gitleaks_default tag are linted by the second run, so it
+  # needs the fetched file (go:embed).
   lint:
-    desc: Run golangci-lint
+    desc: Run golangci-lint without and with the gitleaks_default tag
     cmds:
+      - task: fetch:gitleaks-config
       - golangci-lint run
+      - golangci-lint run --build-tags {{.GO_TAGS}}
 
   fmt:
     desc: Format Go sources
@@ -78,7 +95,8 @@ tasks:
 
   # Builds ./mysqldance (ignored by git) for the current platform, with the
   # version and commit embedded as goreleaser does. Pass OUT=path to change
-  # the output file.
+  # the output file. The standard gitleaks rules are embedded (-tags
+  # gitleaks_default), so the file is fetched first.
   build:
     desc: Build the mysqldance binary for this platform into ./mysqldance
     vars:
@@ -88,9 +106,10 @@ tasks:
       COMMIT:
         sh: git rev-parse --short HEAD 2>/dev/null || echo unknown
     cmds:
-      - go build -ldflags "-X main.version={{.VERSION}} -X main.commit={{.COMMIT}}" -o {{.OUT}} ./cmd/mysqldance
+      - task: fetch:gitleaks-config
+      - go build -tags {{.GO_TAGS}} -ldflags "-X main.version={{.VERSION}} -X main.commit={{.COMMIT}}" -o {{.OUT}} ./cmd/mysqldance
 
-  # Installs into $GOBIN (or $GOPATH/bin) with the same version info as build.
+  # Installs into $GOBIN (or $GOPATH/bin) with the same version info and tag as build.
   install:
     desc: Install mysqldance into GOBIN with the version embedded
     vars:
@@ -99,7 +118,8 @@ tasks:
       COMMIT:
         sh: git rev-parse --short HEAD 2>/dev/null || echo unknown
     cmds:
-      - go install -ldflags "-X main.version={{.VERSION}} -X main.commit={{.COMMIT}}" ./cmd/mysqldance
+      - task: fetch:gitleaks-config
+      - go install -tags {{.GO_TAGS}} -ldflags "-X main.version={{.VERSION}} -X main.commit={{.COMMIT}}" ./cmd/mysqldance
 
   # Passes everything after `--` to mysqldance: task run -- --version
   run:
@@ -113,6 +133,7 @@ tasks:
     cmds:
       - git clean -fdX -- mysqldance dist dump coverage.out
 
+  # The tag and the fetch are in .goreleaser.yaml (flags, before hooks).
   snapshot:
     desc: Build binaries for all platforms into dist/ without releasing
     cmds:

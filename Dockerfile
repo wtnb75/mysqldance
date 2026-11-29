@@ -7,4 +7,6 @@ ARG TARGETPLATFORM
 COPY $TARGETPLATFORM/mysqldance /usr/local/bin/mysqldance
 # The MIT License requires the notice to travel with copies of the binary.
 COPY LICENSE /licenses/mysqldance/LICENSE
+# The binary embeds the standard gitleaks rules (MIT), whose notice is here.
+COPY THIRD_PARTY_LICENSES /licenses/mysqldance/THIRD_PARTY_LICENSES
 ENTRYPOINT ["/usr/local/bin/mysqldance"]

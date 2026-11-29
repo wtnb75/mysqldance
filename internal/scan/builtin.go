@@ -67,18 +67,34 @@ func builtin(name string) (*Config, error) {
 	return c, nil
 }
 
-// applyExtend adds the rule sets that [extend] useBuiltin names to c, and takes
-// out the rules of disabledRules. The built-in rules come first, in the order
-// of useBuiltin and of each file; the file's own rules follow, and a rule of
-// the file replaces a built-in rule that has the same id. A name that is not a
-// built-in rule set, and a disabled id that no rule has, are errors: a typo
-// must not leave a rule on that the file meant to turn off.
+// applyExtend adds the rule sets that [extend] useDefault (the standard gitleaks
+// rules) and useBuiltin name to c, and takes out the rules of disabledRules.
+// The standard rules come first, then the built-in ones in the order of
+// useBuiltin and of each file; the file's own rules follow. A rule replaces an
+// earlier rule that has the same id, so the file wins over the built-in sets,
+// and they win over the standard rules. A name that is not a built-in rule
+// set, and a disabled id that no rule has, are errors: a typo must not leave a
+// rule on that the file meant to turn off.
 func (p *parser) applyExtend(c *Config, ext extendDoc) {
-	if len(ext.UseBuiltin) == 0 && len(ext.DisabledRules) == 0 {
+	useDefault := ext.UseDefault != nil && *ext.UseDefault
+	if !useDefault && len(ext.UseBuiltin) == 0 && len(ext.DisabledRules) == 0 {
 		return
 	}
+	var std []*rule
+	var omitted []string
 	var rules []*rule
 	var global []*allowlist
+	if useDefault {
+		d, err := loadDefaultRules()
+		if err != nil {
+			p.defaultFailed = true
+			p.errorf("[extend] useDefault: %w", err)
+		} else {
+			std = slices.Clone(d.rules)
+			omitted = d.omitted
+			global = append(global, d.global...)
+		}
+	}
 	seenSet := map[string]bool{}
 	for _, name := range ext.UseBuiltin {
 		if _, ok := builtinSets[name]; !ok {
@@ -97,11 +113,21 @@ func (p *parser) applyExtend(c *Config, ext extendDoc) {
 		rules = append(rules, b.rules...)
 		global = append(global, b.global...)
 	}
+	// A built-in rule replaces the standard rule of the same id, and takes the
+	// built-in rule's position (after the standard rules that remain): this is
+	// the order of spec 20.7, checked by TestUseDefaultAddsTheStandardRulesBelowTheUsersOwn.
+	std = slices.DeleteFunc(std, func(s *rule) bool {
+		return slices.ContainsFunc(rules, func(r *rule) bool { return r.id == s.id })
+	})
+	rules = append(std, rules...)
 	own := map[string]bool{}
 	for _, r := range c.rules {
 		own[r.id] = true
 	}
 	known := map[string]bool{}
+	for _, id := range omitted {
+		known[id] = true
+	}
 	for _, r := range rules {
 		known[r.id] = true
 	}

@@ -40,7 +40,7 @@ func wantContains(t *testing.T, got string, subs ...string) {
 // It skips the test when the file has not been downloaded.
 func standardConfigPath(t *testing.T) string {
 	t.Helper()
-	const p = "testdata/gitleaks.toml"
+	const p = "gitleaks/gitleaks.toml"
 	if _, err := os.Stat(p); err != nil {
 		t.Skipf("%s is missing; run `task fetch:gitleaks-config`", p)
 	}
@@ -124,15 +124,16 @@ regex = 'a'
 	}
 }
 
-func TestExtendIsNotSupportedYet(t *testing.T) {
+// [extend] path (a rule file read from another file) is not supported.
+func TestExtendPathIsNotSupported(t *testing.T) {
 	msg := parseErr(t, `
 [extend]
-useDefault = true
+path = "other.toml"
 [[rules]]
 id = "r1"
 regex = 'a'
 `)
-	wantContains(t, msg, "extend", "B-204")
+	wantContains(t, msg, "extend", "path")
 }
 
 func TestInvalidRulesAreErrorsNamingTheRule(t *testing.T) {

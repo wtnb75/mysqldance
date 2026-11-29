@@ -1558,7 +1558,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 ### 20.1 読むキー
 
-標準の `gitleaks.toml`（`internal/scan/testdata/gitleaks.toml`。リポジトリには置かず、`task fetch:gitleaks-config` が gitleaks v8.30.1 のタグから取得する。`task test` は事前に自動で実行する）が使うキーと、gitleaks が読む旧形式に合わせた。
+標準の `gitleaks.toml`（`internal/scan/gitleaks/gitleaks.toml`。リポジトリには置かず、`task fetch:gitleaks-config` が gitleaks v8.30.1 のタグから取得し、SHA-256 を確かめる。`task test` は事前に自動で実行する。20.7）が使うキーと、gitleaks が読む旧形式に合わせた。
 
 | 場所 | キー | 扱い |
 | --- | --- | --- |
@@ -1566,6 +1566,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | 最上位 | `[allowlist]`（旧形式）、`[[allowlists]]` | 全体の許可リスト |
 | 最上位 | `[[rules]]` | 検出ルール |
 | 最上位 | `[extend]` の `useBuiltin`、`disabledRules` | 組み込みのルール集を足す、ルールを外す（20.5） |
+| 最上位 | `[extend]` の `useDefault`（真偽値） | `true` で gitleaks の標準ルール集を足す。`gitleaks_default` タグつきのビルドだけ（20.7） |
 | ルール | `id`（必須、重複はエラー） | ルールの名前。報告に使う |
 | ルール | `regex`、`path`、`keywords`、`entropy`、`secretGroup` | 検出の条件 |
 | ルール | `validate`（`luhn`、`my_number`。gitleaks のキーではない） | 正規表現が見つけた秘密の値が検査を通ったときだけ検出とする（20.5） |
@@ -1574,7 +1575,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | 許可リスト | `regexes`、`regexTarget`（`secret`、`match`、`line`）、`stopwords`、`paths`、`condition`（`OR`、`AND`） | 検出の除外 |
 | 許可リスト | `description` | 読んで捨てる |
 
-上の表に無いキーは、キー名を添えてエラーにする。**読まずに捨てると検出が弱くなる**ため（例: `commits`、`targetRules`、複合ルールの `[[rules.required]]`、betterleaks の CEL 式）。`[extend]` の `useDefault` と `path` は B-204 で対応するので、今はエラーにする（`useBuiltin` と `disabledRules` は B-180 で読む。20.5）。`commits` と `required` は読んで捨てると、`condition = "AND"` の許可リストが通りやすくなるなど、検出を弱める向きに効く。
+上の表に無いキーは、キー名を添えてエラーにする。**読まずに捨てると検出が弱くなる**ため（例: `commits`、`targetRules`、複合ルールの `[[rules.required]]`、betterleaks の CEL 式）。`[extend]` の `path`（別のファイルを読む）は対応せず、エラーにする（`useBuiltin` と `disabledRules` は B-180、`useDefault` は B-204 で読む。20.5、20.7）。`commits` と `required` は読んで捨てると、`condition = "AND"` の許可リストが通りやすくなるなど、検出を弱める向きに効く。
 
 ### 20.2 当てはめの意味（gitleaks に合わせた点と、変えた点）
 
@@ -1658,3 +1659,16 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - **`pii-column-name-generic` は `pii-column-person-name` と別のルール**にした。`products.name` のような誤検出が多く、`disabledRules` で外しやすくするため。`product_name`、`table_name` はどのルールにも当たらない。
 - **範囲外**: パスワード・トークンなどの秘密の列名は、個人情報の推定でないので含めない。
 - **確認したこと**: ルールごとに、一致する列名と一致しない列名の表のテスト（`internal/scan/builtin_columns_test.go`）。全ルールが `Parse` で読め、`regex` を持たないこと。
+
+### 20.7 標準ルール集の取り込み（`[extend] useDefault`、B-204）
+
+`[extend] useDefault = true` は、gitleaks の標準 `config/gitleaks.toml`（v8.30.1）のルールと全体の許可リストを足す。`false` は何も足さない。設定を渡さない `scan` は今まで通り組み込みの `pii` だけで、標準ルールは `useDefault = true` を書いた設定のときだけ効く。
+
+- **取り込み方**: ファイルはリポジトリに置かず、`scripts/fetch-gitleaks-config.sh`（`task fetch:gitleaks-config`）が `internal/scan/gitleaks/gitleaks.toml` へ取得する。版（`GITLEAKS_VERSION`）と SHA-256（`GITLEAKS_SHA256`）は `Taskfile.yml` に固定し、一致しなければ取得したファイルを捨ててエラーにする。スクリプトは task なしでも動く（CI と GoReleaser の `before` フックが呼ぶので、同じ 2 行を `Taskfile.yml` から読む）。
+- **ビルドタグ `gitleaks_default`**: このタグのときだけ `go:embed` で取り込む（`default_on.go`）。タグなしのビルド（`go build ./cmd/mysqldance`、`go install`）は何も取得せずに通り、そのビルドで `useDefault = true` を書くと、キー名とタグ名を含むエラーになる（`default_off.go`）。`task build`、`task install`、GoReleaser（`flags`）、コンテナ、リリースはタグを付ける。`task test` と CI は、タグなしとタグつきの両方で単体テストを通し、`task lint` も両方で通す。
+- **優先**: 利用者のルール > 組み込み（`pii` など）> 標準。同じ `id` は強いほうが弱いほうを置き換え、置き換えたルールは強いほうの位置に並ぶ（標準のルールが先、組み込み、利用者のルールの順）。`disabledRules` は標準のルールの `id` も指せる。標準の全体の許可リストは、標準のルールだけに付け（取り込むときに各ルールの許可リストへ移し、設定の全体の許可リストにはしない）、組み込みと利用者のルールには当てない。標準の全体の許可リストの `(?i)^true|false|null$` は、`false` を含む秘密を全て許可する書き方で、全体に当てると `falsetto@example.com` のような `pii` の検出を消すため（gitleaks の `useDefault` との違い）。`useBuiltin` と併記できる。
+- **許可リストの `paths`**: 20.2 末尾の方針（B-206）で取り込む。`paths` を持つ許可リストは、`OR` なら `paths` だけを捨て（残る条件が無ければ許可リストごと）、`AND` なら許可リストごと捨てる。ファイル向けの `\.(?:pdf|bin|exe)$` や `go\.(?:mod|sum)$` が、同名の列を全てのルールの対象から外すのを防ぐ。
+- **ルールの `path`**: 標準ルールの `path`（`\.php$`、`\.ya?ml$`、`\.(?:tf|hcl)$`、`nuget\.config$`）もファイル名なので、`DB.TABLE.COLUMN` に当てると、そのルールは列名が `.php` で終わらない限り発火しない。`path` を捨てて、正規表現を全ての列に当てる（検出が増える向き）。`path` だけで正規表現を持たない `pkcs12-file`（ファイルを名前で見つけるルール）は、値から探すものが無いので取り込まない（221 ルール）。
+- **キー**: 標準ルール集が使うキーは全て B-176 が読める（`required`・`commits` は使われていない）。版を上げて未対応のキーが現れたら、読み込みがキー名つきのエラーになる（`TestParseDefaultUnsupportedKeyIsAnError`）。
+- **ライセンス**: gitleaks は MIT。`THIRD_PARTY_LICENSES` に、取得するファイルと同じ版のライセンス全文を置き、GoReleaser のアーカイブとコンテナ（`/licenses/mysqldance/`）に含める。版を上げるときは、そのタグの `LICENSE` に差し替える。
+- **確認していないこと**: 標準ルールの正規表現を RE2 で当てた結果が gitleaks 本体と同じになるか（20.4 と同じ）。

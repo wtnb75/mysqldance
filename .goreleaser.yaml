@@ -6,6 +6,9 @@ before:
   hooks:
     # Required by B-032; a dirty go.mod fails the release instead of shipping.
     - go mod tidy
+    # The standard gitleaks rules that the gitleaks_default tag embeds (B-204).
+    # The script checks the file against the SHA-256 pinned in Taskfile.yml.
+    - scripts/fetch-gitleaks-config.sh
 
 builds:
   - id: mysqldance
@@ -13,6 +16,8 @@ builds:
     binary: mysqldance
     env:
       - CGO_ENABLED=0
+    flags:
+      - -tags=gitleaks_default
     goos:
       - linux
       - darwin
@@ -27,6 +32,12 @@ builds:
 
 archives:
   - id: default
+    # The MIT licenses require the notices to travel with the binary (the
+    # standard gitleaks rules are embedded).
+    files:
+      - LICENSE
+      - THIRD_PARTY_LICENSES
+      - README.md
     formats:
       - tar.gz
     format_overrides:
@@ -44,6 +55,7 @@ dockers_v2:
     dockerfile: Dockerfile
     extra_files:
       - LICENSE
+      - THIRD_PARTY_LICENSES
     images:
       - ghcr.io/wtnb75/mysqldance
     platforms:

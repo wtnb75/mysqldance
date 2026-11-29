@@ -90,13 +90,12 @@ func TestValidateKeyEmptyNameIsAnError(t *testing.T) {
 }
 
 // An [extend] that names nothing adds nothing, and the file still needs rules;
-// useDefault is refused whatever its value.
+// useDefault = false adds nothing (see default_test.go).
 func TestExtendThatNamesNothing(t *testing.T) {
 	wantContains(t, parseErr(t, "[extend]\nuseBuiltin = []\n"), "no rules")
 	if c := mustParse(t, "[extend]\n[[rules]]\nid = 'r'\nregex = 'a'\n"); len(c.rules) != 1 {
 		t.Errorf("rules = %d, want 1", len(c.rules))
 	}
-	wantContains(t, parseErr(t, "[extend]\nuseDefault = false\n[[rules]]\nid = 'r'\nregex = 'a'\n"), "useDefault", "B-204")
 }
 
 func TestPIIRulesLoad(t *testing.T) {
@@ -283,8 +282,8 @@ func TestExtendErrors(t *testing.T) {
 	}{
 		"unknown set":         {"[extend]\nuseBuiltin = [\"piii\"]\n[[rules]]\nid='r'\nregex='a'\n", []string{`"piii"`, "pii"}},
 		"unknown disabled id": {"[extend]\nuseBuiltin = [\"pii\"]\ndisabledRules = [\"pii-ipv5\"]\n", []string{`"pii-ipv5"`, "disabledRules"}},
-		"useDefault":          {"[extend]\nuseDefault = true\n[[rules]]\nid='r'\nregex='a'\n", []string{"useDefault", "B-204"}},
-		"path":                {"[extend]\npath = \"other.toml\"\n[[rules]]\nid='r'\nregex='a'\n", []string{"path", "B-204"}},
+		"path":                {"[extend]\npath = \"other.toml\"\n[[rules]]\nid='r'\nregex='a'\n", []string{"path", "not supported"}},
+		"useDefault not bool": {"[extend]\nuseDefault = \"yes\"\n[[rules]]\nid='r'\nregex='a'\n", []string{"useDefault"}},
 		"unknown key":         {"[extend]\nuseBuiltins = [\"pii\"]\n[[rules]]\nid='r'\nregex='a'\n", []string{"useBuiltins"}},
 		"everything disabled": {"[extend]\nuseBuiltin = [\"pii\"]\ndisabledRules = [\"pii-email\",\"pii-phone-jp\",\"pii-phone-intl\",\"pii-postal-jp\",\"pii-credit-card\",\"pii-my-number\",\"pii-ipv4\",\"pii-ipv6\"]\n", []string{"no rules"}},
 	}
