@@ -704,16 +704,18 @@
 
 ## B-230 [ready|P2] 調査: betterleaks の既定設定（`config/betterleaks.toml`）に対応できるかを調べる
 - 依存: B-176
-- 概要: B-204 は gitleaks の標準ルール集だけを取り込む。betterleaks の既定設定は、CEL 式の `filter` / `prefilter`（486 ルール中 442 が `filter` を持つ）と、秘密を使って外部へ HTTP 要求を送る `validate` / `analyze` / `revoke` を持つ。B-176 は未対応のキーをエラーにする方針（設計書 20.1）なので、そのままは読めない。CEL を評価するか、`filter` の意味を既存の許可リストへ写すか、取り込む範囲を決め、設計書 20 節に書く。コードは変えない。
+- 概要: B-204 は gitleaks の標準ルール集だけを取り込む。betterleaks の既定設定は、Expr（`expr-lang/expr`）式の `filter` / `prefilter`（486 ルール中 442 が `filter` を持つ）と、秘密を使って外部へ HTTP 要求を送りうる `validate` / `analyze` / `revoke` を持つ。B-176 は未対応のキーをエラーにする方針（設計書 20.1）なので、そのままは読めない。Expr を評価するか、`filter` の意味を既存の許可リストへ写すか、betterleaks を Go のライブラリとして使うか、取り込む範囲を決め、設計書 20 節に書く。コードは変えない。
 - 仕様:
   - 前提: 調べる対象は betterleaks のリポジトリの `config/betterleaks.toml`。調査の時点の最新のリリースのタグ（今は `v1.10.1`）で取得して、タグと SHA-256 を設計書に記録する。`main` は動くので使わない。
   - 前提: 調べる中身は、今わかっていること（486 ルール、`filter` 442、`validate` 258、`analyze` 79、`revoke` 13、`components` 39、`valueGroup` 3、`prefilter` 1）の裏づけと、`filter` / `prefilter` の式で使う関数と変数（`matchesAny`、`attributes["path"]` など）の一覧。`DB.TABLE.COLUMN` の `path` に当たる式が、DB では何を意味するか（B-206 のファイル向けの `paths` と同じ問題）も書く。
   - 前提: `validate` / `analyze` / `revoke` は、秘密を外部へ送るので、本ツールは評価しない。B-204 の方針（取り込むときに捨てる）と同じく、読んで捨てる案で検出が弱くならないか（`validate` は検出の後の判定で、検出そのものを変えない）を、式の構造から確かめて書く。`components`（複数のルールの組）は検出を変えるかを確かめる。
-  - 前提: 比べる案は 2 つ。(a) CEL の評価器（`github.com/google/cel-go` など）を依存に足し、`filter` を評価する、(b) `filter` の式の種類を調べ、既存の許可リスト（`regexes`、`stopwords`、`paths`）に写せるものだけ写し、写せないものは取り込まずに一覧にする。比べる観点は、依存の大きさとビルドの費用、決定性（式が時刻や外部の状態を使わないか）、取りこぼしの範囲。推奨を 1 つ書く。
+  - 前提: 外部通信について、betterleaks の文書とソース（`scan/doc.go`、`docs/config.md`）には、`scan.Scanner` はプロバイダーへの要求を送らず、`validate` / `analyze` は別の `analyze.Analyzer` が実行し、`revoke` は `revoke` コマンドだけが実行する、とある。これを、実際に `scan` と `config` だけを import した小さなプログラムで、通信しないこと（接続を拒否する環境で動くこと）まで確かめて記録する（プログラムはリポジトリに入れない）。
+  - 前提: 比べる案は 3 つ。(a) Expr の評価器（`github.com/expr-lang/expr`）を依存に足し、`filter` を自前で評価する、(b) `filter` の式の種類を調べ、既存の許可リスト（`regexes`、`stopwords`、`paths`）に写せるものだけ写し、写せないものは取り込まずに一覧にする、(c) betterleaks（`github.com/betterleaks/betterleaks/v2` の `config` と `scan`）を依存に足し、設定の読み込みと検出を任せる。比べる観点は、依存の大きさとバイナリの大きさ（実測）、Go の版の要求（今は `go 1.26.0`）と本リポジトリの `go.mod` との整合、決定性（式が時刻や外部の状態を使わないか）、取りこぼしの範囲、`internal/scan` が守る性質（値・一部・位置を出さない、許可リストの `paths` を `DB.TABLE.COLUMN` に当てる、検出の並びが決定的）を保てるか。推奨を 1 つ書く。
   - 前提: コードは変えない。結果は設計書 20 節の新しい小節（20.7）に書く。実装の項目は、この結果を見てから別に積む。
+- 受け入れ条件:
   - [ ] 既定設定（版を固定して取得）の `filter` / `prefilter` / `components` / `confidence` / `valueGroup` / `specificity` の意味を、`filter` の式の種類ごとの件数とあわせて記録する
   - [ ] `validate` / `analyze` / `revoke` は秘密を外部へ送るので、評価せず、読んだうえで捨てる（または拒否する）扱いの案と、検出が弱くならない根拠を書く
-  - [ ] CEL を評価する案（依存の追加）と、式を許可リストへ写す案（取りこぼしの範囲）を、費用と決定性の面で比べて推奨を書く
+  - [ ] Expr を自前で評価する案、式を許可リストへ写す案、betterleaks をライブラリとして使う案を、依存とバイナリの大きさ（実測）、決定性、取りこぼし、`internal/scan` の性質を保てるかの面で比べて、推奨を書く。ライブラリとして使うときに通信しないことを実機で確かめる
   - [ ] MIT のライセンス表示、ファイルの大きさ（約 680KB）、取得と版の固定の案を書く
   - [ ] 結果を設計書 20 節に書き、実装の項目（B-204 の枠組みの再利用を前提）の分け方を示す
 
