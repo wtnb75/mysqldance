@@ -1,0 +1,116 @@
+// Package gitgen records a finished dump as a generation of a git repository
+// that belongs to the output directory: one branch per day, each cut from the
+// same empty root commit, so a branch can be deleted without leaving history
+// behind. It calls the git binary, so the user's git configuration applies.
+package gitgen
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// Options configures the generation step.
+type Options struct {
+	// Dir is the output directory, which must be the top of its own repository.
+	Dir string
+	// Message is the commit message of a generation.
+	Message string
+	// Push sends the generations to Remote after they are recorded.
+	Push bool
+	// Remote is where Push sends them; empty means "origin".
+	Remote string
+	// Now is the clock that names the generation; nil means time.Now. The value
+	// is used in UTC.
+	Now func() time.Time
+	// DirMode, when not zero, limits the permission of the .git directory to
+	// these bits: bits that are not in it are taken away, and none is ever added,
+	// so a stricter directory (a strict umask) stays as it is. The copies of the
+	// files that git keeps are then no more readable than the files themselves,
+	// which --file-mode may have made stricter than the umask would.
+	DirMode os.FileMode
+	// Log receives the progress records; nil discards them.
+	Log *slog.Logger
+}
+
+func (o Options) remote() string {
+	if o.Remote == "" {
+		return "origin"
+	}
+	return o.Remote
+}
+
+func (o Options) now() time.Time {
+	if o.Now == nil {
+		return time.Now().UTC()
+	}
+	return o.Now().UTC()
+}
+
+func (o Options) log() *slog.Logger {
+	if o.Log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return o.Log
+}
+
+// repo runs git in one directory.
+type repo struct{ dir string }
+
+// scrubbed are the variables that would point git at another repository, as
+// they do when the tool runs inside a hook.
+var scrubbed = []string{"GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"}
+
+// git runs git with args and returns its output without the trailing newline.
+func (r repo) git(ctx context.Context, args ...string) (string, error) {
+	out, err := r.run(ctx, nil, "", args...)
+	return strings.TrimRight(out, "\r\n"), err
+}
+
+// run runs git -C dir args with extra environment variables and stdin, and
+// returns the raw standard output. A failure carries the standard error.
+func (r repo) run(ctx context.Context, env []string, stdin string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.dir}, args...)...)
+	cmd.Env = append(cleanEnv(os.Environ()), env...)
+	// A cancel interrupts git, as Ctrl-C would, so it removes the lock files it
+	// holds; the default is a kill, which leaves index.lock behind and stops the
+	// next run at the preflight. A git that ignores the interrupt is killed after
+	// the delay.
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			return cmd.Process.Kill() // no interrupt on this platform
+		}
+		return nil
+	}
+	cmd.WaitDelay = 10 * time.Second
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
+func cleanEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		drop := false
+		for _, k := range scrubbed {
+			if strings.HasPrefix(kv, k+"=") {
+				drop = true
+			}
+		}
+		if !drop {
+			out = append(out, kv)
+		}
+	}
+	return out
+}

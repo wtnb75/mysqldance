@@ -1,0 +1,208 @@
+package gitgen
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// EmptyTree is the hash of git's empty tree.
+const EmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+// RootCommit is the hash of the fixed commit every generation branch starts
+// from: the empty tree, no parent, and a fixed author and date, so it is the
+// same in every repository.
+const RootCommit = "c684cbfa6f56efe977b595a49607810dfca4bf9c"
+
+// The identity and date of the root commit. They are part of its hash, so they
+// never change.
+const (
+	rootName  = "mysqldance"
+	rootEmail = "mysqldance@localhost"
+	rootDate  = "@0 +0000"
+)
+
+// Result describes the generation Commit recorded.
+type Result struct {
+	Branch    string // the generation branch, e.g. "daily/2026-11-28"
+	Commit    string // its tip after the call
+	Tree      string // the tree of the output directory
+	Created   bool   // this call created the branch
+	Unchanged bool   // the branch existed and its tip already has this tree
+}
+
+// Commit records the output directory as the generation of the day o.Now falls
+// on (UTC). written holds the base names of the files this run wrote: each must
+// end up in the tree, so a file hidden by an ignore rule is an error and not a
+// silent gap in the backup. The user's own branches and tags are not touched.
+func Commit(ctx context.Context, o Options, written []string) (Result, error) {
+	log := o.log()
+	r := repo{o.Dir}
+	if err := setUpRepo(ctx, r, o.Dir, o.DirMode); err != nil {
+		return Result{}, err
+	}
+	root, err := ensureRoot(ctx, r)
+	if err != nil {
+		return Result{}, err
+	}
+	now := o.now()
+	branch := DailyBranch(now)
+	ref := "refs/heads/" + branch
+	parent := root
+	tip, tipErr := r.git(ctx, "rev-parse", "--verify", "--quiet", ref)
+	res := Result{Branch: branch, Created: tipErr != nil}
+	if tipErr == nil {
+		parent = tip
+	}
+
+	if _, err := r.git(ctx, "add", "-A"); err != nil {
+		return Result{}, err
+	}
+	if err := checkStaged(ctx, r, written); err != nil {
+		return Result{}, err
+	}
+	tree, err := r.git(ctx, "write-tree")
+	if err != nil {
+		return Result{}, err
+	}
+	res.Tree = tree
+	if tipErr == nil {
+		if tipTree, err := r.git(ctx, "rev-parse", tip+"^{tree}"); err != nil {
+			return Result{}, err
+		} else if tipTree == tree {
+			res.Unchanged, res.Commit = true, tip
+		}
+	}
+	if !res.Unchanged {
+		msg := o.Message
+		if msg == "" {
+			msg = "mysqldance: dump"
+		}
+		date := fmt.Sprintf("@%d +0000", now.Unix())
+		c, err := r.run(ctx, []string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}, "",
+			"commit-tree", tree, "-p", parent, "-m", msg)
+		if err != nil {
+			return Result{}, err
+		}
+		res.Commit = strings.TrimSpace(c)
+		if _, err := r.git(ctx, "update-ref", ref, res.Commit); err != nil {
+			return Result{}, err
+		}
+	}
+	if _, err := r.git(ctx, "symbolic-ref", "HEAD", ref); err != nil {
+		return Result{}, err
+	}
+	if res.Unchanged {
+		log.Info("git generation unchanged", "branch", branch)
+	} else {
+		log.Info("git generation committed", "branch", branch, "commit", res.Commit, "tree", res.Tree)
+	}
+
+	start := time.Now()
+	if _, err := r.git(ctx, "reflog", "expire", "--expire=now", "--all"); err != nil {
+		return Result{}, err
+	}
+	if _, err := r.git(ctx, "gc", "-q", "--aggressive", "--prune=now"); err != nil {
+		return Result{}, err
+	}
+	log.Info("git gc done", "duration", time.Since(start))
+	return res, nil
+}
+
+// setUpRepo makes dir a repository when it is not one, and keeps the settings
+// that make a generation depend on the bytes of the files alone out of the
+// working tree, so they are not part of any generation and do not reach a
+// restore.
+func setUpRepo(ctx context.Context, r repo, dir string, dirMode os.FileMode) error {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		if _, err := r.git(ctx, "init", "-q"); err != nil {
+			return err
+		}
+	}
+	// Before git writes any object, so nothing is ever readable by more than the
+	// files are.
+	if dirMode != 0 {
+		gitDir := filepath.Join(dir, ".git")
+		st, err := os.Stat(gitDir)
+		if err != nil {
+			return err
+		}
+		if cur := st.Mode().Perm(); cur&dirMode.Perm() != cur {
+			if err := os.Chmod(gitDir, cur&dirMode.Perm()); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := r.git(ctx, "config", "core.autocrlf", "false"); err != nil {
+		return err
+	}
+	info := filepath.Join(dir, ".git", "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		return err
+	}
+	if err := ensureLine(filepath.Join(info, "exclude"), ".mysqldance.lock"); err != nil {
+		return err
+	}
+	return ensureLine(filepath.Join(info, "attributes"), "* -text")
+}
+
+// ensureLine appends line to the file unless it already has it.
+func ensureLine(path, line string) error {
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for l := range strings.SplitSeq(string(b), "\n") {
+		if l == line {
+			return nil
+		}
+	}
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		b = append(b, '\n')
+	}
+	return os.WriteFile(path, append(b, line+"\n"...), 0o644)
+}
+
+// ensureRoot makes sure the fixed root commit exists in the repository and
+// returns its hash. It refuses a result that is not RootCommit: a root that
+// differs between repositories would defeat the shared base of the branches.
+func ensureRoot(ctx context.Context, r repo) (string, error) {
+	if _, err := r.run(ctx, nil, "", "hash-object", "-t", "tree", "-w", "--stdin"); err != nil {
+		return "", err
+	}
+	env := []string{
+		"GIT_AUTHOR_NAME=" + rootName, "GIT_AUTHOR_EMAIL=" + rootEmail, "GIT_AUTHOR_DATE=" + rootDate,
+		"GIT_COMMITTER_NAME=" + rootName, "GIT_COMMITTER_EMAIL=" + rootEmail, "GIT_COMMITTER_DATE=" + rootDate,
+	}
+	out, err := r.run(ctx, env, "", "commit-tree", EmptyTree, "-m", "root")
+	if err != nil {
+		return "", err
+	}
+	root := strings.TrimSpace(out)
+	if root != RootCommit {
+		return "", fmt.Errorf("the root commit is %s, not the fixed %s: this git writes commits differently", root, RootCommit)
+	}
+	return root, nil
+}
+
+// checkStaged fails when a file the run wrote is not in the index, which
+// happens when an ignore rule (.gitignore, core.excludesFile) hides it.
+func checkStaged(ctx context.Context, r repo, written []string) error {
+	out, err := r.run(ctx, nil, "", "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for f := range strings.SplitSeq(out, "\x00") {
+		have[f] = true
+	}
+	for _, f := range written {
+		if !have[f] {
+			return fmt.Errorf("%s was written but git does not stage it; an ignore rule (.gitignore or core.excludesFile) hides it, and it would be missing from the generation", f)
+		}
+	}
+	return nil
+}

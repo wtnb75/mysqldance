@@ -1643,3 +1643,17 @@
   - [x] 5.7 で、DB 名で修飾して作ったトリガーの出力に DB 名が含まれず、別名の DB へ復元できることを、失敗するテストを先に書いて確かめる
   - [x] 8.0 / 8.4 の出力は変わらない
 - 結果: 着手時に前提を確かめたところ、B-152 で入れた `schemafile.StripTriggerDB` は方言で分けずに全サーバーで呼ばれており（`internal/writer/mysql.go`）、5.7 にも既に効いていた。`TestTriggersCreatedWithDatabaseNameRestoreUnderAnotherName` が `task test:integration:mysql57`（5.7.44）で通り、出力に DB 名が残らず、別名の DB へ復元できる。実装は変えていない（B-152 の「5.7 は同じ変更で直る」の確認のとおり）。
+
+## B-223 [done|P2] git 世代: `--git-commit` と `--git-push` で、日次ブランチに世代を記録して push する（第 1 段階）
+- 概要: 出力ディレクトリを git リポジトリとして使い、ダンプの成功後に、その日（UTC）の世代を `daily/YYYY-MM-DD` に記録し、`--git-push` で送る。世代は固定の空 root から切る（古い世代を消しても履歴が残らない）。設計書は `docs/superpowers/specs/2026-11-27-git-generations.md`、計画は `docs/superpowers/plans/2026-11-29-git-generations-stage1.md`。第 2 段階は B-224、B-225。
+- 仕様:
+  - 世代 = ブランチ（履歴の書き換えも force push もしない）。出力先は世代管理専用のリポジトリに限り、DB につなぐ前に検査する。
+  - 記録は `git commit-tree` と `git update-ref`（フックと署名は効かない）。新しい日は内容が同じでも必ず世代を作り、同じ日の再実行は変更があるときだけ commit する。
+  - 記録の後に `reflog expire` と `gc --aggressive --prune=now`。`--git-push` は、リモートに無い日次ブランチを force なしで送る。
+- 受け入れ条件:
+  - [x] `--git-commit` で、ダンプの成功後に `daily/YYYY-MM-DD`（UTC、実行の開始の日）へ記録し、全世代が同じ空 root から切られる
+  - [x] ダンプの前（DB につなぐ前）に、別リポジトリの下・rebase 中・`user.name` なし・ref の衝突・リモートなしを検査する
+  - [x] `--git-push` で、リモートに無い日次ブランチだけを force なしで送る
+  - [x] git の処理の失敗は `ErrGeneration` で、ダンプは書かれたまま。`--strict-rules` で失敗した実行は世代にしない
+  - [x] README の「Git generations」と「Failure handling」を同じ変更で更新する
+- 結果: `internal/gitgen`（事前検査、記録、push）を足し、`dump.Run` とフラグ（`--git-commit`、`--git-message`、`--git-push`、`--git-remote`）につないだ。実機の `git`（2.47.3）で、`task test:integration`（MySQL 8.0 / 8.4）まで通した。計画にない追加として、`--file-mode` から `.git` の権限を導いた（`DirMode`）。最終レビューの指摘のうち、世代の日付を実行の開始時刻にすること、中断で git を SIGINT で止めることは直した。先送りした点は B-226、gc の負荷は B-227。
