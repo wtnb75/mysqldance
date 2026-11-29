@@ -15,6 +15,12 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: wtnb75/actions/golang@v1
     - uses: wtnb75/actions/gotest@v1
+    # The build with the standard gitleaks rules embedded (B-204). The step
+    # above runs without the tag (and skips the tests that read the fetched file).
+    - name: Test with the gitleaks_default tag
+      run: |
+        scripts/fetch-gitleaks-config.sh
+        go test -tags gitleaks_default ./...
 
   integration:
     uses: ./.github/workflows/integration.yml

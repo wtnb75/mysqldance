@@ -36,6 +36,9 @@ type Match struct {
 type Config struct {
 	rules  []*rule
 	global []*allowlist
+	// omitted are the ids of the standard rules that parseDefault leaves out. A
+	// disabledRules that names one is not a typo, so it is accepted.
+	omitted []string
 }
 
 type rule struct {
@@ -73,12 +76,13 @@ type fileDoc struct {
 }
 
 // extendDoc is the [extend] table. UseBuiltin and DisabledRules are read (see
-// builtin.go). UseDefault and Path are gitleaks keys that this build does not
-// support yet (B-204); they are decoded only so that they can be named in the error.
+// builtin.go), and UseDefault (see default.go). Path is a gitleaks key that is
+// not supported (a rule file is self-contained); it is decoded only so that it
+// can be named in the error.
 type extendDoc struct {
 	UseBuiltin    []string `toml:"useBuiltin"`
 	DisabledRules []string `toml:"disabledRules"`
-	UseDefault    any      `toml:"useDefault"`
+	UseDefault    *bool    `toml:"useDefault"`
 	Path          any      `toml:"path"`
 }
 
@@ -140,8 +144,8 @@ func Load(path string) (*Config, error) {
 // Any other key is an error that names the key: the file may be written for a
 // feature that this build does not have (commits, targetRules, composite
 // rules, CEL expressions), and ignoring it would weaken a detection without a
-// word. Of [extend], useBuiltin and disabledRules are read (see builtin.go);
-// useDefault and path are not supported yet (B-204). A rule may also have the
+// word. Of [extend], useBuiltin and disabledRules are read (see builtin.go) and
+// useDefault (see default.go); path is not supported. A rule may also have the
 // key validate, which is not gitleaks'. Every problem is reported together,
 // one per line, each with the id of its rule.
 func Parse(data []byte) (*Config, error) { return parse(data, false) }
@@ -164,10 +168,8 @@ func parse(data []byte, builtin bool) (*Config, error) {
 		if builtin {
 			p.errorf("[extend] cannot be used in a built-in rule set")
 		}
-		for _, k := range []string{"useDefault", "path"} {
-			if md.IsDefined("extend", k) {
-				p.errorf("[extend] %s is not supported yet (planned in B-204); put the rules in this file", k)
-			}
+		if md.IsDefined("extend", "path") {
+			p.errorf("[extend] path is not supported; put the rules in this file")
 		}
 	}
 	c := &Config{}
@@ -192,7 +194,9 @@ func parse(data []byte, builtin bool) (*Config, error) {
 		c.rules = append(c.rules, p.rule(rd, label))
 	}
 	p.applyExtend(c, ext)
-	if len(c.rules) == 0 {
+	// Not when the standard set could not be read: that is the reason for the
+	// lack, and a second message would only hide it.
+	if len(c.rules) == 0 && !p.defaultFailed {
 		p.errorf("the config has no rules")
 	}
 	if err := errors.Join(p.errs...); err != nil {
@@ -203,6 +207,8 @@ func parse(data []byte, builtin bool) (*Config, error) {
 
 type parser struct {
 	errs []error
+	// defaultFailed is set when [extend] useDefault could not load the standard rules.
+	defaultFailed bool
 }
 
 func (p *parser) errorf(format string, args ...any) {
