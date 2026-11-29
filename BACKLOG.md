@@ -475,21 +475,6 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）
 
-## B-226 [ready|P3] git 世代: 第 1 段階の最終レビューで先送りした 5 点を直す
-- 依存: B-223
-- 概要: B-223 のコードレビューで Minor として先送りした、まれな環境での失敗と文言を直す。
-- 仕様:
-  - 前提: `.git` がファイルのリポジトリ（`--separate-git-dir`）は、`rev-parse --git-dir` / `--git-path` で扱う（`.git` をディレクトリと決め打ちしない）。扱えない場合は、事前検査で理由を挙げて拒む。
-  - 前提: root コミットの作成で `i18n.commitEncoding` を UTF-8 に固定する（`-c i18n.commitEncoding=UTF-8`）。`RootCommit` は変えない。
-  - 前提: 出力先がリポジトリの最上位かの判定は、パスの文字列比較でなく `os.SameFile` で行う（大文字小文字を区別しないファイルシステムで、正しい出力先を拒まない）。
-  - 前提: `git push` と `git ls-remote` に `GIT_TERMINAL_PROMPT=0` を渡す（資格情報のプロンプトで無人の実行が止まらない）。
-- 受け入れ条件:
-  - [ ] `.git` がファイルのリポジトリで、世代の記録が成功するか、事前検査が理由を挙げて拒む（テスト）
-  - [ ] `i18n.commitEncoding` が UTF-8 以外の設定でも、root のハッシュが `RootCommit` と一致する（テスト）
-  - [ ] 出力先の最上位の判定が `os.SameFile` で行われる（テスト）
-  - [ ] push が資格情報のプロンプトで止まらず（`GIT_TERMINAL_PROMPT=0`）、README の「the tool sets no git configuration」を、identity は設定しないが `core.autocrlf` は書く、という文言に直す
-  - [ ] `SIGTERM` で中断したあとに `.git/index.lock` が残らず、次の実行が成功することを、実際の `git` で確かめるテスト
-
 ## B-227 [todo|P3] 調査: 毎回の `git gc --aggressive` の時間とメモリを、大きい出力と多い世代で測る
 - 依存: B-223
 - 概要: `--git-commit` は記録のたびに `git gc --aggressive --prune=now` を実行し、全 delta を計算し直す。測定は 17 MiB × 14 世代だけなので、数百 MB の出力や数十世代で時間とメモリがどう増えるかを測り、結果を設計書に書く。`pack.windowMemory` の上限、通常の `gc --prune=now`、`--aggressive` を週 1 回にする、のどれにするかは、結果を見てから別の項目にする。コードは変えない。
@@ -573,6 +558,12 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。重大度、報告の文言、設計書 13.4 の表への C17 の追加を決める
   - [ ] 割り当てのない符号を持つ列が、表・列・件数で報告され、持たない DB では何も出ない（`task test:integration`）
+
+## B-237 [todo|P3] git 世代: git を呼ぶときに、別のリポジトリや設定へ向ける環境変数を取り除く
+- 依存: B-226
+- 概要: `internal/gitgen` は `GIT_DIR` / `GIT_INDEX_FILE` / `GIT_WORK_TREE` だけを取り除いて git を呼ぶ。hook やラッパーから呼ばれたとき、`GIT_COMMON_DIR` / `GIT_OBJECT_DIRECTORY` / `GIT_NAMESPACE` / `GIT_CONFIG_COUNT` / `GIT_CONFIG_PARAMETERS` などが残り、別のリポジトリや設定を見たり root のハッシュが変わったりしうる。B-226 のコードレビューで出た範囲外の指摘。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。取り除く変数の一覧（`git rev-parse --local-env-vars` を使うか）を決める
 
 # Done
 
@@ -723,3 +714,4 @@
 ## B-223 [done|P2] git 世代: `--git-commit` と `--git-push` で、日次ブランチに世代を記録して push する（第 1 段階）
 ## B-224 [done|P2] git 世代: `--keep-daily N` で、保持数を超えた日次ブランチをローカルとリモートから消す（第 2 段階の 1）
 ## B-225 [done|P2] git 世代: `--keep-weekly M` で週次ブランチ（`weekly/YYYY-Www`）を作り、保持数を超えた週次を消す（第 2 段階の 2）
+## B-226 [done|P3] git 世代: 第 1 段階の最終レビューで先送りした 5 点を直す

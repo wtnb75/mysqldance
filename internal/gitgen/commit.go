@@ -153,9 +153,14 @@ func setUpRepo(ctx context.Context, r repo, dir string, dirMode os.FileMode) err
 		}
 	}
 	// Before git writes any object, so nothing is ever readable by more than the
-	// files are.
+	// files are. .git is a file, not a directory, in a repository made with
+	// --separate-git-dir, so the directory is asked of git. (The preflight has
+	// refused a linked worktree, whose git directory is shared.)
 	if dirMode != 0 {
-		gitDir := filepath.Join(dir, ".git")
+		gitDir, err := r.gitPath(ctx, "--git-dir")
+		if err != nil {
+			return err
+		}
 		st, err := os.Stat(gitDir)
 		if err != nil {
 			return err
@@ -169,14 +174,24 @@ func setUpRepo(ctx context.Context, r repo, dir string, dirMode os.FileMode) err
 	if _, err := r.git(ctx, "config", "core.autocrlf", "false"); err != nil {
 		return err
 	}
-	info := filepath.Join(dir, ".git", "info")
-	if err := os.MkdirAll(info, 0o755); err != nil {
-		return err
+	// git reads these two from the path --git-path gives, wherever the git
+	// directory is.
+	for _, f := range []struct{ name, line string }{
+		{"info/exclude", ".mysqldance.lock"},
+		{"info/attributes", "* -text"},
+	} {
+		p, err := r.gitPath(ctx, "--git-path", f.name)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if err := ensureLine(p, f.line); err != nil {
+			return err
+		}
 	}
-	if err := ensureLine(filepath.Join(info, "exclude"), ".mysqldance.lock"); err != nil {
-		return err
-	}
-	return ensureLine(filepath.Join(info, "attributes"), "* -text")
+	return nil
 }
 
 // ensureLine appends line to the file unless it already has it.
@@ -207,7 +222,10 @@ func ensureRoot(ctx context.Context, r repo) (string, error) {
 		"GIT_AUTHOR_NAME=" + rootName, "GIT_AUTHOR_EMAIL=" + rootEmail, "GIT_AUTHOR_DATE=" + rootDate,
 		"GIT_COMMITTER_NAME=" + rootName, "GIT_COMMITTER_EMAIL=" + rootEmail, "GIT_COMMITTER_DATE=" + rootDate,
 	}
-	out, err := r.run(ctx, env, "", "commit-tree", EmptyTree, "-m", "root")
+	// A user's i18n.commitEncoding other than UTF-8 adds an "encoding" header to
+	// the commit, which changes its hash; the setting is overridden for this one
+	// command and nothing is written to the configuration.
+	out, err := r.run(ctx, env, "", "-c", "i18n.commitEncoding=UTF-8", "commit-tree", EmptyTree, "-m", "root")
 	if err != nil {
 		return "", err
 	}

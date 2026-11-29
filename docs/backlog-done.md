@@ -1860,3 +1860,19 @@
   - [x] M 本を超えた週次が消える。`--keep-daily` だけのときは週次に触れない
   - [x] `--git-push` で、週次が force で、日次が force なしで送られ、消した週次がリモートからも消える
   - [x] README（Git generations 節と Failure handling）を同じ変更で更新する
+
+## B-226 [done|P3] git 世代: 第 1 段階の最終レビューで先送りした 5 点を直す
+- 依存: B-223
+- 概要: B-223 のコードレビューで Minor として先送りした、まれな環境での失敗と文言を直す。
+- 仕様:
+  - 前提: `.git` がファイルのリポジトリ（`--separate-git-dir`）は、`rev-parse --git-dir` / `--git-path` で扱う（`.git` をディレクトリと決め打ちしない）。扱えない場合は、事前検査で理由を挙げて拒む。
+  - 前提: root コミットの作成で `i18n.commitEncoding` を UTF-8 に固定する（`-c i18n.commitEncoding=UTF-8`）。`RootCommit` は変えない。
+  - 前提: 出力先がリポジトリの最上位かの判定は、パスの文字列比較でなく `os.SameFile` で行う（大文字小文字を区別しないファイルシステムで、正しい出力先を拒まない）。
+  - 前提: `git push` と `git ls-remote` に `GIT_TERMINAL_PROMPT=0` を渡す（資格情報のプロンプトで無人の実行が止まらない）。
+- 受け入れ条件:
+  - [x] `.git` がファイルのリポジトリで、世代の記録が成功するか、事前検査が理由を挙げて拒む（テスト）
+  - [x] `i18n.commitEncoding` が UTF-8 以外の設定でも、root のハッシュが `RootCommit` と一致する（テスト）
+  - [x] 出力先の最上位の判定が `os.SameFile` で行われる（テスト）
+  - [x] push が資格情報のプロンプトで止まらず（`GIT_TERMINAL_PROMPT=0`）、README の「the tool sets no git configuration」を、identity は設定しないが `core.autocrlf` は書く、という文言に直す
+  - [x] `SIGTERM` で中断したあとに `.git/index.lock` が残らず、次の実行が成功することを、実際の `git` で確かめるテスト
+- 結果: linked worktree は共有する git ディレクトリを書き換えるため、事前検査で拒む。submodule は専用の git ディレクトリを持つので通す（R-269）。

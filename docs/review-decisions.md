@@ -1926,3 +1926,10 @@
 - 却下の理由: `Snapshot` は 1 つの DB（`s.name`）を持ち、DB 名は呼び出し側が持つ。`Object` の形（`schema.table` など）は、`check` の出力を作る B-122 で決める。この項目は動作を変えずに判定を分けるだけで、ダンプは `Message` しか使わない。
 - 初出: B-121
 - 再出: 0
+
+## R-269 submodule を出力先にすると、別のリポジトリの設定・オブジェクトに触れる
+- 対象: internal/gitgen/preflight.go の `ownGitDir`、internal/gitgen/commit.go の `setUpRepo`
+- 指摘: submodule の `.git` はファイルで、親のリポジトリの設定・`info/*`・reflog・`gc` を変えうるため、事前検査で拒むべき。
+- 却下の理由: submodule の git ディレクトリは `.git/modules/<名前>` にあり、`--git-dir` と `--git-common-dir` が同じ（共有しない）。`setUpRepo` と `gc` が触るのは、その submodule 自身の設定とオブジェクトだけで、親のリポジトリには届かない。共有するのは linked worktree で、こちらは `ownGitDir` が拒む（`TestPreflightLinkedWorktree`）。submodule を拒む根拠をコードの挙動から示せない。
+- 初出: B-226
+- 再出: 0
