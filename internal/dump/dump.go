@@ -323,9 +323,11 @@ var ErrGeneration = errors.New("git generation failed")
 // gitDirMode is the most permission the .git directory may have, given the
 // --file-mode of the files: git keeps copies of them that would otherwise follow
 // the umask and could be more readable than the files. The owner keeps full
-// access, and a class that may read the files may enter the directory (r gives
-// x). Zero, the default file mode, which already follows the umask, limits
-// nothing.
+// access. Group and others get access only if they may read the files: then
+// they may enter the directory (r gives x) and keep w if the files have it. A
+// class that cannot read the files gets nothing, whatever other bits it has,
+// since a bare x would still let it open an object whose name it knows. Zero,
+// the default file mode, which already follows the umask, limits nothing.
 func gitDirMode(fileMode os.FileMode) os.FileMode {
 	if fileMode == 0 {
 		return 0
@@ -334,9 +336,8 @@ func gitDirMode(fileMode os.FileMode) os.FileMode {
 	for _, shift := range []uint{3, 0} {
 		bits := (fileMode.Perm() >> shift) & 0o7
 		if bits&0o4 != 0 {
-			bits |= 0o1
+			dir |= (bits | 0o1) << shift
 		}
-		dir |= bits << shift
 	}
 	return dir
 }

@@ -76,7 +76,10 @@ func TestRunGitPreflightBeforeConnect(t *testing.T) {
 // With the default mode there is nothing to limit.
 func TestGitDirMode(t *testing.T) {
 	for _, tt := range []struct{ file, want os.FileMode }{
-		{0, 0}, {0o400, 0o700}, {0o600, 0o700}, {0o640, 0o750}, {0o604, 0o705}, {0o644, 0o755}, {0o660, 0o770}, {0o020, 0o720},
+		{0, 0}, {0o400, 0o700}, {0o600, 0o700}, {0o640, 0o750}, {0o604, 0o705}, {0o644, 0o755}, {0o660, 0o770},
+		// A class that cannot read the files is shut out of the directory, whatever
+		// else its file bits say: a bare x or w must not open .git to it.
+		{0o610, 0o700}, {0o601, 0o700}, {0o020, 0o700}, {0o620, 0o700}, {0o611, 0o700},
 	} {
 		if got := gitDirMode(tt.file); got != tt.want {
 			t.Errorf("gitDirMode(%04o) = %04o, want %04o", tt.file, got, tt.want)
