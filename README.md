@@ -491,6 +491,8 @@ The report has one line per table, in the order of the database names, then of t
 | --- | --- |
 | `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--ssl-mode`, `--ssl-ca` | As for the dump (the password is also read from `MYSQL_PWD`) |
 | `--scan-config FILE` | A gitleaks-compatible TOML rule file. Without it, only the built-in `pii` rules are used. With it, the file decides: no built-in rule is used unless the file says `[extend] useBuiltin = ["pii", "pii-columns"]` |
+| `--mask-rules FILE` | A masking rule file, as for the dump. Adds the column `MASKED` (`yes` or `no`; the key `masked` with `--format json`) that says whether a dump with these rules would mask each finding. See "Unmasked findings" below. The rules are checked against the databases first, as a dump does, but no salt is needed. A rule for a database that is not scanned, or a table left out by `--exclude-table`, is an error, as in `scan-k` |
+| `--check` | With `--mask-rules` only (otherwise a usage error): exit with status 1 if a finding is not masked. The report is written first |
 | `--format table\|json` | `table` (default) is a text table; `json` is one JSON object per finding, one per line |
 | `--exclude-table DB.TABLE`, `--no-lock`, `--log-level`, `--log-format` | As for the dump |
 
@@ -506,7 +508,16 @@ The rules see the path `DB.TABLE.COLUMN` as the `path` of a rule and of an allow
 
 **How it reads.** For each table, one `SELECT` of the columns that are scanned, with no `ORDER BY`, so the server sends the rows as they come and the memory used does not grow with the table. Unlike the dump, a table without a key is not sorted and no temporary file is written, so raw values never reach the disk. It still reads every row of every table (sampling is not supported yet), so the cost is that of reading the databases once.
 
-**Exit status**: 0 when the scan ran, also when something was found; 2 when it could not run (a wrong flag, a connection that fails, a rule file that is wrong, a query that fails).
+**Unmasked findings (`--mask-rules`, `--check`).** With `--mask-rules`, each finding is compared with the rules. A finding is masked when:
+
+- for a column that is not `JSON`, the column has a rule with a transform (`fixed`, `nullify`, `hash_*`, and so on);
+- for a `JSON` column, a rule on the whole column has a transform, or a `paths` entry with a transform is the same path as the finding, or an ancestor of it with `use: nullify` (any other transform refuses an object or an array, so a dump with it fails instead of masking what is inside) (a rule on `[*]` covers every element, `[n]` and `[*]`; a rule on `[0]` covers only `[0]`, so it does not cover the finding `$.tags[*]`, which stands for every element).
+
+Everything else is unmasked: a column with no rule; `use: keep` (a recorded decision, but the finding stays); a rule that has only `quasi: true`; a `DB.TABLE.*` rule (it can only be `keep`); a value of a `JSON` column that is not JSON (empty `PATH`) when only paths have rules; and the finding with the path `*` (beyond 100 paths), which is always unmasked unless the whole column has a transform (more than 100 paths cannot be checked one by one).
+
+This is a check of the rules: "would a dump with these rules cover what the scan finds in the server". It is not a check that the files of a dump hold nothing sensitive (it reads the server, not the files), and a finding is a hint (see above). Without `--mask-rules` the output is as it was.
+
+**Exit status**: 0 when the scan ran, also when something was found; 1 with `--check` when at least one finding is unmasked (the report is written before exit); 2 when it could not run (a wrong flag, a connection that fails, a rule file that is wrong or does not fit the databases, a query that fails).
 
 ### Parallel reads
 

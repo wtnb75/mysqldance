@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"mysqldance/internal/mask"
 	"mysqldance/internal/scan"
 	"mysqldance/internal/scanrun"
 )
@@ -17,10 +18,11 @@ import (
 // name is dumped with the flags first: mysqldance -o out scan.
 const subcommandScan = "scan"
 
-// The exit codes of scan. A scan that found something still exits 0: failing on
-// a finding is the job of --check (B-179).
+// The exit codes of scan. A scan that found something still exits 0; only
+// --check turns a finding that no masking rule covers into scanUnmasked (B-179).
 const (
 	scanOK        = 0
+	scanUnmasked  = 1
 	scanCannotRun = 2
 )
 
@@ -33,6 +35,8 @@ var defaultScanSets = []string{"pii"}
 type scanOptions struct {
 	scanrun.Options
 	format string
+	// check makes a finding that no masking rule covers fail the run (B-179).
+	check bool
 }
 
 // runScan runs the scan subcommand and returns the process exit code.
@@ -54,15 +58,32 @@ func runScan(args []string, getenv func(string) string, stdout, stderr io.Writer
 		opt.Log.Error("scan failed", "error", err)
 		return scanCannotRun
 	}
-	switch opt.format {
-	case scanKFormatJSON:
+	return reportScan(opt, findings, stdout)
+}
+
+// reportScan writes the findings, then returns the exit code: with --check, 1 when
+// a finding is not covered by the masking rules.
+func reportScan(opt scanOptions, findings []scanrun.Finding, stdout io.Writer) int {
+	var err error
+	switch {
+	case opt.format == scanKFormatJSON && opt.Rules != nil:
+		err = scanrun.WriteJSONMasked(stdout, findings)
+	case opt.format == scanKFormatJSON:
 		err = scanrun.WriteJSON(stdout, findings)
+	case opt.Rules != nil:
+		err = scanrun.WriteTableMasked(stdout, findings)
 	default:
 		err = scanrun.WriteTable(stdout, findings)
 	}
 	if err != nil {
 		opt.Log.Error("scan failed", "error", err)
 		return scanCannotRun
+	}
+	if opt.check {
+		if n := scanrun.Unmasked(findings); n > 0 {
+			opt.Log.Warn("findings that no masking rule covers", "count", n)
+			return scanUnmasked
+		}
 	}
 	return scanOK
 }
@@ -81,7 +102,8 @@ never a value. Flags must come before the database names.
 Binary columns (BINARY, VARBINARY, BLOB, BIT, spatial) are not scanned, and a
 NULL is not scanned. A finding is a hint, not a guarantee that nothing else is
 sensitive.
-Exit status: 0 scanned (also when something was found), 2 not run.
+Exit status: 0 scanned (also when something was found), 1 with --check and a
+finding that no masking rule covers, 2 not run.
 The password is read from --password-file, else from MYSQL_PWD.
 
   -h, --host HOST            server host (default 127.0.0.1)
@@ -96,6 +118,12 @@ The password is read from --password-file, else from MYSQL_PWD.
                              only the built-in "pii" rules are used. With it,
                              the file decides (add [extend] useBuiltin to use
                              the built-in sets "pii" and "pii-columns")
+      --mask-rules FILE      a masking rule file: adds the column MASKED (key
+                             "masked" in json), whether a dump with the rules
+                             would mask each finding. keep, quasi-only rules
+                             and DB.TABLE.* do not cover
+      --check                with --mask-rules, exit with status 1 if a finding
+                             is not masked (results are printed first)
       --format FORMAT        table or json (one JSON object per line); default
                              table
       --exclude-table DB.TABLE
@@ -108,9 +136,12 @@ The password is read from --password-file, else from MYSQL_PWD.
 `)
 	}
 	var rf readFlags
-	var scanConfig, format string
+	var scanConfig, format, maskRules string
+	var check bool
 	rf.register(fs)
 	fs.StringVar(&scanConfig, "scan-config", "", "")
+	fs.StringVar(&maskRules, "mask-rules", "", "")
+	fs.BoolVar(&check, "check", false, "")
 	fs.StringVar(&format, "format", scanKFormatText, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -122,6 +153,8 @@ The password is read from --password-file, else from MYSQL_PWD.
 	switch {
 	case fs.NArg() == 0:
 		return scanOptions{}, usage("at least one database name is required")
+	case check && maskRules == "":
+		return scanOptions{}, usage("--check needs --mask-rules")
 	case format != scanKFormatText && format != scanKFormatJSON:
 		return scanOptions{}, usage("--format must be %s or %s, not %q", scanKFormatText, scanKFormatJSON, format)
 	}
@@ -138,8 +171,15 @@ The password is read from --password-file, else from MYSQL_PWD.
 	if err != nil {
 		return scanOptions{}, fmt.Errorf("--scan-config: %w", err)
 	}
+	var rules *mask.Rules
+	if maskRules != "" {
+		if rules, err = mask.Load(maskRules, mask.DefaultRegistry()); err != nil {
+			return scanOptions{}, fmt.Errorf("--mask-rules: %w", err)
+		}
+	}
 	return scanOptions{
-		Options: scanrun.Options{Source: src, DBs: fs.Args(), ExcludeTables: rf.excludeTables, Config: cfg, Log: logger},
+		Options: scanrun.Options{Source: src, DBs: fs.Args(), ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, Log: logger},
 		format:  format,
+		check:   check,
 	}, nil
 }

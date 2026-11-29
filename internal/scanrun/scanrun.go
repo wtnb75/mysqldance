@@ -29,7 +29,7 @@ const maxPaths = 100
 
 // overPath is the Path of the finding that stands for the paths of a (column,
 // rule) beyond maxPaths. It never starts with "$", as every real path does.
-const overPath = "*"
+const overPath = mask.UnboundedPath
 
 // Finding says that the rows of a column matched a rule: Rows is how many rows
 // had a match (a row counts once however many times the rule matched in it), and
@@ -49,6 +49,9 @@ type Finding struct {
 	Rule    string `json:"rule"`
 	Rows    int64  `json:"rows"`
 	Scanned int64  `json:"scanned"`
+	// Masked is set by Mark: the rules of a dump would mask the finding (B-179).
+	// It is not part of the output unless the writers for it are used.
+	Masked bool `json:"-"`
 }
 
 // Reader is what Run reads from: a *source.Snapshot behind Open, or a fake in
@@ -294,7 +297,10 @@ type Options struct {
 	ExcludeTables []string
 	// Config holds the rules.
 	Config *scan.Config
-	Log    *slog.Logger
+	// Rules, when set, are the masking rules (B-179): they are checked against the
+	// catalog before any row is read, and every finding is marked Masked or not.
+	Rules *mask.Rules
+	Log   *slog.Logger
 }
 
 // Execute scans the databases in one snapshot, as of the same point in time as a
@@ -314,7 +320,50 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, snap.Close()) }()
-	return run(ctx, snapshotReader{snap: snap, log: opt.Log}, opt.Config, opt.DBs, opt.Log)
+	var cov *mask.Coverage
+	if opt.Rules != nil {
+		var cat mask.Catalog
+		if cat, err = snap.MaskCatalog(ctx, opt.DBs); err != nil {
+			return nil, err
+		}
+		// A rule for a database that is not scanned is an error, as in scan-k and a
+		// dump, never ignored (B-179, review ledger R-252).
+		if cov, err = opt.Rules.Coverage(cat, mask.DefaultRegistry()); err != nil {
+			return nil, fmt.Errorf("mask rules: %w", err)
+		}
+	}
+	findings, err = run(ctx, snapshotReader{snap: snap, log: opt.Log}, opt.Config, opt.DBs, opt.Log)
+	if err != nil {
+		return nil, err
+	}
+	if cov != nil {
+		Mark(findings, cov)
+	}
+	return findings, nil
+}
+
+// Coverer tells whether a dump would mask a finding: *mask.Coverage.
+type Coverer interface {
+	Masked(db, table, column, path string) bool
+}
+
+// Mark sets Masked of every finding.
+func Mark(findings []Finding, c Coverer) {
+	for i := range findings {
+		f := &findings[i]
+		f.Masked = c.Masked(f.DB, f.Table, f.Column, f.Path)
+	}
+}
+
+// Unmasked counts the findings that Mark found not covered.
+func Unmasked(findings []Finding) int {
+	n := 0
+	for _, f := range findings {
+		if !f.Masked {
+			n++
+		}
+	}
+	return n
 }
 
 // snapshotReader adapts a Snapshot to Reader: it logs what Tables warns about.
@@ -340,26 +389,63 @@ func (r snapshotReader) EachCells(ctx context.Context, table string, columns []s
 }
 
 // WriteTable writes the findings as a table of text.
-func WriteTable(w io.Writer, findings []Finding) error {
+func WriteTable(w io.Writer, findings []Finding) error { return writeTable(w, findings, false) }
+
+// WriteTableMasked is WriteTable with the column MASKED (yes or no), for a scan
+// that was given masking rules.
+func WriteTableMasked(w io.Writer, findings []Finding) error { return writeTable(w, findings, true) }
+
+func writeTable(w io.Writer, findings []Finding, masked bool) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "DATABASE\tTABLE\tCOLUMN\tPATH\tRULE\tROWS\tSCANNED"); err != nil {
+	head := "DATABASE\tTABLE\tCOLUMN\tPATH\tRULE\tROWS\tSCANNED"
+	if masked {
+		head += "\tMASKED"
+	}
+	if _, err := fmt.Fprintln(tw, head); err != nil {
 		return err
 	}
 	for _, f := range findings {
-		if _, err := fmt.Fprintln(tw, strings.Join([]string{f.DB, f.Table, f.Column, f.Path, f.Rule,
-			strconv.FormatInt(f.Rows, 10), strconv.FormatInt(f.Scanned, 10)}, "\t")); err != nil {
+		cols := []string{f.DB, f.Table, f.Column, f.Path, f.Rule,
+			strconv.FormatInt(f.Rows, 10), strconv.FormatInt(f.Scanned, 10)}
+		if masked {
+			cols = append(cols, yesNo(f.Masked))
+		}
+		if _, err := fmt.Fprintln(tw, strings.Join(cols, "\t")); err != nil {
 			return err
 		}
 	}
 	return tw.Flush()
 }
 
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
 // WriteJSON writes one JSON object per finding, one per line.
 func WriteJSON(w io.Writer, findings []Finding) error {
+	return writeJSON(w, findings, func(f Finding) any { return f })
+}
+
+// maskedFinding is a finding with the key "masked" after the others.
+type maskedFinding struct {
+	Finding
+	Masked bool `json:"masked"`
+}
+
+// WriteJSONMasked is WriteJSON with the key "masked", for a scan that was given
+// masking rules.
+func WriteJSONMasked(w io.Writer, findings []Finding) error {
+	return writeJSON(w, findings, func(f Finding) any { return maskedFinding{Finding: f, Masked: f.Masked} })
+}
+
+func writeJSON(w io.Writer, findings []Finding, wrap func(Finding) any) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	for _, f := range findings {
-		if err := enc.Encode(f); err != nil {
+		if err := enc.Encode(wrap(f)); err != nil {
 			return err
 		}
 	}

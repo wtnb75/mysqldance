@@ -3,9 +3,13 @@ package main
 import (
 	"bytes"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mysqldance/internal/mask"
+	"mysqldance/internal/scanrun"
 )
 
 const ownRule = "[[rules]]\nid = \"own\"\nregex = 'zzz+'\n"
@@ -89,6 +93,66 @@ func TestParseScanRefusals(t *testing.T) {
 	}
 }
 
+func TestParseScanMaskRulesAndCheck(t *testing.T) {
+	rules := writeFile(t, "rules.yml", "version: 1\nrules:\n  shop.users.email:\n    use: keep\n", 0o600)
+	got, err := parseScan([]string{"--mask-rules", rules, "--check", "shop"}, noEnv, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Rules == nil || !got.check {
+		t.Errorf("options = %+v", got)
+	}
+	plain, err := parseScan([]string{"--mask-rules", rules, "shop"}, noEnv, io.Discard)
+	if err != nil || plain.Rules == nil || plain.check {
+		t.Errorf("without --check: %+v, %v", plain, err)
+	}
+	none, err := parseScan([]string{"shop"}, noEnv, io.Discard)
+	if err != nil || none.Rules != nil {
+		t.Errorf("without --mask-rules: %+v, %v", none, err)
+	}
+	badRules := writeFile(t, "bad.yml", "version: 2\n", 0o600)
+	for name, args := range map[string][]string{
+		"--check alone":     {"--check", "shop"},
+		"missing rule file": {"--mask-rules", filepath.Join(t.TempDir(), "none.yml"), "shop"},
+		"bad rule file":     {"--mask-rules", badRules, "shop"},
+	} {
+		if _, err := parseScan(args, noEnv, io.Discard); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestReportScan(t *testing.T) {
+	covered := scanrun.Finding{DB: "shop", Table: "users", Column: "mail", Rule: "pii-email", Rows: 1, Scanned: 2, Masked: true}
+	open := scanrun.Finding{DB: "shop", Table: "users", Column: "memo", Rule: "pii-email", Rows: 1, Scanned: 2}
+	for _, tt := range []struct {
+		name     string
+		opt      scanOptions
+		findings []scanrun.Finding
+		want     int
+		contains string
+		absent   string
+	}{
+		{"no rules: unchanged", scanOptions{}, []scanrun.Finding{open}, 0, "SCANNED\n", "MASKED"},
+		{"rules, no check", scanOptions{Options: scanrun.Options{Rules: &mask.Rules{}}}, []scanrun.Finding{open}, 0, "MASKED", ""},
+		{"check, unmasked", scanOptions{Options: scanrun.Options{Rules: &mask.Rules{}}, check: true}, []scanrun.Finding{covered, open}, 1, "no", ""},
+		{"check, all masked", scanOptions{Options: scanrun.Options{Rules: &mask.Rules{}}, check: true}, []scanrun.Finding{covered}, 0, "yes", ""},
+		{"check, nothing found", scanOptions{Options: scanrun.Options{Rules: &mask.Rules{}}, check: true}, nil, 0, "MASKED", ""},
+		{"json with rules", scanOptions{Options: scanrun.Options{Rules: &mask.Rules{}}, format: "json"}, []scanrun.Finding{open}, 0, `"masked":false`, ""},
+		{"json without rules", scanOptions{format: "json"}, []scanrun.Finding{open}, 0, `"scanned":2}`, "masked"},
+	} {
+		var out bytes.Buffer
+		opt := tt.opt
+		opt.Log = slog.New(slog.DiscardHandler)
+		if got := reportScan(opt, tt.findings, &out); got != tt.want {
+			t.Errorf("%s: exit %d, want %d", tt.name, got, tt.want)
+		}
+		if !strings.Contains(out.String(), tt.contains) || (tt.absent != "" && strings.Contains(out.String(), tt.absent)) {
+			t.Errorf("%s: output %q", tt.name, out.String())
+		}
+	}
+}
+
 func TestRunScanExitCodes(t *testing.T) {
 	bad := writeFile(t, "bad.toml", "[[rules]]\nid = \"r\"\nregex = '('\n", 0o600)
 	for _, tt := range []struct {
@@ -99,6 +163,7 @@ func TestRunScanExitCodes(t *testing.T) {
 		{"help", []string{"--help"}, 0},
 		{"usage error", []string{}, 2},
 		{"bad config", []string{"--scan-config", bad, "shop"}, 2},
+		{"--check needs rules", []string{"--check", "shop"}, 2},
 		{"cannot connect", []string{"--socket", filepath.Join(t.TempDir(), "no.sock"), "shop"}, 2},
 	} {
 		var out, errOut bytes.Buffer
