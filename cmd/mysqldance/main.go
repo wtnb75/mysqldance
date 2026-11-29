@@ -137,6 +137,11 @@ func logRunError(log *slog.Logger, err error) {
 		log.Error("masking rule matched no row", "dump", "complete and in place", "error", err)
 		return
 	}
+	if errors.Is(err, dump.ErrGitPreflight) {
+		// Nothing was read or written: the git settings were refused up front.
+		log.Error("git preflight failed", "error", err)
+		return
+	}
 	if errors.Is(err, dump.ErrGeneration) {
 		// The files are in place; only the git step failed, and a re-run records it.
 		log.Error("git generation failed", "dump", "complete and in place", "error", err)

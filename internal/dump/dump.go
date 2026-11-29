@@ -160,7 +160,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.Git != nil {
 		g := gitOptions(opt, time.Now())
 		if err := gitgen.Preflight(ctx, g); err != nil {
-			return err
+			return gitPreflightError{err}
 		}
 		gitOpt = &g
 	}
@@ -353,6 +353,18 @@ func gitDirMode(fileMode os.FileMode) os.FileMode {
 	}
 	return dir
 }
+
+// ErrGitPreflight marks a refusal of the git settings before anything was read or
+// written: no dump was started, so it is not a failed dump.
+var ErrGitPreflight = errors.New("git preflight failed")
+
+// gitPreflightError carries the reason as it is, and matches ErrGitPreflight, so
+// the record that names the failure does not repeat its name in the text.
+type gitPreflightError struct{ error }
+
+func (e gitPreflightError) Unwrap() error { return e.error }
+
+func (e gitPreflightError) Is(target error) bool { return target == ErrGitPreflight }
 
 // defaultGitMessage is the commit message when none is given.
 func defaultGitMessage(dbs []string) string {

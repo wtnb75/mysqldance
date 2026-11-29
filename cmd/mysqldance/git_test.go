@@ -58,6 +58,19 @@ func TestParseGitFlagsNeedTheirOwners(t *testing.T) {
 	}
 }
 
+// A directory that cannot hold generations is refused before anything is dumped,
+// so the record must not say a dump failed.
+func TestLogRunErrorGitPreflight(t *testing.T) {
+	var buf bytes.Buffer
+	err := fmt.Errorf("wrapped: %w", dump.ErrGitPreflight)
+	logRunError(slog.New(slog.NewTextHandler(&buf, nil)), err)
+	out := buf.String()
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, `msg="git preflight failed"`) ||
+		strings.Contains(out, "dump failed") || strings.Contains(out, "in place") {
+		t.Fatalf("log = %s", out)
+	}
+}
+
 // A failed git step comes after the dump is in place, so it is not logged as a
 // failed dump.
 func TestLogRunErrorGeneration(t *testing.T) {

@@ -66,6 +66,12 @@ func TestRunGitPreflightBeforeConnect(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "own git repository") {
 		t.Fatalf("err = %v, want the own-repository refusal", err)
 	}
+	if !errors.Is(err, ErrGitPreflight) || errors.Is(err, ErrGeneration) {
+		t.Fatalf("err = %v, want ErrGitPreflight and not ErrGeneration (nothing was dumped)", err)
+	}
+	if strings.Contains(err.Error(), "preflight") {
+		t.Fatalf("the error text repeats the record's name: %v", err)
+	}
 	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
 		t.Fatalf("the output directory was created (stat err %v)", statErr)
 	}
