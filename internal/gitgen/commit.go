@@ -27,11 +27,12 @@ const (
 
 // Result describes the generation Commit recorded.
 type Result struct {
-	Branch    string // the generation branch, e.g. "daily/2026-11-28"
-	Commit    string // its tip after the call
-	Tree      string // the tree of the output directory
-	Created   bool   // this call created the branch
-	Unchanged bool   // the branch existed and its tip already has this tree
+	Branch    string   // the generation branch, e.g. "daily/2026-11-28"
+	Commit    string   // its tip after the call
+	Tree      string   // the tree of the output directory
+	Created   bool     // this call created the branch
+	Unchanged bool     // the branch existed and its tip already has this tree
+	Removed   []string // the branches this call deleted because of KeepDaily, oldest first
 }
 
 // Commit records the output directory as the generation of the day o.Now falls
@@ -99,6 +100,12 @@ func Commit(ctx context.Context, o Options, written []string) (Result, error) {
 		log.Info("git generation unchanged", "branch", branch)
 	} else {
 		log.Info("git generation committed", "branch", branch, "commit", res.Commit, "tree", res.Tree)
+	}
+
+	if o.KeepDaily > 0 {
+		if res.Removed, err = pruneDaily(ctx, r, o.KeepDaily, branch, log); err != nil {
+			return Result{}, err
+		}
 	}
 
 	start := time.Now()

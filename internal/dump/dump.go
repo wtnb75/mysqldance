@@ -379,11 +379,17 @@ func recordGeneration(ctx context.Context, g gitgen.Options, written map[string]
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	if _, err := gitgen.Commit(ctx, g, names); err != nil {
+	res, err := gitgen.Commit(ctx, g, names)
+	if err != nil {
 		return err
 	}
 	if g.Push {
+		// The new generations are sent first, so a failed push leaves the old ones
+		// on the remote.
 		if _, err := gitgen.Push(ctx, g); err != nil {
+			return err
+		}
+		if err := gitgen.DeleteRemote(ctx, g, res.Removed); err != nil {
 			return err
 		}
 	}
