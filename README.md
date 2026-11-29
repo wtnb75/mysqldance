@@ -4,6 +4,8 @@
 
 A CLI that connects directly to MySQL and writes databases to a flat directory of SQL files with **one record per line and fully deterministic output**. The same data always produces the same bytes, so you can keep dumps in Git and review diffs, or hand them straight to the official MySQL Docker image's `/docker-entrypoint-initdb.d` to restore.
 
+**Why not just `mysqldump`?** A diff-friendly dump is easy if you give up speed: `mysqldump --skip-extended-insert` writes one `INSERT` per row, but every row is then parsed, executed and committed on its own, and restoring a large table becomes slow. The default (extended insert) restores quickly, but packs thousands of rows into one huge line, so changing a single row rewrites that whole line, and the statements are cut by size, so adding one row shifts every cut after it and the diff touches the rest of the table. `mysqldance` keeps both: each `INSERT` is a multi-row statement (about `--rows-per-insert` rows, 1000 by default) so the restore keeps the speed of extended insert, while every record sits on its own line and the statements are cut by a hash of the row content, not by position or size. Updating a row changes one line, and adding or deleting rows only changes the area around them.
+
 Targets MySQL 8.0 and later (including 8.4), MariaDB (tested on 10.11 and 11.4; see [MariaDB](#mariadb)), MySQL 5.7 (tested on 5.7.44 only; see [MySQL 5.7](#mysql-57)) and MySQL 5.6 (tested on 5.6.51 only; see [MySQL 5.6](#mysql-56)). MySQL 5.5 and earlier are not supported. [Compatibility](#compatibility) lists which server, output format and restore destination were actually tried.
 
 ## Compatibility
