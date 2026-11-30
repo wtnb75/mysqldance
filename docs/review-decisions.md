@@ -1940,3 +1940,10 @@
 - 却下の理由: 設計書 11 節の確認済みの式そのもの（B-118）。`_bin` の照合順序が等しいと見る差は、末尾の空白の数だけ（PAD SPACE）で、往復で値が末尾の空白だけ変わる変換はない（変換は 1 文字ごとで、空白は 0x20 のまま戻る）。割り当てのない符号は `?`（0x3F）などの別のバイトになり、`_bin` でも等しくならない。5 つの文字集合の固定の符号（`TestUnassignedCodesAreReadAsOriginalBytes`）と、末尾の空白を含む値で確かめた。
 - 初出: B-233
 - 再出: 0
+
+## R-271 `check` が拒否した版では、セッション設定（`pinSession`）を入れないまま C02 と C14 を実行する
+- 対象: internal/source/inspect.go の `inspect`（`dialectFor` が失敗したときの分岐）
+- 指摘: 拒否した版（5.5 など）では `sql_mode` や文字セットが固定されず、後の問い合わせの結果がダンプと変わりうる。
+- 却下の理由: 設定が決まるのは方言で、拒否した版には方言がない。その後の問い合わせは `SHOW SESSION STATUS WHERE Variable_name = 'Ssl_version'` と `information_schema.SCHEMATA` の名前の一致だけで、`sql_mode`（`ANSI_QUOTES`、`NO_BACKSLASH_ESCAPES`）にも文字セットにも依存しない（識別子の引用も、文字列の連結もない）。この版でダンプが拒否されることは C01 の error として出る（設計書 13.4）。
+- 初出: B-122
+- 再出: 0

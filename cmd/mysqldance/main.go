@@ -104,6 +104,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	if len(args) > 0 && args[0] == subcommandScan {
 		return runScan(args[1:], getenv, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == subcommandCheck {
+		return runCheck(args[1:], getenv, stdout, stderr)
+	}
 	opt, err := parseArgsTo(args, getenv, stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -272,7 +275,8 @@ Flags must come before the database names.
 The password is read from --password-file, else from MYSQL_PWD.
 Subcommand: mysqldance scan-k --help (measure k-anonymity of the columns marked
 quasi in the rule file), mysqldance scan --help (report where the values match
-rules for sensitive data). They count only as the first argument.
+rules for sensitive data), mysqldance check --help (report what a dump of the
+server would run into, without dumping). They count only as the first argument.
 
   -h, --host HOST            server host (default 127.0.0.1)
   -P, --port PORT            server port (default 3306)

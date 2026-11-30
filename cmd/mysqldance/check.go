@@ -1,0 +1,147 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	"mysqldance/internal/checkrun"
+	"mysqldance/internal/finding"
+)
+
+// subcommandCheck is the name that makes the command check the source server
+// (design document, section 13) instead of dumping. Like scan, it counts only
+// when it is the first argument and is exactly that, so a database of this name
+// is dumped with the flags first: mysqldance -o out check.
+const subcommandCheck = "check"
+
+// The values of --format of check.
+const (
+	checkFormatTable = "table"
+	checkFormatJSON  = "json"
+)
+
+// The exit codes of check (design document, section 13.5). The dump keeps 0
+// and 1; check tells "a problem was found" (1) from "could not check" (2).
+const (
+	checkOK        = 0
+	checkFound     = 1
+	checkCannotRun = 2
+)
+
+// checkOptions is what the command line of check holds.
+type checkOptions struct {
+	checkrun.Options
+	format string
+	failOn finding.Severity
+}
+
+// runCheck runs the check subcommand and returns the process exit code.
+func runCheck(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	opt, err := parseCheck(args, getenv, stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return checkOK
+	}
+	if err != nil {
+		if !errors.Is(err, errUsage) {
+			_, _ = fmt.Fprintf(stderr, "mysqldance check: %v\n", err)
+		}
+		return checkCannotRun
+	}
+	ctx, stop := notifyContext(context.Background())
+	defer stop()
+	findings, err := checkrun.Run(ctx, opt.Options)
+	if err != nil {
+		opt.Log.Error("check failed", "error", err)
+		return checkCannotRun
+	}
+	return reportCheck(opt, findings, stdout)
+}
+
+// reportCheck writes the results, then returns the exit code: 1 when one is at
+// --fail-on or above.
+func reportCheck(opt checkOptions, findings []finding.Finding, stdout io.Writer) int {
+	var err error
+	if opt.format == checkFormatJSON {
+		err = checkrun.WriteJSON(stdout, findings)
+	} else {
+		err = checkrun.WriteTable(stdout, findings)
+	}
+	if err != nil {
+		opt.Log.Error("check failed", "error", err)
+		return checkCannotRun
+	}
+	return checkrun.ExitCode(findings, opt.failOn)
+}
+
+// parseCheck parses the command line of check without connecting.
+func parseCheck(args []string, getenv func(string) string, stderr io.Writer) (checkOptions, error) {
+	fs := flag.NewFlagSet("mysqldance check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(stderr, `usage: mysqldance check [flags] DB [DB...]
+
+Asks the source server what a dump would run into, and lists every finding
+instead of stopping at the first. It only reads: it sends SELECT, SHOW, SET of
+session variables, START TRANSACTION READ ONLY and ROLLBACK, takes no lock and
+writes no file. Standard output holds the results only; the log goes to standard
+error. Flags must come before the database names.
+Checks: C01 server version and dialect, C02 TLS of this connection, C14 the
+databases (a system database, or one that does not exist).
+Exit status: 0 no finding at --fail-on or above, 1 at least one, 2 could not
+check (a wrong flag, no connection or login, a failed query). A failed TLS
+handshake is a finding (C02), so it exits 1.
+The password is read from --password-file, else from MYSQL_PWD.
+
+  -h, --host HOST            server host (default 127.0.0.1)
+  -P, --port PORT            server port (default 3306)
+  -u, --user USER            user name
+      --socket PATH          Unix socket (overrides host and port)
+      --password-file FILE   file holding the password
+      --ssl-mode MODE        disabled, preferred, required, verify-ca or
+                             verify-identity (default preferred)
+      --ssl-ca FILE          PEM file of CA certificates to verify the server
+      --format FORMAT        table or json (one JSON object per line: id,
+                             severity, scope, object, message, recommend);
+                             default table
+      --fail-on SEVERITY     error or warn: the lowest severity that exits with
+                             status 1 (default error)
+      --log-level LEVEL      debug, info, warn or error (default info). Logs go
+                             to standard error
+      --log-format FORMAT    text or json (default text)
+`)
+	}
+	var rf readFlags
+	var format, failOn string
+	rf.registerConn(fs)
+	fs.StringVar(&format, "format", checkFormatTable, "")
+	fs.StringVar(&failOn, "fail-on", string(finding.Error), "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return checkOptions{}, err
+		}
+		return checkOptions{}, errUsage
+	}
+	usage := usageFunc("check", fs, stderr)
+	if fs.NArg() == 0 {
+		return checkOptions{}, usage("at least one database name is required")
+	}
+	if format != checkFormatTable && format != checkFormatJSON {
+		return checkOptions{}, usage("--format must be %s or %s, not %q", checkFormatTable, checkFormatJSON, format)
+	}
+	level, err := checkrun.ParseFailOn(failOn)
+	if err != nil {
+		return checkOptions{}, usage("%v", err)
+	}
+	src, logger, err := rf.resolve(getenv, stderr, usage)
+	if err != nil {
+		return checkOptions{}, err
+	}
+	return checkOptions{
+		Options: checkrun.Options{Source: src, DBs: fs.Args(), Log: logger},
+		format:  format,
+		failOn:  level,
+	}, nil
+}

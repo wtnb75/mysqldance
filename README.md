@@ -537,6 +537,40 @@ This is a check of the rules: "would a dump with these rules cover what the scan
 
 **Exit status**: 0 when the scan ran, also when something was found; 1 with `--check` when at least one finding is unmasked (the report is written before exit); 2 when it could not run (a wrong flag, a connection that fails, a rule file that is wrong or does not fit the databases, a query that fails).
 
+### Checking the server before a dump
+
+`mysqldance check [flags] DB [DB...]` asks the source server what a dump would run into, and lists **every** finding. The dump stops at the first problem; `check` is for seeing them all, before you start. It writes no file (there is no `-o`) and the dump's command line (`mysqldance [flags] -o DIR DB...`) is unchanged. `check` counts as a subcommand only as the first argument, so a database called `check` is dumped with `mysqldance -o out check`.
+
+| Flag | Description |
+| --- | --- |
+| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--ssl-mode`, `--ssl-ca`, `--log-level`, `--log-format` | As for the dump (the password is also read from `MYSQL_PWD`) |
+| `--format table\|json` | `table` (default) is a text table; `json` is one JSON object per result, one per line, with the keys `id`, `severity`, `scope`, `object`, `message` and `recommend` (a list, empty when nothing is recommended) |
+| `--fail-on error\|warn` | The lowest severity that makes the exit status 1 (default `error`) |
+
+Standard output holds the results only; the log goes to standard error. A result has a check ID, a severity, a scope (`server`, `database`, `table` or `column`), an object (the name of the database, table or column; empty for the server) and a message. The results are in the order of the check ID, then the object, and hold nothing that changes between runs against the same server (no time, no connection id), so the output can be kept in Git. The table ends with the options that the results recommend, each once.
+
+| Severity | Meaning |
+| --- | --- |
+| `error` | A dump with these options would fail, or the finding makes its output incomplete |
+| `warn` | A dump would run, but its consistency or compatibility is weaker |
+| `info` | A fact, with a recommendation if there is one |
+| `ok` | Checked, no problem |
+| `unknown` | Could not be decided (for example, a missing privilege). Counts as `warn` for `--fail-on` |
+
+The checks so far:
+
+| ID | What it checks |
+| --- | --- |
+| `C01` | The server version and the dialect the dump would use for it (`mysql8`, `mysql57` for 5.6 and 5.7, `mariadb`). A version the dump refuses is an `error` with the dump's own message. A version that [Compatibility](#compatibility) does not list as tested (any 9.x, 8.1 to 8.3, 5.7 other than 5.7.44, 5.6 other than 5.6.51, MariaDB other than 10.11 and 11.4) is `info`, as are the notes of the 5.x and MariaDB dialects |
+| `C02` | Whether this connection is encrypted (the session's `Ssl_version`). With `--ssl-mode preferred` over TCP, a connection that fell back to clear text is a `warn` that recommends `--ssl-mode required`; over a Unix socket `preferred` never uses TLS and that is `info`. A connection that fails in the TLS handshake or in the check of the certificate is an `error`, never retried in clear text; the recommendation `--ssl-mode disabled` is clear text and sends the password and every row unencrypted |
+| `C14` | Each database named: a system database, or one that does not exist, is an `error` (one per name, where the dump stops at the first), and one that exists is `ok`. A name given twice is checked once |
+
+More checks (privileges, views, columns, values) come in later versions.
+
+**Read-only.** `check` sends only `SELECT`, `SHOW`, `SET` of session variables, `START TRANSACTION READ ONLY` and `ROLLBACK`. Every statement is checked against that list before it is sent, and one that is not on it (`FLUSH`, `LOCK TABLES`, `SET GLOBAL`, a write, DDL) is refused in the tool without reaching the server. The check looks at the kind of statement and at the forms of `SELECT` and `SET` that lock or change the server; it is not a SQL parser, so it is a guard against what `check` never sends, not a proof about every `SELECT`. The other barrier is the server: the session works in `START TRANSACTION READ ONLY`, which refuses a write. It takes no lock, not even to find out a privilege, and starts no snapshot. An account with `SELECT` on the databases is enough.
+
+**Exit status**: 0 when no result is at `--fail-on` or above; 1 when at least one is (the results are written first); 2 when it could not check (a wrong flag, a connection that fails or a login that is refused, a query that fails). A failed TLS handshake is a result (`C02`), so it exits 1; a wrong password exits 2.
+
 ### Parallel reads
 
 With `--jobs N` (N above 1) the rows of N tables are read, rendered and written at the same time, each table on its own connection. The output is the same as with `--jobs 1`, byte for byte; only the time it takes changes. The schema, the table list and the warnings are still read on the first connection, one table after another, so their order does not change either.

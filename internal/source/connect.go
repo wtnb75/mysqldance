@@ -108,7 +108,7 @@ var systemDatabases = []string{"information_schema", "mysql", "performance_schem
 func checkNotSystem(db string) error {
 	for _, sys := range systemDatabases {
 		if strings.EqualFold(db, sys) {
-			return fmt.Errorf("refusing to dump system database %q", db)
+			return &checkError{fmt.Sprintf("refusing to dump system database %q", db)}
 		}
 	}
 	return nil
@@ -134,11 +134,8 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 	if cfg.LockTimeout < 0 {
 		return nil, fmt.Errorf("option LockTimeout must not be negative, not %v", cfg.LockTimeout)
 	}
-	if cfg.ConnectTimeout < 0 {
-		return nil, fmt.Errorf("option ConnectTimeout must not be negative, not %v", cfg.ConnectTimeout)
-	}
-	if cfg.ReadTimeout < 0 {
-		return nil, fmt.Errorf("option ReadTimeout must not be negative, not %v", cfg.ReadTimeout)
+	if err := validateTimeouts(cfg); err != nil {
+		return nil, err
 	}
 	if len(dbs) == 0 {
 		return nil, errors.New("no database to read")
@@ -204,6 +201,18 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 	}
 	return s, nil
+}
+
+// validateTimeouts fails for a negative ConnectTimeout or ReadTimeout. Open and
+// Inspect both start with it.
+func validateTimeouts(cfg Config) error {
+	if cfg.ConnectTimeout < 0 {
+		return fmt.Errorf("option ConnectTimeout must not be negative, not %v", cfg.ConnectTimeout)
+	}
+	if cfg.ReadTimeout < 0 {
+		return fmt.Errorf("option ReadTimeout must not be negative, not %v", cfg.ReadTimeout)
+	}
+	return nil
 }
 
 // readTimeoutError is a connection error with the read timeout that may have
@@ -287,8 +296,14 @@ func connectTimeoutError(ctx, cctx context.Context, timeout time.Duration, err e
 // change how SHOW CREATE escapes strings (schemafile relies on backslash
 // escapes). s.dialect must be set.
 func (s *Snapshot) pinSession(ctx context.Context) error {
-	for _, stmt := range s.dialect.session {
-		if _, err := s.conn.ExecContext(ctx, stmt); err != nil {
+	return pinSession(ctx, s.conn, s.dialect)
+}
+
+// pinSession runs the session settings of d on conn. Inspect uses it too, so a
+// check reads values as the dump does.
+func pinSession(ctx context.Context, conn *sql.Conn, d dialect) error {
+	for _, stmt := range d.session {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("%s: %w", stmt, err)
 		}
 	}
@@ -549,20 +564,20 @@ func checkDatabase(ctx context.Context, conn *sql.Conn, db string) error {
 		err = sql.ErrNoRows
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("database %q not found", db)
+		return &checkError{fmt.Sprintf("database %q not found", db)}
 	}
 	return err
 }
 
-// checkDatabases runs checkDatabase for every one of dbs, so a bad name is
-// reported before any lock is taken or any data is read.
+// checkDatabases runs the check C14 (databaseFindings) for every one of dbs and
+// returns the first error, so a bad name is reported before any lock is taken
+// or any data is read.
 func checkDatabases(ctx context.Context, conn *sql.Conn, dbs []string) error {
-	for _, db := range dbs {
-		if err := checkDatabase(ctx, conn, db); err != nil {
-			return err
-		}
+	fs, err := databaseFindings(ctx, conn, dbs)
+	if ferr := finding.FirstError(fs); ferr != nil {
+		return ferr
 	}
-	return nil
+	return err
 }
 
 // use is Use for this connection alone.

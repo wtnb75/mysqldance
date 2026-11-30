@@ -365,10 +365,6 @@ func TestFlushTablesPrivilegeIsEnough(t *testing.T) {
 	}
 }
 
-// errSyntax is MySQL's syntax error, which GRANT FLUSH_TABLES gets on a server
-// that has no such privilege.
-const errSyntax = 1064
-
 // TestJobsCloseEndsEverySession: Close ends the transactions of all readers
 // and the lock connection, so no session of the account is left and the lock
 // is gone.

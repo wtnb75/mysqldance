@@ -22,6 +22,8 @@ import (
 // Each query takes the target schema name as its parameter(s) and returns
 // the columns documented next to it.
 type dialect struct {
+	// name is the name of the dialect that mysqldance check reports (C01).
+	name string
 	// session lists the statements that pin the session settings changing
 	// SHOW CREATE output or value text. They run before the snapshot starts.
 	session []string
@@ -92,6 +94,7 @@ var (
 )
 
 var mysql8 = dialect{
+	name:    "mysql8",
 	session: slices.Concat(sessionPrelude, []string{"SET SESSION show_create_table_verbosity = 0"}, sessionPostlude),
 	tables: "SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS" +
 		" FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?",
@@ -129,6 +132,7 @@ var mysql8 = dialect{
 // document): a dump of MariaDB is for restoring into MariaDB.
 var mariadb = func() dialect {
 	d := mysql8
+	d.name = "mariadb"
 	d.session = sessionNoVerbosity
 	d.viewDeps = viewDefinitions
 	d.columnDefault = mariadbColumnDefault
@@ -143,6 +147,7 @@ var mariadb = func() dialect {
 // for restoring into 5.7 or 8.x as it is.
 var mysql57 = func() dialect {
 	d := mysql8
+	d.name = "mysql57"
 	// 5.7.21 and earlier have no show_create_table_verbosity, and the version
 	// is not told apart: 5.7 never sets it (a decided spec, see R-069 in
 	// docs/review-decisions.md; the README says the output follows a global ON).
