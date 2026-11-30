@@ -577,6 +577,8 @@ More checks (privileges, views, columns, values) come in later versions.
 
 With `--jobs N` (N above 1) the rows of N tables are read, rendered and written at the same time, each table on its own connection. The output is the same as with `--jobs 1`, byte for byte; only the time it takes changes. The schema, the table list and the warnings are still read on the first connection, one table after another, so their order does not change either.
 
+The tables are handed to the connections largest first, by the server's estimated row count (`TABLE_ROWS`), and by name when the estimates are equal. Otherwise a big table late in the name order would be read by one connection after the others had finished. A table whose rows are not dumped counts as empty. The estimate can be far off for InnoDB; then the order is only less than ideal, and the output does not change. Because the `N` biggest tables start together, the memory and scratch files that grow with table size (for example the external sort of a table with no key, see `--sort-memory`) can peak at the sizes of those tables at once; how far they do depends on which tables overlap in time. With `--jobs 1` the tables are read in name order, as before.
+
 All connections must show the same point in time, but each starts its own snapshot. So the tool uses one more connection (N + 1 in all) that holds the global read lock while the snapshots start:
 
 1. `FLUSH TABLES WITH READ LOCK` on the extra connection. Writers wait from here on.

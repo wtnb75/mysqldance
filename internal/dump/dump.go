@@ -663,12 +663,14 @@ func extraFiles(wr writer.Writer, schema writer.Schema, plan *naming.Plan) []ext
 }
 
 // writeTables stages the data file(s) of every table and sets tot to their
-// totals. The tables are read and written in parallel, one per reader. Whatever
-// order they finish in, the output is the same: file contents depend on the
-// table alone, and the checks below run in table order.
+// totals. The tables are read and written in parallel, one per reader, the
+// largest estimate first (readOrder). Whatever order they start or finish in,
+// the output is the same: file contents depend on the table alone, and the
+// checks below run in table order.
 func writeTables(ctx context.Context, opt Options, snap *source.Snapshot, db string, tables []source.TableInfo, plan *naming.Plan, seen map[string]string, st *stage, tot *dbTotals) error {
 	results := make([]tableResult, len(tables))
-	errs := eachTable(ctx, snap.Readers(), len(tables), func(ctx context.Context, r *source.Snapshot, i int) error {
+	readers := snap.Readers()
+	errs := eachTable(ctx, readers, readOrder(tables, len(readers)), func(ctx context.Context, r *source.Snapshot, i int) error {
 		var err error
 		results[i], err = writeTable(ctx, opt, r, plan, db, tables[i], st)
 		return err
@@ -872,24 +874,63 @@ func dataFileNames(plan *naming.Plan, table string, n int) ([]string, error) {
 	return plan.DataFileParts(table, n), nil
 }
 
-// eachTable calls fn(ctx, reader, i) for i in [0, n), on len(readers)
+// readOrder returns the indexes of tables in the order the readers start them:
+// the largest TableInfo.ApproxRows first, equal estimates by name. A big table
+// that starts last would leave one reader working alone at the end. Only the
+// start order changes; the files and the checks stay in table order. With one
+// reader the order is the table order, as it was before.
+func readOrder(tables []source.TableInfo, readers int) []int {
+	order := make([]int, len(tables))
+	for i := range order {
+		order[i] = i
+	}
+	if readers > 1 {
+		slices.SortStableFunc(order, func(a, b int) int {
+			return cmp.Or(cmp.Compare(readCost(tables[b]), readCost(tables[a])), cmp.Compare(tables[a].Name, tables[b].Name))
+		})
+	}
+	return order
+}
+
+// readCost is the estimate readOrder sorts by: a table whose rows are not
+// dumped is never read, so it counts as empty.
+func readCost(t source.TableInfo) int64 {
+	if t.NoData {
+		return 0
+	}
+	return t.ApproxRows
+}
+
+// eachTable calls fn(ctx, reader, i) for every i in order, on len(readers)
 // goroutines at a time, each with a reader of its own, and returns the error
-// of every call (nil for the calls that succeeded or never ran). After the first
-// failure no new call starts and ctx is canceled for the running ones. It
-// returns when all goroutines are done, so the readers are free again.
-func eachTable(ctx context.Context, readers []*source.Snapshot, n int, fn func(ctx context.Context, r *source.Snapshot, i int) error) []error {
+// of every call, indexed by i (nil for the calls that succeeded or never ran;
+// order is a permutation of [0, len(order))). After the first failure no new
+// call starts and ctx is canceled for the running ones. It returns when all
+// goroutines are done, so the readers are free again.
+func eachTable(ctx context.Context, readers []*source.Snapshot, order []int, fn func(ctx context.Context, r *source.Snapshot, i int) error) []error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	n := len(order)
+	// A repeated or out-of-range index would dump one table twice and skip
+	// another with no error; that is a bug of the caller, not a runtime case.
+	seen := make([]bool, n)
+	for _, i := range order {
+		if i < 0 || i >= n || seen[i] {
+			panic(fmt.Sprintf("eachTable: order %v is not a permutation of [0, %d)", order, n))
+		}
+		seen[i] = true
+	}
 	errs := make([]error, n)
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	for _, r := range readers {
 		wg.Go(func() {
 			for ctx.Err() == nil {
-				i := int(next.Add(1)) - 1
-				if i >= n {
+				k := int(next.Add(1)) - 1
+				if k >= n {
 					return
 				}
+				i := order[k]
 				if errs[i] = fn(ctx, r, i); errs[i] != nil {
 					cancel()
 				}
@@ -905,7 +946,9 @@ func eachTable(ctx context.Context, readers []*source.Snapshot, n int, fn func(c
 // canceled it after another one had failed is not the cause, so it is skipped
 // unless ctx itself was canceled. With several real failures the one reported
 // can still depend on timing (the first failure cancels the tables still
-// running); serially it is always the first table in order.
+// running); serially it is always the first table in order. With --jobs above 1
+// the start order also follows the row estimates (readOrder), which is one more
+// thing that decides it; the output of a run that succeeds does not depend on it.
 func firstError(ctx context.Context, errs []error) error {
 	var first error
 	for _, err := range errs {
