@@ -22,6 +22,7 @@ import (
 	"mysqldance/internal/extsort"
 	"mysqldance/internal/finding"
 	"mysqldance/internal/gitgen"
+	"mysqldance/internal/latin1"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/naming"
 	"mysqldance/internal/source"
@@ -109,6 +110,13 @@ type Options struct {
 	// It needs Mask. The usage of the rules is logged either way.
 	StrictRules bool
 
+	// Latin1AsUTF8 (B-125) lists the columns, as DB.TABLE.COLUMN with a part that
+	// may be "*", that are declared latin1 and hold UTF-8 (design 14.3). Run checks
+	// the specs against the databases before it touches OutDir: one that matches no
+	// column, or that names a column that is not latin1, is an error. The values
+	// are not read differently yet (B-126), so for now it changes no output.
+	Latin1AsUTF8 []string
+
 	// Git, when set, records the finished dump as a generation of a git
 	// repository in OutDir (see internal/gitgen), and pushes it when Git.Push is
 	// set. Run checks the settings before it connects, sets Git.Dir from OutDir and
@@ -154,6 +162,10 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.StrictRules && opt.Mask == nil {
 		return errors.New("StrictRules needs Mask")
 	}
+	latin1Specs, err := latin1.ParseSpecs(opt.Latin1AsUTF8)
+	if err != nil {
+		return fmt.Errorf("--latin1-as-utf8: %w", err)
+	}
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
@@ -194,13 +206,26 @@ func Run(ctx context.Context, opt Options) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, snap.Close()) }()
-	// The rules are checked against the databases before the output directory
-	// is touched, so a wrong rule leaves it as it was.
-	if opt.Mask != nil {
-		if opt.maskPlan, err = resolveMask(ctx, opt, snap); err != nil {
+	// The rules and the latin1 specs are checked against the databases before the
+	// output directory is touched, so a wrong one leaves it as it was.
+	if opt.Mask != nil || len(latin1Specs) > 0 {
+		var cat mask.Catalog
+		if cat, err = snap.MaskCatalog(ctx, opt.DBs); err != nil {
 			return err
 		}
-		opt.Log.Info("masking rows", "rules", len(opt.Mask.Entries))
+		if len(latin1Specs) > 0 {
+			// The columns are not used until they are read as UTF-8 (B-126).
+			if _, err = latin1.Resolve(latin1Specs, cat); err != nil {
+				return fmt.Errorf("--latin1-as-utf8: %w", err)
+			}
+			opt.Log.Warn("--latin1-as-utf8 only checks its specs in this version; the values are still dumped as they are read")
+		}
+		if opt.Mask != nil {
+			if opt.maskPlan, err = resolveMask(opt, cat); err != nil {
+				return err
+			}
+			opt.Log.Info("masking rows", "rules", len(opt.Mask.Entries))
+		}
 	}
 	if err := prepareOutDir(opt.OutDir, opt.DirMode); err != nil {
 		return err

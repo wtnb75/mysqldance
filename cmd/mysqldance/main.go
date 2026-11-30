@@ -21,6 +21,7 @@ import (
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/dump"
 	"mysqldance/internal/gitgen"
+	"mysqldance/internal/latin1"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/source"
 	"mysqldance/internal/writer"
@@ -418,7 +419,7 @@ server would run into, without dumping). They count only as the first argument.
 `)
 	}
 
-	var excludeTables, noDataTables, pgSchemas stringList
+	var excludeTables, noDataTables, pgSchemas, latin1AsUTF8 stringList
 	var (
 		host, user, socket, passwordFile, output string
 		sslMode, sslCA, target, definer          string
@@ -490,6 +491,9 @@ server would run into, without dumping). They count only as the first argument.
 	fs.Var(&excludeTables, "exclude-table", "")
 	fs.Var(&noDataTables, "no-data-table", "")
 	fs.Var(&pgSchemas, "pg-schema", "")
+	// Not in the usage text yet: it only checks its specs until B-126 reads the
+	// values, and B-126 adds it to the usage and the README.
+	fs.Var(&latin1AsUTF8, "latin1-as-utf8", "")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -624,6 +628,10 @@ server would run into, without dumping). They count only as the first argument.
 		}
 	}
 
+	if _, err := latin1.ParseSpecs(latin1AsUTF8); err != nil {
+		return usage("--latin1-as-utf8: %v", err)
+	}
+
 	schemaNames, err := writer.ParsePGSchemas(pgSchemas, fs.Args())
 	if err != nil {
 		return usage("--pg-schema: %v", err)
@@ -654,6 +662,7 @@ server would run into, without dumping). They count only as the first argument.
 		// Nil when the flag is not given, so the options stay as they were.
 		ExcludeTables: excludeTables,
 		NoDataTables:  noDataTables,
+		Latin1AsUTF8:  latin1AsUTF8,
 		CaseSafeNames: caseSafeNames,
 
 		ProgressInterval: progressInterval,

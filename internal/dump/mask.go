@@ -1,14 +1,12 @@
 package dump
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"mysqldance/internal/mask"
-	"mysqldance/internal/source"
 )
 
 // ErrUnusedRules is what Run returns, once the dump is complete and in place,
@@ -49,14 +47,9 @@ func reportMaskUsage(log *slog.Logger, plan *mask.Plan, strict bool) error {
 }
 
 // resolveMask checks the masking rules of opt against the catalog of every
-// database to dump, and returns the plan that transforms the rows. It reads the
-// catalog only. The connection is left on the first database, where Run
-// expects it.
-func resolveMask(ctx context.Context, opt Options, snap *source.Snapshot) (*mask.Plan, error) {
-	cat, err := snap.MaskCatalog(ctx, opt.DBs)
-	if err != nil {
-		return nil, err
-	}
+// database to dump (Snapshot.MaskCatalog), and returns the plan that transforms
+// the rows.
+func resolveMask(opt Options, cat mask.Catalog) (*mask.Plan, error) {
 	plan, err := opt.Mask.Resolve(cat, mask.DefaultRegistry(), opt.MaskSalt)
 	if err != nil {
 		return nil, fmt.Errorf("mask rules: %w", err)
