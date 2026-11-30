@@ -28,20 +28,6 @@
   - [ ] 付けない実行では、標準出力に何も出ない
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
-## B-143 [ready|P3] 却下した指摘の台帳の ID の重複と古い理由を直す
-- 概要: `docs/review-decisions.md` で、R-103・R-104・R-105・R-188 がそれぞれ 2 つの項目に使われている（R-160 は欠番）。コードのコメントは `R-NNN` で台帳を参照するので、どちらを指すか分からない。後から入った側を最大 ID + 1 から採番し直し、コードと文書の参照を付け直す。あわせて、理由が古くなった R-152（「SQLite と PostgreSQL のライタはビューを出力しない」は B-062 / B-064 で成り立たない。別の DB を読むビューは `internal/writer/sqliteview.go` の `writeViews` が理由つきで落とす）と、それを引く `internal/writer/mysql.go` のコメントを今の挙動に合わせる。挙動は変えない。
-- 仕様:
-  - 決定: 重複のうち「後から入った側」は、見出しの文言を `git log -S'<見出し>' -- docs/review-decisions.md` で調べて決める（B-069 が足した `sqlite3` コマンドのテストの `R-103`・`R-104`・`R-105` は 2026-11-12 で、B-059 の FLOAT の 3 項目（2026-11-11）より後）。`R-188` は `rg -n '^## R-188 ' docs/review-decisions.md` の 2 つ（`writeSQLiteViews` の存在確認と、SQLite の外部キーの親の判定）で同様に決める。採番し直した項目は、着手時点の最大 ID（今は R-279）の次から、台帳の並びの順に振る。
-  - 前提: 参照の洗い出しは `rg -n 'R-(103|104|105|188)\b'` を台帳・`docs/backlog-done.md`・`docs/superpowers/`・`README.md`・コードの全部に対して行う。着手時点でコードの参照は `internal/writer/sqlite.go` の `(review ledger R-188, R-228)` の 1 か所（外部キーの親の「完全一致」の話なので、`SQLite の外部キーの親の判定` の項目を指す）。ほかに台帳の中の相互参照があれば付け直す。判断に迷う参照は、周りの文脈で、どちらの項目の話かを決める。
-  - 前提: 台帳の ID の初出に PR 番号を書かない（`B-NNN` のみ。メモリの feedback）。
-  - 前提: R-152 の理由は、`internal/writer/sqliteview.go` の `writeViews` が、別の DB を読むビューを理由つきで落とすことと、SQLite / PostgreSQL がビューを出力する（B-062 / B-064）ことを書く。`internal/writer/mysql.go` の 72〜73 行目付近のコメント（「The SQLite and PostgreSQL writers output no views at all (R-152)」）は、今の挙動に直す。コメントを信用せず、`writeViews` と PostgreSQL 側の同じ処理を読んで確かめてから書く。
-  - 前提: 確認は `task check`（コメントだけの変更で、出力とテストは変わらない）。
-- 受け入れ条件:
-  - [ ] 台帳の `R-NNN` が全て一意になる。欠番は再利用しない
-  - [ ] コード・設計書・`BACKLOG.md` の `R-NNN` の参照が、採番し直した後の正しい項目を指す
-  - [ ] R-152 と `internal/writer/mysql.go` のコメントが、今の挙動を説明している
-  - [ ] 出力とテストは変わらない
-
 ## B-145 [ready|P3] 読み出しの失敗後に `rows.Close()` が残りを読み捨てる時間とロックの保持を測る
 - 概要: 却下した指摘 R-084 の見直し。`EachRow` は失敗で戻るときに `rows.Close()` が結果の残りを読み捨て、それが終わるまで `eachTable` は他の読み出しを取り消さない。グローバル読み取りロック（非 InnoDB のテーブルがあるとき、または `--jobs` が 2 以上のとき）を持つ間、書き込みエラーや値のエラーの後も、残りの全走査が終わるまでソース側の書き込みが止まる。Ctrl-C は ctx の取り消しで接続が切れるので当たらない。R-084 の「100 万行は数秒」は小さいデータの見積もりで、測っていない。読んだ範囲で `dump` は失敗後に `Snapshot` を再利用せず、「同じ接続が使える」性質を使うのは `TestEachRowStopsOnCallbackError` だけ。大きいテーブルで測り、案（失敗時に接続を捨てる、読み出しだけ取り消す、今のまま）を比べて設計書に書く。コードは変えない。実装は、結果を見てから別項目にする。
 - 仕様:
@@ -675,6 +661,7 @@
 ## B-140 [done|P2] 本物の `mysql` クライアントで復元する統合テストを足す
 ## B-141 [done|P3] MySQL 5.7 でも `show_create_table_verbosity` を固定する
 ## B-142 [done|P3] PostgreSQL 向けの接頭辞インデックスの出力方法を調べる
+## B-143 [done|P3] 却下した指摘の台帳の ID の重複と古い理由を直す
 ## B-144 [done|P2] 長い文字列キーの `ORDER BY` が `max_sort_length` で切れないよう、セッションで最大に固定する
 ## B-146 [done|P3] コメントの言い過ぎと、台帳の根拠が弱い項目を直す
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる

@@ -70,7 +70,8 @@ func (m *MySQL) WriteViews(w io.Writer, s Schema) error {
 		// Files restore in file name order, and no order is kept between the
 		// files of two databases, so say what the view needs (B-023). Always
 		// warn, whatever the file order: the restore target is unknown (R-151).
-		// The SQLite and PostgreSQL writers output no views at all (R-152).
+		// The SQLite and PostgreSQL writers leave out a view that reads
+		// another database, with a warning of their own (R-152).
 		for _, db := range v.Reads {
 			emit(s.Warn, []Warning{{Message: fmt.Sprintf("view %s reads database %s: it must be restored before this one (files restore in file name order), or the CREATE VIEW fails",
 				sqlvalue.QuoteIdent(v.Name), sqlvalue.QuoteIdent(db))}})

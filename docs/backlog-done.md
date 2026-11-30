@@ -1456,6 +1456,21 @@
   - [x] 案の比較と採る方針を設計書 11 節に書く。SQLite 向けの同じ扱い（B-036）に影響するかも書く
 - 結果: 設計書 11 節に、実機の結果と案を書いた。非 UNIQUE は hash、UNIQUE は式の UNIQUE INDEX。SQLite 向けは変えない。実装は別項目
 
+## B-143 [done|P3] 却下した指摘の台帳の ID の重複と古い理由を直す
+- 概要: `docs/review-decisions.md` で、R-103・R-104・R-105・R-188 がそれぞれ 2 つの項目に使われている（R-160 は欠番）。コードのコメントは `R-NNN` で台帳を参照するので、どちらを指すか分からない。後から入った側を最大 ID + 1 から採番し直し、コードと文書の参照を付け直す。あわせて、理由が古くなった R-152（「SQLite と PostgreSQL のライタはビューを出力しない」は B-062 / B-064 で成り立たない。別の DB を読むビューは `internal/writer/sqliteview.go` の `writeViews` が理由つきで落とす）と、それを引く `internal/writer/mysql.go` のコメントを今の挙動に合わせる。挙動は変えない。
+- 仕様:
+  - 決定: 重複のうち「後から入った側」は、見出しの文言を `git log -S'<見出し>' -- docs/review-decisions.md` で調べて決める（B-069 が足した `sqlite3` コマンドのテストの `R-103`・`R-104`・`R-105` は 2026-11-12 で、B-059 の FLOAT の 3 項目（2026-11-11）より後）。`R-188` は `rg -n '^## R-188 ' docs/review-decisions.md` の 2 つ（`writeSQLiteViews` の存在確認と、SQLite の外部キーの親の判定）で同様に決める。採番し直した項目は、着手時点の最大 ID（今は R-279）の次から、台帳の並びの順に振る。
+  - 前提: 参照の洗い出しは `rg -n 'R-(103|104|105|188)\b'` を台帳・`docs/backlog-done.md`・`docs/superpowers/`・`README.md`・コードの全部に対して行う。着手時点でコードの参照は `internal/writer/sqlite.go` の `(review ledger R-188, R-228)` の 1 か所（外部キーの親の「完全一致」の話なので、`SQLite の外部キーの親の判定` の項目を指す）。ほかに台帳の中の相互参照があれば付け直す。判断に迷う参照は、周りの文脈で、どちらの項目の話かを決める。
+  - 前提: 台帳の ID の初出に PR 番号を書かない（`B-NNN` のみ。メモリの feedback）。
+  - 前提: R-152 の理由は、`internal/writer/sqliteview.go` の `writeViews` が、別の DB を読むビューを理由つきで落とすことと、SQLite / PostgreSQL がビューを出力する（B-062 / B-064）ことを書く。`internal/writer/mysql.go` の 72〜73 行目付近のコメント（「The SQLite and PostgreSQL writers output no views at all (R-152)」）は、今の挙動に直す。コメントを信用せず、`writeViews` と PostgreSQL 側の同じ処理を読んで確かめてから書く。
+  - 前提: 確認は `task check`（コメントだけの変更で、出力とテストは変わらない）。
+- 受け入れ条件:
+  - [x] 台帳の `R-NNN` が全て一意になる。欠番は再利用しない
+  - [x] コード・設計書・`BACKLOG.md` の `R-NNN` の参照が、採番し直した後の正しい項目を指す
+  - [x] R-152 と `internal/writer/mysql.go` のコメントが、今の挙動を説明している
+  - [x] 出力とテストは変わらない
+- 結果: R-103・R-104・R-105・R-188 の後から入った側を R-290〜R-293 に採番し直し、R-152 と mysql.go のコメントを今の挙動に直した。
+
 ## B-144 [done|P2] 長い文字列キーの `ORDER BY` が `max_sort_length` で切れないよう、セッションで最大に固定する
 - 概要: コメントの精査で、`stringKeyTypes` が `max_sort_length`（既定 1024 バイト）を見ていないことが見つかった。MariaDB 10.11 で確かめると、昇順（`dump` が使う向き）は崩れず、降順だけ同値の並びが決まらなかったので、防御として `sessionPrelude` で最大に固定した。
 - 再現の確認（impl-backlog、MariaDB 10.11）: 昇順（`dump` が使う向き）は `max_sort_length` が既定の 1024 でも、バイト順のままだった。1100 バイトの共通接頭辞で、`b` と `C` の 2 件、大小文字を混ぜた 300 件、キー以外の列（`TEXT` など）も選ぶ 2000 件のどれも、最大値に上げたときと結果が同じ。同値の並びが決まらないのは降順だけで、`dump` は降順を使わない。概要の「昇順・降順どちらも `C, b`」は、昇順では正しい並び。昇順で崩れる条件は見つからなかった。
