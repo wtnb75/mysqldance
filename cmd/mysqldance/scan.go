@@ -98,7 +98,8 @@ func parseScan(args []string, getenv func(string) string, stderr io.Writer) (sca
 Scans the values of the columns for sensitive data with gitleaks-compatible
 rules, and reports where it found some: the database, table, column and rule,
 how many rows matched, and how many rows were scanned. Prints counts only,
-never a value. Flags must come before the database names.
+never a value. Flags and database names may be mixed; after "--" every argument
+is a database name.
 Binary columns (BINARY, VARBINARY, BLOB, BIT, spatial) are not scanned, and a
 NULL is not scanned. A finding is a hint, not a guarantee that nothing else is
 sensitive.
@@ -148,7 +149,8 @@ password of --defaults-file.
 	fs.StringVar(&maskRules, "mask-rules", "", "")
 	fs.BoolVar(&check, "check", false, "")
 	fs.StringVar(&format, "format", scanKFormatText, "")
-	if err := fs.Parse(args); err != nil {
+	dbs, err := parseInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return scanOptions{}, err
 		}
@@ -156,7 +158,7 @@ password of --defaults-file.
 	}
 	usage := usageFunc("scan", fs, stderr)
 	switch {
-	case fs.NArg() == 0:
+	case len(dbs) == 0:
 		return scanOptions{}, usage("at least one database name is required")
 	case check && maskRules == "":
 		return scanOptions{}, usage("--check needs --mask-rules")
@@ -183,7 +185,7 @@ password of --defaults-file.
 		}
 	}
 	return scanOptions{
-		Options: scanrun.Options{Source: src, DBs: fs.Args(), ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, Log: logger},
+		Options: scanrun.Options{Source: src, DBs: dbs, ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, Log: logger},
 		format:  format,
 		check:   check,
 	}, nil

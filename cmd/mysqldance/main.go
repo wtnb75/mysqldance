@@ -258,7 +258,8 @@ func parseArgsTo(args []string, getenv func(string) string, stderr io.Writer) (d
 	fs.Usage = func() {
 		_, _ = fmt.Fprint(stderr, `usage: mysqldance [flags] -o DIR DB [DB...]
 
-Flags must come before the database names.
+Flags and database names may be mixed; after "--" every argument is a database
+name, even one that starts with "-".
 The password is read from --password-file, else from MYSQL_PWD, else from the
 password of --defaults-file.
 Subcommand: mysqldance scan-k --help (measure k-anonymity of the columns marked
@@ -487,7 +488,8 @@ server would run into, without dumping). They count only as the first argument.
 	// values, and B-126 adds it to the usage and the README.
 	fs.Var(&latin1AsUTF8, "latin1-as-utf8", "")
 
-	if err := fs.Parse(args); err != nil {
+	dbs, err := parseInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return dump.Options{}, err
 		}
@@ -523,7 +525,7 @@ server would run into, without dumping). They count only as the first argument.
 		return usage("--definer must be %s or %s, not %q", definerStrip, definerKeep, definer)
 	case sqlSecurity != sqlSecurityKeep && sqlSecurity != sqlSecurityInvoker:
 		return usage("--sql-security must be %s or %s, not %q", sqlSecurityKeep, sqlSecurityInvoker, sqlSecurity)
-	case fs.NArg() == 0:
+	case len(dbs) == 0:
 		return usage("at least one database name is required")
 	case saltFile != "" && maskRules == "":
 		// A salt with no rules would be read and dropped, and the run would
@@ -633,7 +635,7 @@ server would run into, without dumping). They count only as the first argument.
 		return usage("--latin1-as-utf8: %v", err)
 	}
 
-	schemaNames, err := writer.ParsePGSchemas(pgSchemas, fs.Args())
+	schemaNames, err := writer.ParsePGSchemas(pgSchemas, dbs)
 	if err != nil {
 		return usage("--pg-schema: %v", err)
 	}
@@ -658,7 +660,7 @@ server would run into, without dumping). They count only as the first argument.
 		FileMode:   fm,
 		DirMode:    dm,
 		SortMemory: sortBytes,
-		DBs:        fs.Args(),
+		DBs:        dbs,
 		OutDir:     output,
 		// Nil when the flag is not given, so the options stay as they were.
 		ExcludeTables: excludeTables,

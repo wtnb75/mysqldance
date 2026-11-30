@@ -87,7 +87,8 @@ Asks the source server what a dump would run into, and lists every finding
 instead of stopping at the first. It only reads: it sends SELECT, SHOW, SET of
 session variables, START TRANSACTION READ ONLY and ROLLBACK, takes no lock and
 writes no file. Standard output holds the results only; the log goes to standard
-error. Flags must come before the database names.
+error. Flags and database names may be mixed; after "--" every argument is a
+database name.
 Checks: C01 server version and dialect, C02 TLS of this connection, C14 the
 databases (a system database, or one that does not exist).
 Exit status: 0 no finding at --fail-on or above, 1 at least one, 2 could not
@@ -123,14 +124,15 @@ password of --defaults-file.
 	rf.registerConn(fs)
 	fs.StringVar(&format, "format", checkFormatTable, "")
 	fs.StringVar(&failOn, "fail-on", string(finding.Error), "")
-	if err := fs.Parse(args); err != nil {
+	dbs, err := parseInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return checkOptions{}, err
 		}
 		return checkOptions{}, errUsage
 	}
 	usage := usageFunc("check", fs, stderr)
-	if fs.NArg() == 0 {
+	if len(dbs) == 0 {
 		return checkOptions{}, usage("at least one database name is required")
 	}
 	if format != checkFormatTable && format != checkFormatJSON {
@@ -145,7 +147,7 @@ password of --defaults-file.
 		return checkOptions{}, err
 	}
 	return checkOptions{
-		Options: checkrun.Options{Source: src, DBs: fs.Args(), Log: logger},
+		Options: checkrun.Options{Source: src, DBs: dbs, Log: logger},
 		format:  format,
 		failOn:  level,
 	}, nil
