@@ -1,32 +1,23 @@
 # Backlog
 
-## B-123 [todo|P3] `mysqldance check` に構造の検査を足す
-- 依存: B-122
-- 概要: 設計書 13.9 の 3。カタログと変数だけで分かる検査（C03 から C08、C10、C13、C16）を足す。行は読まない。
-- 受け入れ条件:
-  - [ ] C03 から C08、C10、C13、C16 が、13.4 の表の重大度と推奨で報告される
-  - [ ] 変数のない版（`show_create_table_verbosity` など）では、その項目を出さない
-  - [ ] 8.0 / 8.4 の統合テストで、各項目が該当する DB と該当しない DB の結果を確かめる
-  - [ ] README の `check` の節に項目の一覧を書く
-
-## B-124 [todo|P3] `mysqldance check` に値の検査を足す
-- 依存: B-122
-- 概要: 設計書 13.9 の 4。行を読む検査（C09 のゼロ日付、C11 の `--target` に入らない値）と、それを省く `--no-scan` を足す。C11 の判定は、行をダンプと同じライタの変換に通して行う（13.7）。
-- 受け入れ条件:
-  - [ ] C09 と C11 が、表と列ごとの件数つきで、13.4 の重大度で報告される
-  - [ ] C11 の結果が、同じ DB を `--target postgres` でダンプしたときの成否と一致することをテストで確かめる
-  - [ ] `--no-scan` を付けると行を読まず、省いた項目が出力から分かる
-  - [ ] README の `check` の節を更新する
-
-## B-126 [todo|P3] `--latin1-as-utf8` で指定した列をバイト列のまま読んで書く
+## B-126 [ready|P3] `--latin1-as-utf8` で指定した列をバイト列のまま読んで書く
 - 依存: B-125
 - 概要: 設計書 14.7 の 2。指定した列を `CAST(col AS BINARY)` で読み、UTF-8 として正しければそのまま文字列として書く。不正な UTF-8 はエラーにする。`--target sqlite` と `postgres` を含む。フラグをヘルプと README に出す。
+- 仕様:
+  - 決定: `--target mysql` は、B-127（スキーマを `utf8mb4` に書き換える）が入るまで、このフラグとの組み合わせをエラーにする（「`--latin1-as-utf8` with `--target mysql` needs the schema rewrite, which is not implemented yet」の趣旨）。値だけ UTF-8 にして列を `latin1` のままにすると、復元で `?` に化けるため（設計書 14 節。B-127 の概要）。エラーは出力先に触る前に出す。B-127 がこの拒否を外す。
+  - 決定: 不正な UTF-8 のエラーは、表・列と、行のキー（`TableInfo.OrderBy` の列の値。キーがなければ、その表の何行目か）を示す。値そのものはメッセージに入れない（`--mask-rules` のエラーと同じ流儀）。
+  - 決定: `--mask-rules` は、UTF-8 に読み替えた後の値を受ける（`hash_keep_shape` などは文字単位で動くため）。キーのない表の並び（`appendSortKey`）は読み替えた後のリテラルの文字列順で、フラグの有無で並びが変わりうる（14.6）。
+  - 前提: 指定の解決は `internal/dump/dump.go` の `latin1.Resolve(latin1Specs, cat)`（`Run` の中、`snap.MaskCatalog` の直後）が返す `[]latin1.Column`（DB・表・列）。今は `_` に捨てているので、結果を `source.TableInfo` の列（`sqlvalue.Column`）に載せる欄に渡す。`Resolve` は、出力されない表（ビュー、除外、`--no-data-table`、生成列）を数えないので、読む列とずれない。
+  - 前提: 読み出しの SQL は `internal/source/rows.go` の `selectList` で組む。指定した列は `CAST(col AS BINARY)` を選ぶ（`NULL` は `NULL`）。B-233 の `hasUnassignedCodes` の列（`latin1` は一覧に無い）とは重ならない。`eachRowOf` の、値を作る所で `utf8.Valid` を調べ、`sqlvalue.NewValue` には元の列の型名と、UTF-8 のバイト列を渡す。
+  - 前提: B-125 が足した警告（`dump.go` の「`--latin1-as-utf8` only checks its specs in this version」）と、その確認のテストを外す。
+  - 前提: フラグの説明は `cmd/mysqldance/main.go` の手書きの usage に足す（`help_test.go` が、全フラグがヘルプにあることを確かめる）。
+  - 前提: 統合テストは `task test:integration`（MySQL 8.0 / 8.4）。設計書 14.2 の表（id 1 から 8）を入れる DB の作り方は 14.2 にある。5.7 / 5.6 / MariaDB は、`task test:integration:mariadb` / `mysql57` / `mysql56` で通るかを確かめ、通らない版は README の「Compatibility」を変えずに、設計書 14.8 に書く（「Tested」にしない）。
 - 受け入れ条件:
-  - [ ] 14.2 の表（id 1 から 8）を入れた DB の統合テストで、指定した列の値が UTF-8 の文字として出力される
-  - [ ] 不正な UTF-8 の値は、表・列を示すエラーになり、出力先は変わらない
-  - [ ] `--target sqlite` と `postgres` でも同じ値が出力される
-  - [ ] 出力が決定的で、並び順と `INSERT` の区切りの扱いが 14.6 のとおりである
-  - [ ] README にフラグと、サーバー側の直し方の表（14.2）を書く
+  - [ ] 14.2 の表（id 1 から 8）を入れた DB の統合テストで、`--target sqlite` と `postgres` の出力に、指定した列の値が UTF-8 の文字として出る（`postgres` は `task test:integration:postgres`）
+  - [ ] 不正な UTF-8 の値は、表・列・行のキーを示すエラー（値は含まない）になり、出力先は変わらない
+  - [ ] `--target mysql` と組み合わせるとエラーになり、出力先に触らない
+  - [ ] 出力が決定的で、並び順と `INSERT` の区切りの扱いが 14.6 のとおりである（指定しない実行の出力は変わらない）
+  - [ ] README にフラグと、サーバー側の直し方の表（14.2）を書き、ヘルプにフラグが出る
 
 ## B-127 [todo|P3] `--latin1-as-utf8` で `--target mysql` のスキーマを `utf8mb4` に書き換える
 - 依存: B-126
@@ -35,25 +26,35 @@
   - [ ] 指定した列の宣言が、14.5 の対応表のとおりに書き換わる
   - [ ] `DEFAULT` / `COMMENT` / `ENUM` に非 ASCII がある列は、14.5 のとおりエラーになる
   - [ ] 8.4 の統合テストで、ダンプして復元した値が正しい文字になる
+  - [ ] B-126 が入れた「`--target mysql` との組み合わせはエラー」を外す
   - [ ] README を更新する
 
 ## B-128 [todo|P3] `mysqldance check` に `latin1` の列の UTF-8 の検出（C12）を足す
-- 依存: B-123, B-126
+- 依存: B-245, B-126
 - 概要: 設計書 13.9 の 5、14.7 の 4。`latin1` の列で非 ASCII を含むものを、14.4 の集計問い合わせで 4 つに分類して報告し、`--latin1-as-utf8` を推奨する。
 - 受け入れ条件:
   - [ ] 14.4 の 4 つの分類が、13.4 の C12 の重大度で報告される
   - [ ] 非 ASCII のない列は何も出さない
-  - [ ] `--no-scan`（B-124）があれば、それに従って省かれる。無ければ常に実行する
+  - [ ] `--no-scan`（B-248）があれば、それに従って省かれる。無ければ常に実行する
   - [ ] README の `check` の節を更新する
 
-## B-131 [todo|P3] 差分の要約を `dump.Run` に組み込む
+## B-131 [ready|P3] 差分の要約を `dump.Run` に組み込む
 - 依存: B-129, B-130
 - 概要: 設計書 15.7 の 3。全ファイルを書き終えた後、commit の前に、前回のファイルを読み取りだけで比べる。結果は `Options` のコールバックで返す。比較の失敗は commit の前の失敗として扱う（15.6）。
+- 仕様:
+  - 決定: 結果は `Options` のコールバック `Summary func(Summary)` で返す（`Run` の戻り値は変えない。設計書 15.7 の 3 の「穏当」な方）。`nil` なら比較しない。`Summary` と、単位ごとの結果（DB、種類、表名、状態、追加・削除の行数、`exact`、前後のファイル数）の型は `internal/dump` に置く。CLI の表示（`--summary`）は B-132。
+  - 決定: 単位は B-130 の `ownedUnits`（`internal/dump/units.go`）が返す `fileUnit`。結果の並びは設計書 15.2 の最後のとおり（DB 名、単位の種類、表名の順。`--jobs` と `opt.DBs` の順によらない）。
+  - 決定: 状態は設計書 15.2 のとおり。前回に無く今回ある単位は `added`（行数は今回の一時ファイルを数える）、前回にあり今回無い単位は `removed`（行数は前回のファイルを読んで数える）。両方にあり、全ファイルのサイズとバイト列が同じなら `unchanged`（行の突き合わせを省く。15.4 の「速い道」）、それ以外は `internal/summary` の `Compare` で比べて `changed`。`data` の単位は行（`Rows`）、ほかは行そのまま（`Lines`）で数える。
+  - 前提: 比べる場所は `internal/dump/dump.go` の、全 DB の一時ファイルを書き終えた後・commit の前。新しいファイルは `stage`（`st.create` / `st.open` / `setFinal`）が持つ一時パスと最終パスの対応から読み、前回のファイルは最終パスから読む。どちらも読み取りだけで、一時ファイルは新しく作らない（15.6 の 4）。
+  - 前提: 比較の失敗（前回のファイルが読めない、I/O エラー、ctx の取り消し）は、`Run` の commit の前の失敗と同じ経路で返し、最終のパスは変わらず、一時ファイルは消える（README の「Failure handling」の 2 つ目）。要約を求めない実行（`Summary == nil`）は比較の経路に入らず、前回のファイルを開かない。
+  - 前提: コールバックは、commit と古いファイルの削除（`removeStale`）が成功した後にだけ呼ぶ。commit が途中で失敗したら呼ばない（15.6 の 3）。
+  - 前提: 前回のディレクトリが空、または存在しないとき（初回）は、全部が `added`。`ownedEntries` が見ない名前のファイルは数えない（B-130 のテストが、要約に出るファイルと commit が変えるファイルの一致を確かめている）。
 - 受け入れ条件:
-  - [ ] 要約を求めた実行で、単位ごとの状態（added / removed / changed / unchanged）と行数が返る
-  - [ ] 比較が失敗すると、前回のダンプが残り、一時ファイルが消える
+  - [ ] 要約を求めた実行で、単位ごとの状態（added / removed / changed / unchanged）と行数が返り、並びが設計書 15.2 のとおりで `--jobs` によらない
+  - [ ] 比較が失敗すると、前回のダンプが残り、一時ファイルが消え、コールバックは呼ばれない
   - [ ] 要約を求めない実行は、前回のファイルを読まず、出力も所要時間も変わらない
   - [ ] 結果は commit が成功した後にだけ渡される
+  - [ ] 初回（出力ディレクトリが無い・空）は全部が `added` になり、`--rows-per-file` で部品の数だけが変わったテーブルは、`changed`（追加 0・削除 0、前後のファイル数が違う）になる（設計書 15.2 の単位の考え方）
 
 ## B-132 [todo|P3] `--summary` と `--summary-format` を足す
 - 依存: B-131
@@ -64,39 +65,71 @@
   - [ ] 付けない実行では、標準出力に何も出ない
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
-## B-142 [todo|P3] PostgreSQL 向けの接頭辞インデックスの出力方法を調べる
+## B-142 [ready|P3] PostgreSQL 向けの接頭辞インデックスの出力方法を調べる
 - 概要: 却下した指摘 R-060 の見直し。`--target postgres` は接頭辞インデックス（`KEY(body(100))`）を列全体のインデックスにして警告する。MySQL は TEXT / BLOB のインデックスに接頭辞が必須なので、該当するインデックスは珍しくない。インデックスはスキーマファイル（データより前）で作るので、btree の行サイズの上限を超える値の `INSERT` で復元が止まると思われる（未再現）。また `UNIQUE KEY(col(100))` は先頭 100 文字の一意性で、列全体の UNIQUE とは制約の意味が違う。実機で確かめ、出力の案（`left(col, n)` の式インデックス、TEXT / BLOB のときは警告して落とす、今のまま）を比べて設計書に書く。コードは変えない。実装は、結果を見てから別項目にする。
+- 仕様:
+  - 前提: 調べる環境は Docker（`docker version` で確かめ済み）の `postgres:17` と、`task test:integration` と同じ MySQL 8.4。コードは変えない。測定用のスクリプトと SQL は、再現できるように設計書 11 節に載せる（リポジトリには入れない）。
+  - 前提: 今の出力は、`internal/writer/postgres.go` の接頭辞インデックスの扱い（警告して列全体のインデックスにする）で確かめる。着手時に `rg 'prefix' internal/writer/postgres*.go` で場所を確かめる。
+  - 前提: 値の大きさは、圧縮が効く値（`repeat('a', n)`）と効かない値（乱数の 16 進）の両方を、数百バイトから数 MB まで段階を踏んで入れ、失敗した最小の大きさと、エラーの文言を記録する。TEXT は `utf8mb4`、BLOB 側は PostgreSQL の `bytea` の出力で確かめる。
+  - 前提: UNIQUE の比較は、MySQL（`KEY(col(100))` の `UNIQUE`）が、先頭 100 文字が同じ 2 行を拒否し、PostgreSQL の列全体の UNIQUE が受け付ける、という向きを確かめる。逆の向き（MySQL が通し、PostgreSQL が拒む）が起きるかも確かめる。
+  - 前提: 式インデックスの案は `left(col, n)`（文字数）と、`bytea` の `substring(col from 1 for n)`（バイト数）。MySQL の接頭辞の長さが、文字列型では文字数、バイナリ型ではバイト数であることを踏まえる。復元（`psql`）できることと、`UNIQUE` を式インデックスで作れること（制約ではなく `CREATE UNIQUE INDEX`）を確かめる。
+  - 前提: SQLite 向け（B-036）は、インデックスの大きさに上限がないので影響しない見込み。実機で確かめて設計書に書く。
 - 受け入れ条件:
   - [ ] PostgreSQL 17 で、接頭辞インデックスのある TEXT 列に長い値（圧縮が効く値と効かない値）を入れた DB を今の出力で復元し、どの大きさから失敗するかを記録する
   - [ ] UNIQUE の接頭辞インデックスで、MySQL が拒否して PostgreSQL が受け付ける行（またはその逆）があるかを確かめる
   - [ ] 式インデックスの案で、文字数とバイト数の違い（文字列型とバイナリ型）と、復元できることを確かめる
   - [ ] 案の比較と採る方針を設計書 11 節に書く。SQLite 向けの同じ扱い（B-036）に影響するかも書く
 
-## B-143 [todo|P3] 却下した指摘の台帳の ID の重複と古い理由を直す
+## B-143 [ready|P3] 却下した指摘の台帳の ID の重複と古い理由を直す
 - 概要: `docs/review-decisions.md` で、R-103・R-104・R-105・R-188 がそれぞれ 2 つの項目に使われている（R-160 は欠番）。コードのコメントは `R-NNN` で台帳を参照するので、どちらを指すか分からない。後から入った側を最大 ID + 1 から採番し直し、コードと文書の参照を付け直す。あわせて、理由が古くなった R-152（「SQLite と PostgreSQL のライタはビューを出力しない」は B-062 / B-064 で成り立たない。別の DB を読むビューは `internal/writer/sqliteview.go` の `writeViews` が理由つきで落とす）と、それを引く `internal/writer/mysql.go` のコメントを今の挙動に合わせる。挙動は変えない。
+- 仕様:
+  - 決定: 重複のうち「後から入った側」は、見出しの文言を `git log -S'<見出し>' -- docs/review-decisions.md` で調べて決める（B-069 が足した `sqlite3` コマンドのテストの `R-103`・`R-104`・`R-105` は 2026-11-12 で、B-059 の FLOAT の 3 項目（2026-11-11）より後）。`R-188` は `rg -n '^## R-188 ' docs/review-decisions.md` の 2 つ（`writeSQLiteViews` の存在確認と、SQLite の外部キーの親の判定）で同様に決める。採番し直した項目は、着手時点の最大 ID（今は R-279）の次から、台帳の並びの順に振る。
+  - 前提: 参照の洗い出しは `rg -n 'R-(103|104|105|188)\b'` を台帳・`docs/backlog-done.md`・`docs/superpowers/`・`README.md`・コードの全部に対して行う。着手時点でコードの参照は `internal/writer/sqlite.go` の `(review ledger R-188, R-228)` の 1 か所（外部キーの親の「完全一致」の話なので、`SQLite の外部キーの親の判定` の項目を指す）。ほかに台帳の中の相互参照があれば付け直す。判断に迷う参照は、周りの文脈で、どちらの項目の話かを決める。
+  - 前提: 台帳の ID の初出に PR 番号を書かない（`B-NNN` のみ。メモリの feedback）。
+  - 前提: R-152 の理由は、`internal/writer/sqliteview.go` の `writeViews` が、別の DB を読むビューを理由つきで落とすことと、SQLite / PostgreSQL がビューを出力する（B-062 / B-064）ことを書く。`internal/writer/mysql.go` の 72〜73 行目付近のコメント（「The SQLite and PostgreSQL writers output no views at all (R-152)」）は、今の挙動に直す。コメントを信用せず、`writeViews` と PostgreSQL 側の同じ処理を読んで確かめてから書く。
+  - 前提: 確認は `task check`（コメントだけの変更で、出力とテストは変わらない）。
 - 受け入れ条件:
   - [ ] 台帳の `R-NNN` が全て一意になる。欠番は再利用しない
   - [ ] コード・設計書・`BACKLOG.md` の `R-NNN` の参照が、採番し直した後の正しい項目を指す
   - [ ] R-152 と `internal/writer/mysql.go` のコメントが、今の挙動を説明している
   - [ ] 出力とテストは変わらない
 
-## B-145 [todo|P3] 読み出しの失敗後に `rows.Close()` が残りを読み捨てる時間とロックの保持を測る
+## B-145 [ready|P3] 読み出しの失敗後に `rows.Close()` が残りを読み捨てる時間とロックの保持を測る
 - 概要: 却下した指摘 R-084 の見直し。`EachRow` は失敗で戻るときに `rows.Close()` が結果の残りを読み捨て、それが終わるまで `eachTable` は他の読み出しを取り消さない。グローバル読み取りロック（非 InnoDB のテーブルがあるとき、または `--jobs` が 2 以上のとき）を持つ間、書き込みエラーや値のエラーの後も、残りの全走査が終わるまでソース側の書き込みが止まる。Ctrl-C は ctx の取り消しで接続が切れるので当たらない。R-084 の「100 万行は数秒」は小さいデータの見積もりで、測っていない。読んだ範囲で `dump` は失敗後に `Snapshot` を再利用せず、「同じ接続が使える」性質を使うのは `TestEachRowStopsOnCallbackError` だけ。大きいテーブルで測り、案（失敗時に接続を捨てる、読み出しだけ取り消す、今のまま）を比べて設計書に書く。コードは変えない。実装は、結果を見てから別項目にする。
+- 仕様:
+  - 前提: 測る環境は Docker（`docker version` で確かめ済み）の MySQL 8.4 と、`dump.Run` を呼ぶ、リポジトリに入れない測定用のテスト（`Options.Writer` を包んで、N 行目の `Write` で失敗を返す）。コードは変えない。測定の手順は設計書に書く。
+  - 前提: 失敗の注入の位置は、全体の 10% と 90% の 2 通り。ロックの保持は、別の接続から `INSERT` を流して、ダンプの失敗から戻るまで、その `INSERT` が待たされる（`FLUSH TABLES WITH READ LOCK` が保たれる）時間で測る。測る条件は、非 InnoDB の表を 1 つ足した場合（`--jobs 1`）と、`--jobs 2` 以上の場合の 2 つ。
+  - 前提: 数千万行は 3,000 万行（InnoDB、主キーあり、1 行 100 バイト前後）を目安にする。ディスクの空きが足りないときは、行数を減らして書き、その行数を設計書に明記する。受け入れ条件の「数千万行」を満たせないなら、満たせなかったと書く。
+  - 前提: 経路の調査は `internal/dump/dump.go` の `writeTable` / `writeTables` / `eachTable`、`internal/source/` の `EachRow` と `Snapshot.Close` を読み、失敗した `EachRow` の後に、同じ `Snapshot`（`snap` と `snap.Readers()`）で読み出しや `SHOW` を続ける経路があるかを、`rg` と読みで確かめる。コメントを信用せず、実際の呼び出しを確かめる。
+  - 前提: 案は 3 つ（失敗時に接続を捨てる、読み出しだけ取り消す、今のまま）。結果を設計書の読み出しの節に書き、`docs/review-decisions.md` の R-084 に、測った値と採る方針を書き足す（新しい項目にしない。初出の書き方に倣い、PR 番号は書かない）。
 - 受け入れ条件:
   - [ ] 数千万行のテーブルで、書き込みの失敗を注入してから `dump.Run` が戻るまでの時間と、その間ロックが保たれることを記録する
   - [ ] `dump` に、失敗した `EachRow` の後で同じ `Snapshot` を使う経路があるかを調べて書く
   - [ ] 案の比較と採る方針を設計書に書き、R-084 を見直す
 
-## B-147 [todo|P3] `--target sqlite` で CHECK 制約を出力する
+## B-147 [ready|P3] `--target sqlite` で CHECK 制約を出力する
 - 概要: 今は CHECK 制約を出さず、制約ごとに警告している。ビューの許可リスト（`--target sqlite` の節）と同じ方式で式を検査し、通る式の制約を `CREATE TABLE` の中に `CONSTRAINT 名 CHECK (式)` で出す。通らない式（MySQL 固有の関数など）は、今の警告のままにする。結果が MySQL と変わりうる式（文字列の比較など）には、ビューと同様に警告を付ける。
+- 仕様:
+  - 決定: 式は `information_schema.CHECK_CONSTRAINTS.CHECK_CLAUSE` から読む（MySQL 8.0.16 以降と MariaDB 10.2 以降。5.7 / 5.6 には CHECK がない）。MySQL は列に書いた CHECK もテーブルの CHECK も同じ形で返すので、出力は全部テーブルの制約 `CONSTRAINT 名 CHECK (式)` にする（1 列だけを見る制約なら意味は同じ）。`TABLE_CONSTRAINTS.ENFORCED = 'NO'`（`NOT ENFORCED`）の制約は出さず、理由つきで警告する。
+  - 決定: 式の検査と変換は、ビューの許可リストの字句解析（`internal/writer/sqliteview.go` の `lexView` と `viewConv`）を使い回す。式だけを渡せる口を足すか、`SELECT <式>` に包んで通して式の部分を取り出すかは実装で決める。許可リストを通らない式は出さず、「CHECK constraint X is not output: <理由>」の形で警告する（今の警告の文言を理由つきにする）。MySQL と結果が変わりうる式は出したうえで、ビューと同じ形の注意（`caution`）を警告に付ける。
+  - 前提: 今の読み出しは `internal/source/dialect.go` の `defChecks`（`TABLE_NAME, CONSTRAINT_NAME`）と `internal/source/def.go` の `defChecks` で、`TableDef.Checks` は名前だけ。式と `ENFORCED` を載せる形に広げる（名前の昇順は保つ）。MariaDB は `ENFORCED` の欄が無いので、方言ごとの問い合わせにする。`--target mysql` の出力は変えない。
+  - 前提: 書く場所は `internal/writer/sqlite.go` の `for _, c := range def.Checks`（今は警告だけ）の近くと、`CREATE TABLE` を組む所。制約名は `sqlvalue.QuoteIdent` で引用し、SQLite の制約名の衝突（同じ表の中）はエラーにする。
+  - 前提: 統合テストは `task test:integration`（MySQL 8.0 / 8.4）と `task test:integration:mariadb`。出力を `sqlite3`（既存の `compareSQLiteRows` と同じ流れ）で読み込み、制約に反する `INSERT` が失敗することを確かめる。5.7 / 5.6 は CHECK がないので、出力が変わらないことだけを確かめる。
 - 受け入れ条件:
   - [ ] 許可リストを通る式の CHECK 制約（列とテーブルの両方）が `CREATE TABLE` に出る
   - [ ] 許可リストを通らない式は出さず、理由を警告に書く
   - [ ] MySQL 8.0 と MariaDB の出力を SQLite で読み込み、制約に反する行の挿入が失敗する統合テストがある
   - [ ] README の SQLite の節（出力しないものの一覧を含む）を更新する
 
-## B-148 [todo|P3] `--target postgres` で CHECK 制約を出力する
+## B-148 [ready|P3] `--target postgres` で CHECK 制約を出力する
+- 依存: B-147
 - 概要: 今は CHECK 制約を出さず、制約ごとに警告している。ビューの許可リスト（`--target postgres` の節）と同じ方式で式を検査し、通る式の制約を `<db>.90-constraints.sql` に `ALTER TABLE ... ADD CONSTRAINT 名 CHECK (式)` で出す（データの後に張るので、既存の行が制約に合わないと失敗する）。通らない式は今の警告のままにする。`TINYINT(1)` を数値として使う式など、PostgreSQL が拒む形は出さない。
+- 仕様:
+  - 決定: 式の読み出し（`CHECK_CLAUSE`、`ENFORCED`、`TableDef.Checks` の形）と、列・テーブルを全部テーブルの制約として出す規則は B-147 のとおり。この項目は B-147 の読み出しを使い、PostgreSQL 向けの変換と書き出しだけを足す。`NOT ENFORCED` の制約は出さず警告する。
+  - 決定: 式の変換は、ビューの許可リストの PostgreSQL 向け（`internal/writer/sqliteview.go` の `convertView` と `pgViewEnv`）を使い回す。`TINYINT(1)` の列を数値として扱う式（`pgViewEnv` が boolean と整数の混在として拒む形）は、ビューと同じ判定で出さず、理由つきで警告する。
+  - 決定: 制約は `ALTER TABLE ... ADD CONSTRAINT 名 CHECK (式)` で、データの後（`<db>.90-constraints.sql`）に出す。既存の行が制約に合わないと復元は失敗する（`NOT VALID` は使わない。黙って通さない）。同じ表の制約名の衝突はエラー。PostgreSQL では制約名が表ごとに一意なので、名前の長さと短縮は外部キーの規則（`internal/writer/postgres.go` の外部キー名の短縮）に揃える。
+  - 前提: 書く場所は `internal/writer/postgres.go` の `for _, c := range def.Checks`（今は警告だけ）と、制約ファイルを組む所（`ConstraintWriter` の `WriteConstraints`）。制約ファイルを出す条件（今は外部キーがあるとき）に、CHECK だけの DB も含める。`--rows-per-file` や `--jobs` でファイルが変わらないこと。
+  - 前提: 確認は `task test:integration:postgres`（14〜18）。出力を復元し、制約に反する `INSERT` が失敗することと、`pg_constraint` に制約があることを確かめる。MySQL 8.0 / 8.4 と MariaDB の両方で作った DB を入れる。
 - 受け入れ条件:
   - [ ] 許可リストを通る式の CHECK 制約が `90-constraints.sql` に出る
   - [ ] 許可リストを通らない式と、PostgreSQL が拒む形は出さず、理由を警告に書く
@@ -104,24 +137,47 @@
   - [ ] `task test:integration:postgres`（14〜18）で、出力を読み込み、制約に反する行の挿入が失敗することを確かめる
   - [ ] README の PostgreSQL の節（出力しないものの一覧を含む）を更新する
 
-## B-149 [todo|P3] TiDB を読み出し元にできるようにする（`--jobs 1`）
+## B-149 [ready|P3] TiDB を読み出し元にできるようにする（`--jobs 1`）
 - 概要: B-070 の調査（設計書 11 節）で、TiDB v8.5.7 は `dialect` を足せば `--target mysql` で読めることが分かった。`tidb` の方言を足し、`pingcap/tidb:v8.5.7` で統合テストを通す。`FLUSH TABLES WITH READ LOCK` が使えないので `--jobs 2` 以上は対象外にし、`@@tidb_snapshot` を使う対応は別項目にする。
+- 仕様:
+  - 決定: 設計書 11 節の B-070 の「方針（案）」(1)〜(7) のとおりに実装する。要点: `internal/source/dialect.go` の `dialectFor` が `VERSION()` に `TiDB` を含む版（`8.0.11-TiDB-v8.5.7`）を `tidb` にする（`mysql8` より先に判定）。セッション設定から `show_create_table_verbosity` を外す。ビュー依存は `viewDefinitions`、既定値の式の判定は 5.7 の方式。ロックは取らず `START TRANSACTION WITH CONSISTENT SNAPSHOT` だけにする。`--jobs` 2 以上は、`FLUSH TABLES WITH READ LOCK` が使えない理由と `@@tidb_snapshot` が未対応であることを書いたエラーで拒否する。出力の書式の差（`/*T![clustered_index] CLUSTERED */`、`utf8mb4_bin`）はそのまま出す。
+  - 決定: ビューの `CREATE VIEW` の解析（列名のリストを持つ TiDB の書式）と、`--target sqlite` / `postgres` でビューが出ない件は、この項目の範囲外（README に、TiDB ではビューが出ない旨を書く）。TiDB が黙って捨てる CHECK・降順・`INVISIBLE` の注意も README に書く。
+  - 前提: テストの確認は `pingcap/tidb:v8.5.7` だけ（タグを固定）。`task compat:up NAME=tidb` の仕組み（`Taskfile.yml` の `COMPAT_TIDB_IMAGE`、ポート `33081`）を、`task test:integration:one` に渡す形のタスク `test:integration:tidb` に使う。`test:integration` の既定には含めない。`root` は空パスワード。`task test:integration:mysql57` の定義（`IMAGE` / `VERSION` / `PLATFORM` / `TIMEOUT` / `RESTORE_IMAGE`）に倣い、復元先は `mysql:8.4`。
+  - 前提: 統合テストのうち TiDB で意味のないもの（`FLUSH TABLES WITH READ LOCK` を前提にするロックのテスト、`--jobs` 2 以上、CHECK・降順・`INVISIBLE`・`MyISAM` を前提にするテスト）は、`isTiDB` のような判定で理由つきで skip する（`isMySQL57` と同じ形）。
+  - 前提: README の Compatibility の表の TiDB の行（今は「MySQL 9.x and other MySQL-compatible servers (TiDB and so on)」に含まれて Unverified）を、テストの結果に合わせて分ける。通ったものだけを「Tested」にする。
 - 受け入れ条件:
   - [ ] `dialectFor` が TiDB を判定し、セッション設定・ビュー依存・既定値の式（`CURRENT_TIMESTAMP`）の読み方を設計書の方針どおりにする
   - [ ] `--jobs 2` 以上と、ロックが必要な場合のエラーが、TiDB では理由が分かるメッセージになる
   - [ ] 専用の統合テストのタスク（`task test:integration:tidb`。`test:integration` の既定には含めない）で、ダンプと、MySQL 8.4 への復元・データの一致が通る
   - [ ] README の Compatibility の表と、CHECK・降順・`INVISIBLE` の注意を更新する
 
-## B-150 [todo|P3] CockroachDB を `--target postgres` の復元先として統合テストに入れる
+## B-150 [ready|P3] CockroachDB を `--target postgres` の復元先として統合テストに入れる
 - 概要: B-071 の調査（設計書 11 節）で、`--target postgres` の出力は CockroachDB v26.4.0 に、コードを変えずに復元でき、行数と値が MySQL 8.4 と一致した。手作業の記録を自動テストにし、README の表を「Tested」にできるようにする。`TestPostgres*` のうち、PostgreSQL 固有の確認（後片付けの `DROP DATABASE ... WITH (FORCE)`、`integer` の型名、`pg_constraint.confdeltype`、`pg_constraint` がクラスタ全体を見ること）は、CockroachDB で読み替えるか skip する。
+- 仕様:
+  - 決定: writer は変えない（設計書 11 節の B-071 の「方針（案）」）。足すのはテスト、`Taskfile.yml` のタスク、README の表だけ。`integer` が 64 ビットになる差は、復元に影響しないので README の Compatibility の注に 1 行書く。
+  - 前提: 起動は `task compat:up NAME=cockroach` と同じ（`COMPAT_COCKROACH_IMAGE`、`cockroachdb/cockroach:v26.4.0`、`start-single-node --insecure`、ポート `33082`）。`MYSQLDANCE_TEST_PG_DSN` に `postgres://root@host:port/defaultdb?sslmode=disable` を渡して `go test -run Postgres ./internal/dump` を流す形のタスク `test:integration:cockroach` を足す。MySQL 8.4 は、出力の元を作るために既存の仕組みで起動する。
+  - 前提: CockroachDB かどうかは、接続して `SELECT version()` に `CockroachDB` を含むかで判定する（`isCockroach` のような関数。テストの足元の PostgreSQL の判定と同じ場所に置く）。読み替えるのは、後片付けの `DROP DATABASE ... WITH (FORCE)`（`CASCADE` で足りるならそれに）、`information_schema.columns.data_type` の `integer`（`bigint`）、`pg_constraint.confdeltype`（`NULL`）の 3 つ。`pg_constraint` がクラスタ全体を見る件は、後片付けが効けば起きないが、残った DB を拾うテストは、自分の DB の外部キーだけを比べる形に読み替えるか skip する。
+  - 前提: 設計書 11 節の B-071 の記録では、`TestPostgresCrossDatabaseOutputDoesNotDependOnTheOrderOfDatabases`、`TestPostgresDeterministicAndMinimalDiff`、`TestPostgresThenMySQLDumpRemovesTheConstraintsFile`、`TestPostgresRefusesValuesItCannotHold`、`TestPostgresBooleanRuleOnThisServer` は、そのまま通り、ほかの 7 つは上の 3 つの理由だけで失敗した。着手時にもう一度流して確かめる。
+  - 前提: README の Compatibility の表の CockroachDB の行（今は「Conditional ... no automated test yet (B-150)」）を、テストの結果に合わせて直す。通った確認だけを「Tested」にする。
 - 受け入れ条件:
   - [ ] 専用のタスク（`task test:integration:cockroach`。`cockroachdb/cockroach` のタグを固定する。`test:integration` の既定には含めない）で、`TestPostgres*` のうち CockroachDB で意味のあるものが通る
   - [ ] CockroachDB で読み替えた確認と、skip した確認を、テストの中に理由つきで残す
   - [ ] README の Compatibility の表の CockroachDB の行を、テストの結果に合わせる
 
-## B-154 [todo|P3] トリガーの本体にある DB 名の修飾の扱いを決める
+## B-154 [ready|P3] トリガー・ルーチン・イベントの本体にある DB 名の修飾を警告する
 - 依存: B-152
-- 概要: B-152 はトリガーの見出しの DB 名だけを取り除く。本体の `INSERT INTO db.log ...` や `db.fn()` は書かれたまま出るので、別の DB 名に復元すると、元の DB を指し続ける。ビュー・ルーチン・イベントの本体も同じ。警告を出すか、書き換えるかを決める。
+- 概要: B-152 はトリガーの見出しの DB 名だけを取り除く。本体の `INSERT INTO db.log ...` や `db.fn()` は書かれたまま出るので、別の DB 名に復元すると、元の DB を指し続ける。トリガー・ルーチン・イベントの本体に、ダンプ中の DB 名の修飾があれば警告する。書き換えはしない。
+- 仕様:
+  - 決定: 警告だけ出す。本体は変えない（任意の SQL なので、書き換えは語句解析が要り誤りやすい）。`WARN` を、オブジェクトごとに 1 件（DB・種類（trigger / procedure / function / event）・名前を示し、本体の文は含めない）。別の DB 名で復元する場合に、元の DB を指し続けることをメッセージに書く。
+  - 決定: ビューは対象外。`SHOW CREATE VIEW` が、同じ DB の表にも DB 名の修飾を常に付けるので、全ビューに警告が出てしまう。ビューは別の判断が要る（必要が出てから別項目にする）。README にそのことを書く。
+  - 前提: 語句の判定は、文字列・コメント・引用符つきの識別子の中を読み飛ばす字句解析で行う。`` `db`.x ``、`db.x`、`` `db`.`x` `` の形で、`db` がダンプ中の DB 名（`lower_case_table_names` が 0 でないときは大文字小文字を区別しない）のものを数える。誤検出（変数名やラベルが DB 名と同じ、など）は、警告の文言に「may」を使い、本体を変えないので害は警告だけ。字句解析は `internal/schemafile`（`triggers.go` の `StripTriggerDB` の近く）に置き、`internal/writer` のビューの `lexView` とは共有しない（別のパッケージで、対象の文法が違う）。
+  - 前提: 警告は `internal/schemafile` の `WriteTriggers` / `WriteRoutines` / `WriteEvents` が返せる形にして、`internal/dump` で `logWarning` に載せる（`--jobs` によらず順序が決まること。DB 名、種類、名前の順）。`--target sqlite` / `postgres` はトリガー等を出さない（出力しないものの警告が既にある）ので、`--target mysql` のときだけ。
+  - 前提: 5.7 / MariaDB でも同じ字句解析が通ることを、既存の `task test:integration:mariadb` / `mysql57` で確かめる。
+- 受け入れ条件:
+  - [ ] 本体にダンプ中の DB 名の修飾があるトリガー・プロシージャ・関数・イベントが、DB・種類・名前を示す `WARN` を 1 件出し、本体は出力で変わらない
+  - [ ] 文字列・コメントの中の `db.x` と、別の DB の修飾は警告しない（単体テスト）
+  - [ ] 警告の順序が `--jobs` と DB の指定順によらず決まる
+  - [ ] README の該当節（トリガー等と別の DB 名での復元）を更新し、ビューが対象外であることを書く
 
 ## B-155 [todo|P3] DuckDB 向けの出力（`--target duckdb`）を実装する
 - 依存: B-075
@@ -448,24 +504,40 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。読み込みの回数を測り、効果があるかを先に確かめる
 
-## B-234 [todo|P2] `--target mysql` で、往復できない値を文字集合つきの 16 進リテラルで出力する
-- 依存: B-233
+## B-234 [ready|P2] `--target mysql` で、往復できない値を文字集合つきの 16 進リテラルで出力する
+- 依存: B-233, B-244
 - 概要: B-118 の救済の 2 つ目。B-233 で生のバイト列を持つ値は、`_cp932 X'8540'` のように文字集合つきの 16 進リテラルで書く。ほかの値と行は今までどおり。ログに表・列・件数を出す。復元で元のバイト列に戻ることを実機で確かめる（設計書 11 節の確認と同じ形）。
+- 仕様:
+  - 決定: ログは `INFO` を、表と列ごとに 1 件。DB・表・列・件数を出し、値は出さない（件数は、その列で原文を持っていた行の数）。`--jobs` によらず、表の順に出す（B-244 の方式。`writer.Warner` の `Warnings()` ではなく、`INFO` を返せる形にするか、`Warning` に水準を足すかは実装で決める。`WARN` にはしない）。
+  - 決定: リテラルは `_<文字集合> X'<大文字の 16 進>'`（`sqlvalue.Value.Original()` が返す文字集合名とバイト列）。文字集合名は `information_schema` の名前（小文字）のまま。空のバイト列は原文を持たない（B-233 は NULL でない値に対してだけ持つ）ので出ない。
+  - 決定: 並び（キーのない表）は B-233 の `appendSortKey`（`?` のリテラルに、原文のバイト列が続く）のままで、リテラルを書き換えた後の文字列順にはしない。README の「Row order」の「each row's output string」の記述を、この規則（原文を持つ値は、`?` のリテラルと原文で並ぶ）に合わせる。
+  - 前提: 書くのは `internal/writer/mysql.go` が包む `internal/datafile` の行の組み立て。`INSERT` の区切りは、行の内容のハッシュ（`datafile`）で決まるので、リテラルの文字列が変わる行は区切りの判定も変わる。ほかの行の区切りは変わらない。ほかの値と行は今までどおりで、割り当てのある値と本物の `?` の出力は変えない。
+  - 前提: `--target sqlite` / `postgres` はこの項目では変えない（B-235）。`--mask-rules` が値を作り直した列は原文を持たないので、`?` のまま（B-233 の決めたとおり）。`keep` の列は原文を持つので 16 進で出る。
+  - 前提: 復元の確認は、`task test:integration`（MySQL 8.0 / 8.4）で、`cp932` / `sjis` / `ujis` / `gbk` / `big5` の列に、設計書 11 節の割り当てのないバイト列を入れた表をダンプし、同じサーバーに復元して、`CAST(col AS BINARY)` が元と一致することを確かめる。MariaDB / 5.7 / 5.6 は `task test:integration:mariadb` / `mysql57` / `mysql56` で確かめ、通らない版は README の「Compatibility」を変えず、設計書に書く（「Tested」にしない）。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）。ログの文言、`INSERT` の区切り（内容ハッシュ）への影響、README の該当節の更新範囲を決める
   - [ ] ダンプを復元した表が、元の表と `CAST(col AS BINARY)` で一致する（`task test:integration` の MySQL 8.0 / 8.4）。割り当てのある値と本物の `?` の行は、今までと同じ出力
-  - [ ] README の出力の形式の節を更新する
+  - [ ] 往復できない値は `_<文字集合> X'..'` で出て、`INFO` のログが DB・表・列・件数を示し、値を含まない。`--jobs` によらず同じ順で出る
+  - [ ] 出力が決定的で、キーのない表の並びと `INSERT` の区切りが上のとおりである（単体テスト）
+  - [ ] README の出力の形式の節と、「Row order」の記述を更新する
 
-## B-235 [todo|P2] `--target sqlite` / `postgres` で、往復できない値をエラーにし、置き換えを指定できるようにする
-- 依存: B-233
+## B-235 [ready|P2] `--target sqlite` / `postgres` で、往復できない値をエラーにし、置き換えを指定できるようにする
+- 依存: B-233, B-244
 - 概要: B-118 の救済の 3 つ目。文字集合つきのリテラルを書けない `--target sqlite` / `postgres` は、B-233 で生のバイト列を持つ値を見つけたら、表・列・行のキーを示してエラーで止まる（`?` にして続けない）。利用者が明示する指定で、`?`（または `U+FFFD`）に置き換えて続けられる。置き換えた件数は警告に出す。
+- 仕様:
+  - 決定: フラグは値なしの `--replace-unmappable`。付けると、原文を持つ値を、今まで書いていた `?`（サーバーが返した値のまま）で書いて続ける。`U+FFFD` への置き換えは入れない（出力が今までと変わらず、`?` で足りるため）。`--target mysql` に付けても何も変わらない（B-234 が 16 進で出す）。使い方のエラーにするか、無視するかは実装で決め、README に書く。
+  - 決定: 既定のエラーは、`table "DB.TABLE", column "COL", row key (id=..): the value has bytes that character set cp932 has no character for (the server returns "?"); --target sqlite cannot keep them. Use --target mysql, fix the data, or pass --replace-unmappable to write "?" instead` の趣旨。行のキーは `TableInfo.OrderBy` の列の値（キーがなければ、その表の何行目か）。原文のバイト列は載せない。
+  - 決定: 置き換えたときの警告は `WARN` を、DB・表・列ごとに 1 件、件数つきで出す。`--jobs` によらず表の順（B-244 の方式）。
+  - 前提: 検出は `internal/writer/sqlite.go` と `postgres.go` の `Write`（行の値の変換）で、`sqlvalue.Value.Original()` の `ok` を見る。エラーは `writeTable`（`internal/dump/dump.go`）の `writeErr` の経路に載り、一時ファイルは commit まで最終のパスに現れない（README の「Failure handling」の 2 つ目。「出力先に触る前」はこの意味）。
+  - 前提: `--mask-rules` が値を作り直した列は原文を持たないので、エラーにも置き換えにもならない。
+  - 前提: フラグは `cmd/mysqldance/main.go` の usage に足す（`help_test.go`）。PostgreSQL の確認は `task test:integration:postgres`（14〜18）。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）。指定の名前、置き換える文字、エラーの文言を決める
-  - [ ] 既定はエラーになり、出力先に触る前に止まる。指定すると置き換えて続き、件数が警告に出る（単体テストと、`task test:integration:postgres`）
+  - [ ] 既定はエラーになり、表・列・行のキーを示し、出力先は変わらない（単体テストと、`task test:integration:postgres`）
+  - [ ] `--replace-unmappable` を付けると `?` で書いて続き、件数が `WARN`（DB・表・列・件数。値を含まない）に出る。`--jobs` によらず同じ順
+  - [ ] 原文を持たない行（割り当てのある値、本物の `?`）の出力は変わらない
   - [ ] README の「Failure handling」節と、フラグの表を更新する
 
 ## B-236 [todo|P3] `mysqldance check` に、文字集合に割り当てのない符号の検出（C17）を足す
-- 依存: B-124
+- 依存: B-248
 - 概要: B-118 の救済の 4 つ目。設計書 11 節の往復の比較で、割り当てのない符号を持つ列を、表・列ごとの件数で挙げる（1 回の走査で列ごとの `SUM`。4,000,000 行 × 3 列で約 3.5 秒）。ダンプが自動で救済すること（B-234）と、`--target sqlite` / `postgres` で止まる表（B-235）を併せて知らせる。
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。重大度、報告の文言、設計書 13.4 の表への C17 の追加を決める
@@ -512,10 +584,51 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。空の表のデータファイルの有無、`--jobs` や複数ファイルに分かれる表での位置、大きい表（100 万行より大きい）で undo log が問題にならないかの確認、MySQL 5.6 / 5.7 / MariaDB での確認、`Taskfile.yml` の統合テストの足し方を決める
 
-## B-244 [todo|P2] `--jobs` で、書き出しの警告と「table dumped」の行を、表の順に出す（または順序を仕様から外す）
-- 概要: `--jobs` が 2 以上のとき、`writeTable` が出す書き出しの警告（`writer.Warner`、例: sqlite の `-0`）と「table dumped」の行は、表が終わった順に出る。B-137 で読む順を推定行数の降順にしたので、この順序は推定行数で変わる。`jobs_determinism_test.go` は警告の順序が `--jobs 1` と一致することを求めているが、統合テストなので単体テストでは確かめられない。`writeTables` の後で表の順に出すか、順序を仕様から外すかを決める。
+## B-244 [ready|P2] `--jobs` で、書き出しの警告を表の順に出す
+- 概要: `--jobs` が 2 以上のとき、`writeTable` が出す書き出しの警告（`writer.Warner`、例: sqlite の `-0`）と「table dumped」の行は、表が終わった順に出る。B-137 で読む順を推定行数の降順にしたので、この順序は推定行数で変わる。`jobs_determinism_test.go` は警告の順序が `--jobs 1` と一致することを求めているが、統合テストなので単体テストでは確かめられない。`writeTables` の後で、警告を表の順に出す。
+- 仕様:
+  - 決定: 書き出しの警告は表の順に出す。「table dumped」は進捗として終わった順のまま変えない（README の `table dumped` の記述が、すでに「the order the tables finish」と書いている）。
+  - 決定: 失敗した実行では、書き出しの警告を出さない（その実行のエラーだけが報告される）。成功した実行だけが、全表を書き終えた後に表の順で出す。
+  - 前提: 持ち方は、`internal/dump/dump.go` の `tableResult` に警告の列を足し、`writeTable` が `logWarning` を呼ぶ代わりにそこへ入れる。`writeTables` が `firstError` と `ctx.Err()` を確かめた後の、表を順に回すループ（`warnTableShortened` の前）で `logWarning` を呼ぶ。`writer.Warner` の `Warnings()` を読む位置（最後の失敗の点の後）は変えない。
+  - 前提: `warnTableShortened` との前後は、表ごとに「書き出しの警告 → 短縮の警告」とする（今は書き出しの警告が先に出ているので、同じ順）。
+  - 前提: B-234 / B-235 が足すログ（表・列ごとの件数）も、同じ経路で出す。
+  - 前提: README の「Parallel reads」の記述（「The schema, the table list and the warnings are still read on the first connection, one table after another, so their order does not change」）に、書き出しの警告も表の順に出ることを足す。`table dumped` の記述は変えない。
+  - 前提: `internal/dump/jobs_determinism_test.go`（統合テスト）が、`--jobs` 1 と 2 以上で警告の行の並びが同じことを求めている。単体テストでは、偽の `rowSource` と `Warner` を持つ偽のライタで、表の終わる順を逆にして（先の表が遅い）、警告が表の順に出ることを確かめる。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）。表の順に出す場合の持ち方（結果に溜めて後で出す）と、「table dumped」の行（進捗として終わった順でよいか）の扱い、README の「Parallel reads」の「警告の順序は変わらない」の記述との整合を決める
+  - [ ] `--jobs` が 2 以上で、書き出しの警告が、表の終わる順によらず表の順に出る（単体テスト）
+  - [ ] 失敗した実行では、書き出しの警告が出ない（単体テスト）
+  - [ ] `jobs_determinism_test.go` が通り、`table dumped` の順序は変わらない
+  - [ ] README の「Parallel reads」を更新する
+
+## B-245 [todo|P3] `mysqldance check` に、カタログで分かる検査（C04 から C07）を足す
+- 依存: B-122
+- 概要: B-123 の分割の 1 つ目。設計書 13.9 の 3 のうち、判定を結果の列を返す関数に分けてある C04（`viewDefinitionFindings`）、C05（`columnVisibilityFindings`）、C06（`nonInnoDBFindings`）、C07（`tableTypeFindings`）を、`source.Inspect` から呼ぶ。`Inspect` は今 `Snapshot` を持たないので、カタログを読む部分を、ロックもスナップショットも取らない読み取りだけの形で足す。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。`Inspect` がカタログを読む形（`Snapshot` の読み出しを使い回すか、読み取り専用の別の読み出しを足すか）と、`--no-lock` による C06 の重大度の違い（`--no-lock` は B-246 で足すので、ここでは常にロックありの場合）を決める
+
+## B-246 [todo|P3] `mysqldance check` に、ロック権限の検査（C03）と `--jobs` / `--no-lock` を足す
+- 依存: B-245
+- 概要: B-123 の分割の 2 つ目。設計書 13.4 の C03。`SHOW GRANTS FOR CURRENT_USER()`（`internal/source/grants.go` の `parseGrants`）から `RELOAD` / `FLUSH_TABLES` / `ALL PRIVILEGES` を探し、`--jobs` と `--no-lock`（ダンプで使う予定のオプション。13.3）に応じた重大度で報告する。`--no-lock` のときの C06 の重大度（warn）もここで足す。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。`Snapshot` の `readGrants` を `Inspect` から使えるか、権限が判定できないときの `unknown` の文言、`--jobs` / `--no-lock` の検証（ダンプと同じ規則）を決める
+
+## B-247 [todo|P3] `mysqldance check` に、変数と一覧の検査（C08、C10、C13、C16）を足す
+- 依存: B-245
+- 概要: B-123 の分割の 3 つ目。設計書 13.4 の C08（`show_create_table_verbosity`。変数のない版では出さない）、C10（`lower_case_table_names`）、C13（キーのない大きい表）、C16（文字セットと照合順序の一覧）。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。C10 の「大文字小文字だけ違う表」の判定をダンプの判定と共有する形、C16 の出力の並び、README の `check` の節に項目の一覧を書く範囲を決める
+
+## B-248 [todo|P3] `mysqldance check` に、ゼロ日付の検査（C09）と `--no-scan` を足す
+- 依存: B-122
+- 概要: B-124 の分割の 1 つ目。設計書 13.4 の C09（`explicit_defaults_for_timestamp`、`sql_mode`、`COLUMN_DEFAULT` の `0000-00-00`、行の値の検査）と、行を読む検査を省く `--no-scan`、`--target`（重大度が `--target` で変わるため）を足す。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。行を読む問い合わせの形（`READ ONLY` のトランザクションの一貫した読み取り。13.6）、`--target` の受け取り方、`--no-scan` で省いた項目の出力への出し方を決める
+
+## B-249 [todo|P3] `mysqldance check` に、`--target` に入らない値の検査（C11）を足す
+- 依存: B-248
+- 概要: B-124 の分割の 2 つ目。設計書 13.4 の C11。行をダンプと同じライタの変換に通して（13.7）、`--target postgres` で止まる値を表・列ごとの件数で報告する。`--target sqlite` の構造の警告もここで足す。同じ DB を `--target postgres` でダンプしたときの成否と一致することをテストで確かめる。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。ライタの変換だけを呼ぶ口（出力は捨てる）をどこに置くか、`sqlite` の構造の警告の取り出し方、C09 との重複の扱いを決める
 
 # Done
 
