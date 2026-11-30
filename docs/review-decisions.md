@@ -2038,3 +2038,10 @@
 - 却下の理由: 行のエラーは `writeTable` の `writeErr` でその表の書き出しを止め、`tableResult` を返さない。警告は成功した表の `tableResult.warnings` からだけ `writeTables` が出す（`internal/dump/dump.go`）ので、数え過ぎた件数がログに出る経路が無い。行のエラーのあとで書き出しを続ける呼び出しも無い。
 - 初出: B-235
 - 再出: 0
+
+## R-285 `utf8Catalog` が書き換えるマスク用カタログの列が、ほかの読み手と配列を共有しているかもしれない
+- 対象: internal/dump/dump.go の `utf8Catalog`
+- 指摘: `MaskCatalog` の `Columns` がスナップショットの表情報と同じ配列なら、`CharacterSet` の書き換えがほかの検査に漏れる。
+- 却下の理由: コードで確かめた。`Snapshot.MaskCatalog`（`internal/source/maskcatalog.go`）は `Run` の呼び出しごとに `t.Columns = append(t.Columns, mask.CatalogColumn{...})` で新しい配列を作り、`Def.Columns` を値で写す。書き換えるのは `Run` が持つカタログだけで、`writeTable` が読む `TableInfo.Columns` は `markLatin1` が別に複製する。
+- 初出: B-126
+- 再出: 0

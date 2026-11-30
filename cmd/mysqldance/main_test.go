@@ -174,7 +174,7 @@ func TestParseArgsNoDataTableAndExcludeTableConflict(t *testing.T) {
 }
 
 func TestParseArgsLatin1AsUTF8(t *testing.T) {
-	got, err := parseArgs([]string{"--latin1-as-utf8", "db1.t.a", "--latin1-as-utf8", "*.*.*", "-o", "out", "db1"}, noEnv)
+	got, err := parseArgs([]string{"--target", "sqlite", "--latin1-as-utf8", "db1.t.a", "--latin1-as-utf8", "*.*.*", "-o", "out", "db1"}, noEnv)
 	if err != nil {
 		t.Fatalf("parseArgs: %v", err)
 	}
@@ -204,16 +204,33 @@ func TestParseArgsLatin1AsUTF8UsageErrors(t *testing.T) {
 	}
 }
 
-// The flag does nothing visible yet (B-126 reads the values and documents it),
-// so the usage text does not mention it.
-func TestUsageDoesNotShowLatin1AsUTF8Yet(t *testing.T) {
+// --target mysql would write the values as UTF-8 and leave the column latin1, which
+// restores as "?" (design 14). B-127 rewrites the schema and lifts this; until
+// then the combination is a usage error, the default target included.
+func TestParseArgsLatin1AsUTF8WithMySQLTargetIsAUsageError(t *testing.T) {
+	for _, extra := range [][]string{nil, {"--target", "mysql"}} {
+		var stderr bytes.Buffer
+		args := append([]string{"--latin1-as-utf8", "db1.t.a", "-o", "out", "db1"}, extra...)
+		_, err := parseArgsTo(args, noEnv, &stderr)
+		if !errors.Is(err, errUsage) {
+			t.Errorf("%q: err = %v, want errUsage", extra, err)
+		}
+		for _, want := range []string{"--latin1-as-utf8", "--target mysql", "not implemented"} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("%q: stderr lacks %q:\n%s", extra, want, stderr.String())
+			}
+		}
+	}
+}
+
+func TestUsageShowsLatin1AsUTF8(t *testing.T) {
 	var stderr bytes.Buffer
 	_, err := parseArgsTo([]string{"--help"}, noEnv, &stderr)
 	if !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("err = %v, want flag.ErrHelp", err)
 	}
-	if stderr.Len() == 0 || strings.Contains(stderr.String(), "latin1") {
-		t.Errorf("usage is empty or mentions latin1:\n%s", stderr.String())
+	if !strings.Contains(stderr.String(), "--latin1-as-utf8 DB.TABLE.COLUMN") {
+		t.Errorf("usage does not describe --latin1-as-utf8:\n%s", stderr.String())
 	}
 }
 

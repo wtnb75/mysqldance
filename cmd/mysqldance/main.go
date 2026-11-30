@@ -310,6 +310,14 @@ server would run into, without dumping). They count only as the first argument.
                              the server returns, with a warning per column,
                              instead of stopping. No effect with --target mysql,
                              which writes those bytes as hex literals
+      --latin1-as-utf8 DB.TABLE.COLUMN
+                             read a column declared latin1 whose bytes are really
+                             UTF-8 as its bytes, and write them as the UTF-8 text
+                             they are. Each part may be * (*.*.* is every latin1
+                             column); repeatable. A column that does not match, or
+                             is not latin1, is an error, and so is a value that is
+                             not valid UTF-8. Needs --target sqlite or postgres
+                             for now; see the README
       --case-safe-names      also escape the upper-case letters of database and
                              table names in file names (A -> %41), so names that
                              differ only in case, such as Users and users, do not
@@ -491,8 +499,6 @@ server would run into, without dumping). They count only as the first argument.
 	fs.Var(&noDataTables, "no-data-table", "")
 	fs.Var(&pgSchemas, "pg-schema", "")
 	fs.BoolVar(&replaceUnmappable, "replace-unmappable", false, "")
-	// Not in the usage text yet: it only checks its specs until B-126 reads the
-	// values, and B-126 adds it to the usage and the README.
 	fs.Var(&latin1AsUTF8, "latin1-as-utf8", "")
 
 	dbs, err := parseInterspersed(fs, args)
@@ -640,6 +646,10 @@ server would run into, without dumping). They count only as the first argument.
 
 	if _, err := latin1.ParseSpecs(latin1AsUTF8); err != nil {
 		return usage("--latin1-as-utf8: %v", err)
+	}
+	// B-127 rewrites the schema of the columns and lifts this (dump.Run checks it too).
+	if len(latin1AsUTF8) > 0 && target == targetMySQL {
+		return usage("--latin1-as-utf8 with --target mysql needs the schema rewrite, which is not implemented yet; use --target sqlite or postgres")
 	}
 
 	schemaNames, err := writer.ParsePGSchemas(pgSchemas, dbs)
