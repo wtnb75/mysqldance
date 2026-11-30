@@ -571,21 +571,6 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。読み込みの回数を測り、効果があるかを先に確かめる
 
-## B-233 [ready|P2] 文字集合に割り当てのない符号の値を、読み出しで生のバイト列として持つ
-- 概要: B-118（設計書 11 節）の救済の 1 つ目。`cp932` / `sjis` / `ujis` / `gbk` / `big5` などの列で、`utf8mb4` に往復できない値（割り当てのない符号。今は `?` になる）を、読み出しの `SELECT` で見分け、その値だけ生のバイト列（`HEX(CAST(col AS BINARY))`）を行に持たせる。出力は変えない（書き出しは B-234 と B-235）。
-- 仕様:
-  - 対象の文字集合: 実装の最初に、MySQL 8.4 の全文字集合（`information_schema.CHARACTER_SETS`）で往復の確認をする（1 バイトと 2〜3 バイトの全符号を `CONVERT(CONVERT(b USING utf8mb4) USING <文字集合>)` で比べる）。割り当てのない符号が出る文字集合だけを固定の一覧にして、コードに持ち、結果を設計書 11 節に書く。一覧にない列（`latin1`、`utf8` 系、`binary` など）は読み出しの SQL を変えない。
-  - 行の値: `sqlvalue.Value` に、原文のバイト列と文字集合名を持つ別のフィールドを足し、新しいアクセサで取り出す。`Bytes()`、`Literal()`、`NewValue` の既存の動作は変えない（出力は変わらない）。原文を持つ値だけ、`internal/source/rows.go` の `encodeRow` / `decodeRow`（並べ替えの退避）にも原文を載せる。
-  - `--mask-rules`: マスクの変換は今までどおり `?` を入力に受ける。変換が値を作り直せば（`NewValue`）原文は消え、`keep` のように値を変えない変換では残る。対象の列でも読み出しの SQL は同じ。
-  - 前提: 文字集合は `internal/source/catalog.go` の `listColumns`（`columnRow`）で `information_schema.COLUMNS.CHARACTER_SET_NAME` を足して読む。`sqlvalue.Column` に文字集合の欄を足す。
-  - 前提: 読み出しの SQL は `internal/source/rows.go` の `selectList` で組む。対象の列には、設計書 11 節の `CASE WHEN CONVERT(CONVERT(v USING utf8mb4) USING <cs>) COLLATE <cs>_bin = v COLLATE <cs>_bin THEN NULL ELSE HEX(CAST(v AS BINARY)) END` を、元の列の次に別名で足す。`eachRowOf` はその列を行の値の原文として読み、行の列の数は変えない。`v` が `NULL` でなく、この列が `NULL` でないときだけ原文を持つ。
-  - 前提: MariaDB、MySQL 5.7 / 5.6 でも同じ SQL が通ることを `task test:integration:mariadb` / `mysql57` / `mysql56` で確かめる（通らない版は、その版だけ SQL を変えるか、対象から外して設計書に書く）。「Tested」にするのは、テストの裏が取れた組み合わせだけ。
-- 受け入れ条件:
-  - [ ] 対象の文字集合の一覧を、全文字集合の往復の確認で決め、設計書 11 節に書く
-  - [ ] 往復できない値だけ生のバイト列が行に入り、ほかの値と、対象でない列の読み出しの SQL は変わらない（実機で確かめるテスト）。ダンプの出力はバイト単位で変わらない
-  - [ ] `--mask-rules` が値を変えた列は原文を持たず、`keep` の列は原文を持つ（単体テスト）。原文は並べ替えの退避を通っても残る
-  - [ ] 実装後に、`cp932` の列を持つ 4,000,000 行の表（設計書 11 節の測定と同じ形）で、ダンプ全体の時間を実装の前後で測り、設計書 11 節に書く。基準より 25% を超えて増えたら、ASCII だけの値の変換を飛ばす案（`CHAR_LENGTH(col) = LENGTH(col)` など）を試して測り直す
-
 ## B-234 [todo|P2] `--target mysql` で、往復できない値を文字集合つきの 16 進リテラルで出力する
 - 依存: B-233
 - 概要: B-118 の救済の 2 つ目。B-233 で生のバイト列を持つ値は、`_cp932 X'8540'` のように文字集合つきの 16 進リテラルで書く。ほかの値と行は今までどおり。ログに表・列・件数を出す。復元で元のバイト列に戻ることを実機で確かめる（設計書 11 節の確認と同じ形）。
@@ -625,6 +610,11 @@
 - 概要: `task test:integration:mariadb` で、`TestMaskDumpJSONPaths`（`->>` が構文エラー）、`TestSQLiteFloatDoubleRoundTrip`（`-0` のログが出ない）、`TestExecuteMarksWhatTheRulesCoverOnAServer`（JSON 列が TEXT）が失敗する。B-233 の変更前の `origin/main` でも同じに失敗する（2026-11-30、`mariadb:10.11`）。
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。MariaDB で skip させるのか、直すのか、README の「Compatibility」への影響を決める
+
+## B-240 [todo|P3] MySQL 5.7.44 と 5.6.51 の統合テストの失敗を調べる
+- 概要: `task test:integration:mysql57` で、`TestSQLiteRoundTrip`（5.7 のビューの定義に `ISNULL()` があり、`--target sqlite` でビュー `v` が出力されない）が失敗する。B-233 の変更前の `origin/main` でも同じ（2026-11-30、`mysql:5.7.44`）。`TestPostgresForeignKeysBetweenDatabases` も同じ実行で失敗したが、単独では通る。PostgreSQL のコンテナに、ほかのテストのデータベースが残っているときに外部キーの一覧が増えるためとみている（未確認）。5.6.51 では、`internal/dump` の `TestMaskDumpJSONPaths`、`TestStrictColumns`、`TestPostgresViews`、`TestPostgresLongColumnNames` と、`internal/scanrun` の `TestExecuteOnAServer`、`TestExecuteMarksWhatTheRulesCoverOnAServer` が、5.6 にない `JSON` 型や生成列を作ろうとして構文エラーになる（B-233 はこれらのテストを変えていない。`skipOnMySQL56` を付けるかどうかは未確認）。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。5.7 で skip させるのか、直すのか、PostgreSQL のテストを自分のデータベースだけで比べるように直すのかを決める
 
 # Done
 
@@ -776,3 +766,4 @@
 ## B-224 [done|P2] git 世代: `--keep-daily N` で、保持数を超えた日次ブランチをローカルとリモートから消す（第 2 段階の 1）
 ## B-225 [done|P2] git 世代: `--keep-weekly M` で週次ブランチ（`weekly/YYYY-Www`）を作り、保持数を超えた週次を消す（第 2 段階の 2）
 ## B-226 [done|P3] git 世代: 第 1 段階の最終レビューで先送りした 5 点を直す
+## B-233 [done|P2] 文字集合に割り当てのない符号の値を、読み出しで生のバイト列として持つ

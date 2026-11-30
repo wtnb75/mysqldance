@@ -1876,3 +1876,19 @@
   - [x] push が資格情報のプロンプトで止まらず（`GIT_TERMINAL_PROMPT=0`）、README の「the tool sets no git configuration」を、identity は設定しないが `core.autocrlf` は書く、という文言に直す
   - [x] `SIGTERM` で中断したあとに `.git/index.lock` が残らず、次の実行が成功することを、実際の `git` で確かめるテスト
 - 結果: linked worktree は共有する git ディレクトリを書き換えるため、事前検査で拒む。submodule は専用の git ディレクトリを持つので通す（R-269）。
+
+## B-233 [done|P2] 文字集合に割り当てのない符号の値を、読み出しで生のバイト列として持つ
+- 概要: B-118（設計書 11 節）の救済の 1 つ目。`cp932` / `sjis` / `ujis` / `gbk` / `big5` などの列で、`utf8mb4` に往復できない値（割り当てのない符号。今は `?` になる）を、読み出しの `SELECT` で見分け、その値だけ生のバイト列（`HEX(CAST(col AS BINARY))`）を行に持たせる。出力は変えない（書き出しは B-234 と B-235）。
+- 仕様:
+  - 対象の文字集合: 実装の最初に、MySQL 8.4 の全文字集合（`information_schema.CHARACTER_SETS`）で往復の確認をする（1 バイトと 2〜3 バイトの全符号を `CONVERT(CONVERT(b USING utf8mb4) USING <文字集合>)` で比べる）。割り当てのない符号が出る文字集合だけを固定の一覧にして、コードに持ち、結果を設計書 11 節に書く。一覧にない列（`latin1`、`utf8` 系、`binary` など）は読み出しの SQL を変えない。
+  - 行の値: `sqlvalue.Value` に、原文のバイト列と文字集合名を持つ別のフィールドを足し、新しいアクセサで取り出す。`Bytes()`、`Literal()`、`NewValue` の既存の動作は変えない（出力は変わらない）。原文を持つ値だけ、`internal/source/rows.go` の `encodeRow` / `decodeRow`（並べ替えの退避）にも原文を載せる。
+  - `--mask-rules`: マスクの変換は今までどおり `?` を入力に受ける。変換が値を作り直せば（`NewValue`）原文は消え、`keep` のように値を変えない変換では残る。対象の列でも読み出しの SQL は同じ。
+  - 前提: 文字集合は `internal/source/catalog.go` の `listColumns`（`columnRow`）で `information_schema.COLUMNS.CHARACTER_SET_NAME` を足して読む。`sqlvalue.Column` に文字集合の欄を足す。
+  - 前提: 読み出しの SQL は `internal/source/rows.go` の `selectList` で組む。対象の列には、設計書 11 節の `CASE WHEN CONVERT(CONVERT(v USING utf8mb4) USING <cs>) COLLATE <cs>_bin = v COLLATE <cs>_bin THEN NULL ELSE HEX(CAST(v AS BINARY)) END` を、元の列の次に別名で足す。`eachRowOf` はその列を行の値の原文として読み、行の列の数は変えない。`v` が `NULL` でなく、この列が `NULL` でないときだけ原文を持つ。
+  - 前提: MariaDB、MySQL 5.7 / 5.6 でも同じ SQL が通ることを `task test:integration:mariadb` / `mysql57` / `mysql56` で確かめる（通らない版は、その版だけ SQL を変えるか、対象から外して設計書に書く）。「Tested」にするのは、テストの裏が取れた組み合わせだけ。
+- 受け入れ条件:
+  - [x] 対象の文字集合の一覧を、全文字集合の往復の確認で決め、設計書 11 節に書く
+  - [x] 往復できない値だけ生のバイト列が行に入り、ほかの値と、対象でない列の読み出しの SQL は変わらない（実機で確かめるテスト）。ダンプの出力はバイト単位で変わらない
+  - [x] `--mask-rules` が値を変えた列は原文を持たず、`keep` の列は原文を持つ（単体テスト）。原文は並べ替えの退避を通っても残る
+  - [x] 実装後に、`cp932` の列を持つ 4,000,000 行の表（設計書 11 節の測定と同じ形）で、ダンプ全体の時間を実装の前後で測り、設計書 11 節に書く。基準より 25% を超えて増えたら、ASCII だけの値の変換を飛ばす案（`CHAR_LENGTH(col) = LENGTH(col)` など）を試して測り直す
+- 結果: Read path done: 22 character sets (round trip of every code on MySQL 8.4) get a check item and carry the original bytes. Output is byte-identical. The dump of a 4,000,000-row cp932 table takes +31% (5.82 s to 7.60 s), over the 25% line; the ASCII-skip variants were slower, so they were not adopted (design document section 11). Follow-up: B-238.
