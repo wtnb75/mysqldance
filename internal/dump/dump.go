@@ -113,8 +113,10 @@ type Options struct {
 	// Latin1AsUTF8 (B-125) lists the columns, as DB.TABLE.COLUMN with a part that
 	// may be "*", that are declared latin1 and hold UTF-8 (design 14.3). Run checks
 	// the specs against the databases before it touches OutDir: one that matches no
-	// column, or that names a column that is not latin1, is an error. The values
-	// are not read differently yet (B-126), so for now it changes no output.
+	// column, or that names a column that is not latin1, is an error. The values of
+	// the columns are read as their bytes and written as the UTF-8 they are (B-126);
+	// a value that is not valid UTF-8 is an error. Only a target other than MySQL
+	// takes it for now: MySQL needs the schema rewrite of B-127, and Run refuses it.
 	Latin1AsUTF8 []string
 
 	// Git, when set, records the finished dump as a generation of a git
@@ -125,9 +127,64 @@ type Options struct {
 	// reported as ErrGeneration and does not undo the dump.
 	Git *gitgen.Options
 
-	clock    clock      // time source of the progress records; the zero value is the real clock
-	prog     *progress  // set by Run; nil without progress records
-	maskPlan *mask.Plan // set by Run from Mask; nil without rules
+	clock    clock                  // time source of the progress records; the zero value is the real clock
+	prog     *progress              // set by Run; nil without progress records
+	maskPlan *mask.Plan             // set by Run from Mask; nil without rules
+	latin1   map[latin1.Column]bool // set by Run from Latin1AsUTF8; nil without specs
+}
+
+// latin1Set returns the columns as a set, or nil for none.
+func latin1Set(cols []latin1.Column) map[latin1.Column]bool {
+	if len(cols) == 0 {
+		return nil
+	}
+	set := make(map[latin1.Column]bool, len(cols))
+	for _, c := range cols {
+		set[c] = true
+	}
+	return set
+}
+
+// utf8Catalog makes the columns in set utf8mb4 in cat, the catalog the masking
+// rules are checked against, in place. MaskCatalog builds fresh column slices on
+// each call, so nothing else shares them (R-285). It is the catalog side of
+// markLatin1.
+func utf8Catalog(cat mask.Catalog, set map[latin1.Column]bool) {
+	for db, tables := range cat.Databases {
+		for _, t := range tables {
+			for i, c := range t.Columns {
+				if set[latin1.Column{DB: db, Table: t.Name, Column: c.Name}] {
+					t.Columns[i].CharacterSet = "utf8mb4"
+				}
+			}
+		}
+	}
+}
+
+// markLatin1 returns cols with Latin1AsUTF8 set on the columns of table in set. The
+// slice is the catalog's, which later reads share, so it is copied when something
+// changes; a table without a marked column gets cols back as it is.
+func markLatin1(set map[latin1.Column]bool, db, table string, cols []sqlvalue.Column) []sqlvalue.Column {
+	if len(set) == 0 {
+		return cols
+	}
+	var out []sqlvalue.Column
+	for i, c := range cols {
+		if !set[latin1.Column{DB: db, Table: table, Column: c.Name}] {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(cols)
+		}
+		out[i].Latin1AsUTF8 = true
+		// The masks decide what a column may hold from its character set, and the
+		// value they get is UTF-8 text.
+		out[i].CharacterSet = "utf8mb4"
+	}
+	if out == nil {
+		return cols
+	}
+	return out
 }
 
 // DefaultSortMemory is the SortMemory used when none is set.
@@ -174,6 +231,11 @@ func Run(ctx context.Context, opt Options) (err error) {
 	} else if opt.Data != (datafile.Options{}) || opt.KeepDefiner || opt.SQLSecurityInvoker {
 		return errors.New("Options.Data, Options.KeepDefiner and Options.SQLSecurityInvoker configure the default writer and cannot be combined with Options.Writer")
 	}
+	// A value read as UTF-8 under a column that stays latin1 turns into "?" on
+	// restore (design 14), so MySQL output waits for the schema rewrite (B-127).
+	if _, mysql := opt.Writer.(*writer.MySQL); mysql && len(latin1Specs) > 0 {
+		return errors.New("--latin1-as-utf8 with --target mysql needs the schema rewrite, which is not implemented yet")
+	}
 	// The git settings are checked before anything connects or touches OutDir: a
 	// directory that cannot hold generations is a usage error, not a dump that
 	// is written and then cannot be recorded.
@@ -214,11 +276,12 @@ func Run(ctx context.Context, opt Options) (err error) {
 			return err
 		}
 		if len(latin1Specs) > 0 {
-			// The columns are not used until they are read as UTF-8 (B-126).
-			if _, err = latin1.Resolve(latin1Specs, cat); err != nil {
+			var cols []latin1.Column
+			if cols, err = latin1.Resolve(latin1Specs, cat); err != nil {
 				return fmt.Errorf("--latin1-as-utf8: %w", err)
 			}
-			opt.Log.Warn("--latin1-as-utf8 only checks its specs in this version; the values are still dumped as they are read")
+			opt.latin1 = latin1Set(cols)
+			utf8Catalog(cat, opt.latin1)
 		}
 		if opt.Mask != nil {
 			if opt.maskPlan, err = resolveMask(opt, cat); err != nil {
@@ -798,6 +861,7 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 	start := time.Now()
 	// Before the writer sees the table and before the first row is read.
 	var err error
+	t.Columns = markLatin1(opt.latin1, db, t.Name, t.Columns)
 	if t.Mask, err = opt.maskPlan.Table(db, t.Name, t.Columns); err != nil {
 		return tableResult{}, fmt.Errorf("table %q: %w", t.Name, err)
 	}

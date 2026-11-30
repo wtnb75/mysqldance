@@ -936,7 +936,8 @@ FROM b081.t WHERE s <> CONVERT(s USING ascii)
 - 8.0。
 - `SHOW CREATE TABLE` が、テーブルの既定と同じ文字セットの列の `CHARACTER SET` を省く版（14.5）。
 - `utf8mb3` の列に入った別の文字コード、`latin1` 以外の文字セット（`latin2`、`sjis`、`cp932` など）の列に入った UTF-8。
-- `--latin1-as-utf8` の実装（コードは変えていない）。上の「【決定】」は案の決定であり、実装で変えうる。
+- `--latin1-as-utf8` の読みと値の書き（B-126、14.7 の 2）は、MySQL 8.0 / 8.4 と、PostgreSQL 14〜18（MySQL 8.4 を読み元にして復元）の統合テストで確かめた（2026-12-01）。5.7.44、5.6.51、MariaDB 10.11 は `task test:integration:mariadb` / `mysql57` / `mysql56` の全スイートを流し、latin1 のテスト（`Latin1`）は落ちなかった。ただし、どのタスクも別の既存テストが落ちて（MariaDB は `TestMaskDumpJSONPaths` など、5.7 は `TestSQLiteRoundTrip` など、5.6 は `TestStrictColumns` など。このフラグを使わないテスト）終了コードは 0 でなく、MariaDB 11.4 は 10.11 の失敗で実行されていない。そのため、これらの版は「Tested」にしない（README の「Compatibility」は変えていない）。`--target mysql` との組み合わせは、B-127 まではエラーにしている。
+- `--latin1-as-utf8` のスキーマの書き換え（14.7 の 3）の実装（コードは変えていない）。上の「【決定】」は案の決定であり、実装で変えうる。
 - 識別子（表と列の名前）に UTF-8 のバイトが入っている場合。
 
 ### 14.9 `latin1` の列に入った UTF-8 以外の文字コード（B-105）

@@ -1257,6 +1257,26 @@
   - [x] `--latin1-as-utf8` はヘルプに出ない（README にも書かない。B-126 で出す）
 - 結果: 指定の解析と照合を internal/latin1 に実装した。フラグは登録のみで、ヘルプと README には出さない（B-126 で出す）。値の読み方は変えていないので、指定しても出力は変わらず、実行時に警告を 1 行出す（B-126 で外す）。
 
+## B-126 [done|P3] `--latin1-as-utf8` で指定した列をバイト列のまま読んで書く
+- 依存: B-125
+- 概要: 設計書 14.7 の 2。指定した列を `CAST(col AS BINARY)` で読み、UTF-8 として正しければそのまま文字列として書く。不正な UTF-8 はエラーにする。`--target sqlite` と `postgres` を含む。フラグをヘルプと README に出す。
+- 仕様:
+  - 決定: `--target mysql` は、B-127（スキーマを `utf8mb4` に書き換える）が入るまで、このフラグとの組み合わせをエラーにする（「`--latin1-as-utf8` with `--target mysql` needs the schema rewrite, which is not implemented yet」の趣旨）。値だけ UTF-8 にして列を `latin1` のままにすると、復元で `?` に化けるため（設計書 14 節。B-127 の概要）。エラーは出力先に触る前に出す。B-127 がこの拒否を外す。
+  - 決定: 不正な UTF-8 のエラーは、表・列と、行のキー（`TableInfo.OrderBy` の列の値。キーがなければ、その表の何行目か）を示す。値そのものはメッセージに入れない（`--mask-rules` のエラーと同じ流儀）。
+  - 決定: `--mask-rules` は、UTF-8 に読み替えた後の値を受ける（`hash_keep_shape` などは文字単位で動くため）。キーのない表の並び（`appendSortKey`）は読み替えた後のリテラルの文字列順で、フラグの有無で並びが変わりうる（14.6）。
+  - 前提: 指定の解決は `internal/dump/dump.go` の `latin1.Resolve(latin1Specs, cat)`（`Run` の中、`snap.MaskCatalog` の直後）が返す `[]latin1.Column`（DB・表・列）。今は `_` に捨てているので、結果を `source.TableInfo` の列（`sqlvalue.Column`）に載せる欄に渡す。`Resolve` は、出力されない表（ビュー、除外、`--no-data-table`、生成列）を数えないので、読む列とずれない。
+  - 前提: 読み出しの SQL は `internal/source/rows.go` の `selectList` で組む。指定した列は `CAST(col AS BINARY)` を選ぶ（`NULL` は `NULL`）。B-233 の `hasUnassignedCodes` の列（`latin1` は一覧に無い）とは重ならない。`eachRowOf` の、値を作る所で `utf8.Valid` を調べ、`sqlvalue.NewValue` には元の列の型名と、UTF-8 のバイト列を渡す。
+  - 前提: B-125 が足した警告（`dump.go` の「`--latin1-as-utf8` only checks its specs in this version」）と、その確認のテストを外す。
+  - 前提: フラグの説明は `cmd/mysqldance/main.go` の手書きの usage に足す（`help_test.go` が、全フラグがヘルプにあることを確かめる）。
+  - 前提: 統合テストは `task test:integration`（MySQL 8.0 / 8.4）。設計書 14.2 の表（id 1 から 8）を入れる DB の作り方は 14.2 にある。5.7 / 5.6 / MariaDB は、`task test:integration:mariadb` / `mysql57` / `mysql56` で通るかを確かめ、通らない版は README の「Compatibility」を変えずに、設計書 14.8 に書く（「Tested」にしない）。
+- 受け入れ条件:
+  - [x] 14.2 の表（id 1 から 8）を入れた DB の統合テストで、`--target sqlite` と `postgres` の出力に、指定した列の値が UTF-8 の文字として出る（`postgres` は `task test:integration:postgres`）
+  - [x] 不正な UTF-8 の値は、表・列・行のキーを示すエラー（値は含まない）になり、出力先は変わらない
+  - [x] `--target mysql` と組み合わせるとエラーになり、出力先に触らない
+  - [x] 出力が決定的で、並び順と `INSERT` の区切りの扱いが 14.6 のとおりである（指定しない実行の出力は変わらない）
+  - [x] README にフラグと、サーバー側の直し方の表（14.2）を書き、ヘルプにフラグが出る
+- 結果: MySQL 8.0 / 8.4 と PostgreSQL 14〜18 で確認。5.7.44 / 5.6.51 / MariaDB 10.11 は全スイートを流したが、このフラグと関係のない既存テストが落ちたので「Tested」にしない（設計書 14.8）。--mask-rules を付けた実行と、キーが latin1 の列のとき、行は「row N」で示す。
+
 ## B-129 [done|P3] 差分の要約のための、行の比較の部品を作る
 - 概要: `--summary`（設計書 15 節）の実装の 1 つ目（15.7 の 1）。2 本の行の流れを比べて、追加と削除の数と `exact` を返す、DB に触れないパッケージを足す。行末の `,` / `;` の正規化と、窓つきの同時走査（15.4）を含む。
 - 仕様:

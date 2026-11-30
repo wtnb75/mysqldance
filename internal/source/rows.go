@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"mysqldance/internal/extsort"
 	"mysqldance/internal/mask"
@@ -140,13 +141,20 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 			return srt.Add(key, val)
 		}
 	}
+	rowNo := 0
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
 			return err
 		}
+		rowNo++
 		row := make([]sqlvalue.Value, len(t.Columns))
+		// The first column read as UTF-8 whose bytes are not (B-126), or -1.
+		badUTF8 := -1
 		for i, c := range t.Columns {
 			b := raw[cell[i]]
+			if c.Latin1AsUTF8 && b != nil && badUTF8 < 0 && !utf8.Valid(b) {
+				badUTF8 = i
+			}
 			if b != nil && isFloat[i] {
 				if b, err = sqlvalue.ExactFloat(b); err != nil {
 					return fmt.Errorf("table %s, column %s: %w", sqlvalue.QuoteIdent(t.Name),
@@ -167,6 +175,11 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 				continue
 			}
 			row[i] = sqlvalue.NewValue(c.TypeName, b, b == nil)
+		}
+		if badUTF8 >= 0 {
+			// The value is not shown; the row is named by its key (see rowName).
+			return fmt.Errorf("table %s, column %s, %s: the value is not valid UTF-8, but --latin1-as-utf8 reads the column as UTF-8",
+				sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(t.Columns[badUTF8].Name), rowName(t, row, rowNo))
 		}
 		// Before the sort, so that a row the sort holds (in memory or in a scratch
 		// file) is already masked, and so is the order it is played back in.
@@ -205,6 +218,35 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 		}
 		return fn(row)
 	})
+}
+
+// rowName names a row for an error: by the values of the key columns that are
+// read (`id`=7, or `a`=1, `b`=2), else by its position in the read ("row 3").
+// A key with a column of --latin1-as-utf8 is not shown: that column may be the
+// one whose value is not valid UTF-8, and the message never holds a value of it.
+// With a mask the key is not shown either: the error comes before the mask, and the
+// rules may be there to keep the key out of logs.
+func rowName(t TableInfo, row []sqlvalue.Value, rowNo int) string {
+	if t.Mask != nil {
+		return fmt.Sprintf("row %d", rowNo)
+	}
+	var parts []string
+	for _, k := range t.OrderBy {
+		for i, c := range t.Columns {
+			if c.Name != k {
+				continue
+			}
+			if c.Latin1AsUTF8 {
+				return fmt.Sprintf("row %d", rowNo)
+			}
+			parts = append(parts, sqlvalue.QuoteIdent(k)+"="+row[i].Literal())
+			break
+		}
+	}
+	if len(parts) == 0 || len(parts) != len(t.OrderBy) {
+		return fmt.Sprintf("row %d", rowNo)
+	}
+	return "key " + strings.Join(parts, ", ")
 }
 
 // orderByClause returns the ORDER BY clause (with a leading space) for the
@@ -254,6 +296,11 @@ func selectList(cols []sqlvalue.Column) string {
 		item := sqlvalue.QuoteIdent(c.Name)
 		if sqlvalue.IsFloat(c.TypeName) {
 			item += " * 1e0"
+		}
+		if c.Latin1AsUTF8 {
+			// The bytes as stored, which are UTF-8: the server would convert a latin1
+			// value to the connection's character set (B-126).
+			item = "CAST(" + item + " AS BINARY)"
 		}
 		q = append(q, item)
 		if hasUnassignedCodes(c.CharacterSet) {

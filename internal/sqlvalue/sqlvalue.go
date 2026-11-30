@@ -14,6 +14,9 @@ type Column struct {
 	// CharacterSet is the column's CHARACTER_SET_NAME, or "" for a column that
 	// has none (a number, a date, a binary string) or when it is not known.
 	CharacterSet string
+	// Latin1AsUTF8 (B-126) marks a latin1 column that holds UTF-8: it is read as
+	// its bytes, which must be valid UTF-8, and passed on as the string they are.
+	Latin1AsUTF8 bool
 }
 
 // Value is one cell read from the source: the column's type name, the bytes the
