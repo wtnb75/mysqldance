@@ -25,12 +25,21 @@ import (
 // constraints, foreign keys into another database, and the views that cannot
 // be converted (sqliteview.go).
 type SQLite struct {
-	data datafile.Options
+	data    datafile.Options
+	replace bool // --replace-unmappable
 }
 
 // NewSQLite returns a SQLite writer. opt controls the INSERT statements and the
 // splitting of large tables.
 func NewSQLite(opt datafile.Options) *SQLite { return &SQLite{data: opt} }
+
+// WithReplaceUnmappable sets --replace-unmappable and returns s: a value that
+// kept its original bytes (B-233) is written as "?" with a warning, instead of
+// stopping the dump (B-235).
+func (s *SQLite) WithReplaceUnmappable(replace bool) *SQLite {
+	s.replace = replace
+	return s
+}
 
 // NeedsDefs implements Writer.
 func (s *SQLite) NeedsDefs() bool { return true }
@@ -344,8 +353,9 @@ func quoteList(names []string) string {
 // rendered text of that row and the bytes since the previous cut (see
 // datafile.Write). Each file runs in one transaction, so
 // restoring a large table is not one commit per statement.
-func (s *SQLite) NewRowWriter(_ string, t source.TableInfo, open OpenFile) (RowWriter, error) {
-	rw := &sqliteRowWriter{table: t.Name, columns: t.Columns, negZero: make([]int, len(t.Columns))}
+func (s *SQLite) NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowWriter, error) {
+	rw := &sqliteRowWriter{table: t.Name, columns: t.Columns, negZero: make([]int, len(t.Columns)),
+		guard: newUnmappableGuard("sqlite", db, t, s.replace)}
 	// The type of a column does not change, so only the FLOAT / DOUBLE columns
 	// are looked at for each row.
 	var floatCols []int
@@ -356,6 +366,9 @@ func (s *SQLite) NewRowWriter(_ string, t source.TableInfo, open OpenFile) (RowW
 	}
 	rw.RowWriter = newStreamWriter(t, open, sqliteDataHeader, sqliteDataFooter, sqlvalue.QuoteIdent, s.data,
 		func(row []sqlvalue.Value) ([]string, error) {
+			if err := rw.guard.check(row); err != nil {
+				return nil, err
+			}
 			for _, i := range floatCols {
 				if i < len(row) && row[i].IsNegativeZero() {
 					rw.negZero[i]++
@@ -374,23 +387,20 @@ type sqliteRowWriter struct {
 	table   string
 	columns []sqlvalue.Column
 	negZero []int // per column
+	guard   *unmappableGuard
 }
 
 // Warnings implements Warner: one warning per column that held a -0, in column
-// order.
+// order, then those of the values replaced by --replace-unmappable.
 func (w *sqliteRowWriter) Warnings() []Warning {
 	var out []Warning
 	for i, n := range w.negZero {
 		if n == 0 {
 			continue
 		}
-		noun := "values"
-		if n == 1 {
-			noun = "value"
-		}
 		out = append(out, Warning{Table: w.table, Message: fmt.Sprintf(
 			"column %s holds %d %s of -0, which SQLite stores as 0 (a REAL column drops the sign of -0)",
-			sqlvalue.QuoteIdent(w.columns[i].Name), n, noun)})
+			sqlvalue.QuoteIdent(w.columns[i].Name), n, valueNoun(n))})
 	}
-	return out
+	return append(out, w.guard.warnings()...)
 }

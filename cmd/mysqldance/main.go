@@ -304,6 +304,12 @@ server would run into, without dumping). They count only as the first argument.
                              PostgreSQL reserves. Repeatable; SCHEMA is at most
                              63 bytes and does not start with pg_. File names
                              keep the database name
+      --replace-unmappable   with --target sqlite or postgres, write a value that
+                             has bytes its character set has no character for
+                             (cp932, sjis, ujis, gbk, big5 and others) as the "?"
+                             the server returns, with a warning per column,
+                             instead of stopping. No effect with --target mysql,
+                             which writes those bytes as hex literals
       --case-safe-names      also escape the upper-case letters of database and
                              table names in file names (A -> %41), so names that
                              differ only in case, such as Users and users, do not
@@ -419,7 +425,7 @@ server would run into, without dumping). They count only as the first argument.
 		maskRules, saltFile                                    string
 		logLevel, logFormat                                    string
 		noLock, showVersion, caseSafeNames                     bool
-		strictColumns, strictRules                             bool
+		strictColumns, strictRules, replaceUnmappable          bool
 		gitCommit, gitPush                                     bool
 		gitMessage, gitRemote                                  string
 		fileMode, dirMode                                      string
@@ -484,6 +490,7 @@ server would run into, without dumping). They count only as the first argument.
 	fs.Var(&excludeTables, "exclude-table", "")
 	fs.Var(&noDataTables, "no-data-table", "")
 	fs.Var(&pgSchemas, "pg-schema", "")
+	fs.BoolVar(&replaceUnmappable, "replace-unmappable", false, "")
 	// Not in the usage text yet: it only checks its specs until B-126 reads the
 	// values, and B-126 adds it to the usage and the README.
 	fs.Var(&latin1AsUTF8, "latin1-as-utf8", "")
@@ -683,9 +690,9 @@ server would run into, without dumping). They count only as the first argument.
 	// itself, and dump refuses both.
 	switch target {
 	case targetSQLite:
-		opt.Writer = writer.NewSQLite(data)
+		opt.Writer = writer.NewSQLite(data).WithReplaceUnmappable(replaceUnmappable)
 	case targetPostgres:
-		opt.Writer = writer.NewPostgres(data).WithSchemaNames(schemaNames)
+		opt.Writer = writer.NewPostgres(data).WithSchemaNames(schemaNames).WithReplaceUnmappable(replaceUnmappable)
 	default:
 		opt.Data = data
 		// Only the MySQL writer can keep a DEFINER: SQLite and PostgreSQL write
