@@ -44,6 +44,15 @@ type Postgres struct {
 	// schemas maps a MySQL database name to the schema it becomes, for the
 	// databases named by --pg-schema; any other database keeps its own name.
 	schemas map[string]string
+	replace bool // --replace-unmappable
+}
+
+// WithReplaceUnmappable sets --replace-unmappable and returns p: a value that
+// kept its original bytes (B-233) is written as "?" with a warning, instead of
+// stopping the dump (B-235).
+func (p *Postgres) WithReplaceUnmappable(replace bool) *Postgres {
+	p.replace = replace
+	return p
 }
 
 // NewPostgres returns a PostgreSQL writer. opt controls the INSERT statements
@@ -528,9 +537,13 @@ func (p *Postgres) NewRowWriter(db string, t source.TableInfo, open OpenFile) (R
 		}
 	}
 
+	guard := newUnmappableGuard("postgres", db, t, p.replace)
 	literal := func(row []sqlvalue.Value) ([]string, error) {
 		if len(row) != len(kinds) {
 			return nil, wrap(fmt.Errorf("a row has %d values for %d columns", len(row), len(kinds)))
+		}
+		if err := guard.check(row); err != nil {
+			return nil, err
 		}
 		out := make([]string, len(row))
 		for i, v := range row {
@@ -544,8 +557,17 @@ func (p *Postgres) NewRowWriter(db string, t source.TableInfo, open OpenFile) (R
 	}
 	header := pgSettings + pgSearchPath(p.schemaOf(db)) + "BEGIN;\n"
 	// pgQuote names the table and its columns as WriteSchema created them.
-	return newStreamWriter(t, open, header, "COMMIT;\n", pgQuote, p.data, literal), nil
+	return &pgRowWriter{RowWriter: newStreamWriter(t, open, header, "COMMIT;\n", pgQuote, p.data, literal), guard: guard}, nil
 }
+
+// pgRowWriter reports the values --replace-unmappable replaced (B-235).
+type pgRowWriter struct {
+	RowWriter
+	guard *unmappableGuard
+}
+
+// Warnings implements Warner.
+func (w *pgRowWriter) Warnings() []Warning { return w.guard.warnings() }
 
 // pgConstraintDB is one database of the run, with its tables by name.
 type pgConstraintDB struct {

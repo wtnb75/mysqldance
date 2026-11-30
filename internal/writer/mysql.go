@@ -181,13 +181,9 @@ func (w *mysqlRowWriter) Warnings() []Warning {
 		if n == 0 {
 			continue
 		}
-		noun := "values"
-		if n == 1 {
-			noun = "value"
-		}
 		out = append(out, Warning{Table: w.table, Info: true, Message: fmt.Sprintf(
 			"column %s has %d %s with bytes that character set %s has no character for; they are written as _%s X'..' hex literals so the restore gives the bytes back",
-			sqlvalue.QuoteIdent(w.columns[i].Name), n, noun, w.charsets[i], w.charsets[i])})
+			sqlvalue.QuoteIdent(w.columns[i].Name), n, valueNoun(n), w.charsets[i], w.charsets[i])})
 	}
 	return out
 }

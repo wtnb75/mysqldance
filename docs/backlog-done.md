@@ -2043,6 +2043,23 @@
   - [x] README の出力の形式の節と、「Row order」の記述を更新する
 - 結果: `--target mysql` は、原文を持つ値を `_cp932 X8540` の形の 16 進リテラルで出す。`INFO` のログは表と列ごとに 1 件（件数つき、値なし）。`TestUnassignedCodesRoundTrip` が MySQL 8.0 / 8.4 / 5.7 / 5.6 と MariaDB 10.11 / 11.4 で通った（設計書 11 節に記録）。`Warning` に `Info` を足した。
 
+## B-235 [done|P2] `--target sqlite` / `postgres` で、往復できない値をエラーにし、置き換えを指定できるようにする
+- 依存: B-233, B-244
+- 概要: B-118 の救済の 3 つ目。文字集合つきのリテラルを書けない `--target sqlite` / `postgres` は、B-233 で生のバイト列を持つ値を見つけたら、表・列・行のキーを示してエラーで止まる（`?` にして続けない）。利用者が明示する指定で、`?`（または `U+FFFD`）に置き換えて続けられる。置き換えた件数は警告に出す。
+- 仕様:
+  - 決定: フラグは値なしの `--replace-unmappable`。付けると、原文を持つ値を、今まで書いていた `?`（サーバーが返した値のまま）で書いて続ける。`U+FFFD` への置き換えは入れない（出力が今までと変わらず、`?` で足りるため）。`--target mysql` に付けても何も変わらない（B-234 が 16 進で出す）。使い方のエラーにするか、無視するかは実装で決め、README に書く。
+  - 決定: 既定のエラーは、`table "DB.TABLE", column "COL", row key (id=..): the value has bytes that character set cp932 has no character for (the server returns "?"); --target sqlite cannot keep them. Use --target mysql, fix the data, or pass --replace-unmappable to write "?" instead` の趣旨。行のキーは `TableInfo.OrderBy` の列の値（キーがなければ、その表の何行目か）。原文のバイト列は載せない。
+  - 決定: 置き換えたときの警告は `WARN` を、DB・表・列ごとに 1 件、件数つきで出す。`--jobs` によらず表の順（B-244 の方式）。
+  - 前提: 検出は `internal/writer/sqlite.go` と `postgres.go` の `Write`（行の値の変換）で、`sqlvalue.Value.Original()` の `ok` を見る。エラーは `writeTable`（`internal/dump/dump.go`）の `writeErr` の経路に載り、一時ファイルは commit まで最終のパスに現れない（README の「Failure handling」の 2 つ目。「出力先に触る前」はこの意味）。
+  - 前提: `--mask-rules` が値を作り直した列は原文を持たないので、エラーにも置き換えにもならない。
+  - 前提: フラグは `cmd/mysqldance/main.go` の usage に足す（`help_test.go`）。PostgreSQL の確認は `task test:integration:postgres`（14〜18）。
+- 受け入れ条件:
+  - [x] 既定はエラーになり、表・列・行のキーを示し、出力先は変わらない（単体テストと、`task test:integration:postgres`）
+  - [x] `--replace-unmappable` を付けると `?` で書いて続き、件数が `WARN`（DB・表・列・件数。値を含まない）に出る。`--jobs` によらず同じ順
+  - [x] 原文を持たない行（割り当てのある値、本物の `?`）の出力は変わらない
+  - [x] README の「Failure handling」節と、フラグの表を更新する
+- 結果: `--replace-unmappable` を足した。`--target sqlite` / `postgres` は、原文を持つ値で表・列・行のキーを示してエラーになり、フラグで `?` に置き換えて続ける（DB・表・列ごとに WARN 1 件、件数つき）。`task test:integration` と `task test:integration:postgres`（14〜18）で確認した。
+
 ## B-244 [done|P2] `--jobs` で、書き出しの警告を表の順に出す
 - 概要: `--jobs` が 2 以上のとき、`writeTable` が出す書き出しの警告（`writer.Warner`、例: sqlite の `-0`）と「table dumped」の行は、表が終わった順に出る。B-137 で読む順を推定行数の降順にしたので、この順序は推定行数で変わる。`jobs_determinism_test.go` は警告の順序が `--jobs 1` と一致することを求めているが、統合テストなので単体テストでは確かめられない。`writeTables` の後で、警告を表の順に出す。
 - 仕様:

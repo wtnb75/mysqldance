@@ -2017,3 +2017,24 @@
 - 却下の理由: 失敗のシナリオが推測のみ。`writer.Warner` の契約は「`Close` の後に尋ねる。警告はデータだけで決まる」で、`Warnings()` を呼ぶ位置は B-244 の前と同じ（`Close` の後、最後の失敗の点の後）。行の書き手は表ごとに作られ（`NewRowWriter`）、MySQL・SQLite・PostgreSQL のどれも表をまたぐ領域を持たない。
 - 初出: B-244
 - 再出: 0
+
+## R-282 往復できない値のエラーが、行のキーの値を出力する
+- 対象: internal/writer/unmappable.go の `unmappableGuard.rowName`
+- 指摘: 主キーがメールアドレスなどの個人情報のとき、エラー（とログ）にキーの値が出る。
+- 却下の理由: 確定した仕様の決定。B-235 は「行のキーは `TableInfo.OrderBy` の列の値」を出し、載せないのは原文のバイト列だけと決めている。キーが無ければ行番号にする。値を載せないのは警告（件数だけ）で、エラーは利用者が行を探すために値を要る。長さは `maxKeyBytes` で切る。
+- 初出: B-235
+- 再出: 0
+
+## R-283 `--mask-rules` が作り直した値は、`--target sqlite` / `postgres` でエラーにも警告にもならない
+- 対象: internal/writer/unmappable.go の `unmappableGuard.check`、README の Value formats
+- 指摘: マスクで原文を失った値は、検出を素通りして `?` で書かれる。
+- 却下の理由: B-235 の確定した前提「`--mask-rules` が値を作り直した列は原文を持たないので、エラーにも置き換えにもならない」。マスクした値は元のバイト列ではなく、`?` は失われた情報ではない。README の Value formats にも書いてある。
+- 初出: B-235
+- 再出: 0
+
+## R-284 `unmappableGuard.check` が、行を描画する前に置き換えの件数を数える
+- 対象: internal/writer/unmappable.go の `unmappableGuard.check`（`g.counts[i]++`）
+- 指摘: 同じ行を後の列の `PostgresLiteral` が拒むと、件数だけが残って多くなる。
+- 却下の理由: 行のエラーは `writeTable` の `writeErr` でその表の書き出しを止め、`tableResult` を返さない。警告は成功した表の `tableResult.warnings` からだけ `writeTables` が出す（`internal/dump/dump.go`）ので、数え過ぎた件数がログに出る経路が無い。行のエラーのあとで書き出しを続ける呼び出しも無い。
+- 初出: B-235
+- 再出: 0

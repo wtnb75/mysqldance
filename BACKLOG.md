@@ -504,22 +504,6 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。読み込みの回数を測り、効果があるかを先に確かめる
 
-## B-235 [ready|P2] `--target sqlite` / `postgres` で、往復できない値をエラーにし、置き換えを指定できるようにする
-- 依存: B-233, B-244
-- 概要: B-118 の救済の 3 つ目。文字集合つきのリテラルを書けない `--target sqlite` / `postgres` は、B-233 で生のバイト列を持つ値を見つけたら、表・列・行のキーを示してエラーで止まる（`?` にして続けない）。利用者が明示する指定で、`?`（または `U+FFFD`）に置き換えて続けられる。置き換えた件数は警告に出す。
-- 仕様:
-  - 決定: フラグは値なしの `--replace-unmappable`。付けると、原文を持つ値を、今まで書いていた `?`（サーバーが返した値のまま）で書いて続ける。`U+FFFD` への置き換えは入れない（出力が今までと変わらず、`?` で足りるため）。`--target mysql` に付けても何も変わらない（B-234 が 16 進で出す）。使い方のエラーにするか、無視するかは実装で決め、README に書く。
-  - 決定: 既定のエラーは、`table "DB.TABLE", column "COL", row key (id=..): the value has bytes that character set cp932 has no character for (the server returns "?"); --target sqlite cannot keep them. Use --target mysql, fix the data, or pass --replace-unmappable to write "?" instead` の趣旨。行のキーは `TableInfo.OrderBy` の列の値（キーがなければ、その表の何行目か）。原文のバイト列は載せない。
-  - 決定: 置き換えたときの警告は `WARN` を、DB・表・列ごとに 1 件、件数つきで出す。`--jobs` によらず表の順（B-244 の方式）。
-  - 前提: 検出は `internal/writer/sqlite.go` と `postgres.go` の `Write`（行の値の変換）で、`sqlvalue.Value.Original()` の `ok` を見る。エラーは `writeTable`（`internal/dump/dump.go`）の `writeErr` の経路に載り、一時ファイルは commit まで最終のパスに現れない（README の「Failure handling」の 2 つ目。「出力先に触る前」はこの意味）。
-  - 前提: `--mask-rules` が値を作り直した列は原文を持たないので、エラーにも置き換えにもならない。
-  - 前提: フラグは `cmd/mysqldance/main.go` の usage に足す（`help_test.go`）。PostgreSQL の確認は `task test:integration:postgres`（14〜18）。
-- 受け入れ条件:
-  - [ ] 既定はエラーになり、表・列・行のキーを示し、出力先は変わらない（単体テストと、`task test:integration:postgres`）
-  - [ ] `--replace-unmappable` を付けると `?` で書いて続き、件数が `WARN`（DB・表・列・件数。値を含まない）に出る。`--jobs` によらず同じ順
-  - [ ] 原文を持たない行（割り当てのある値、本物の `?`）の出力は変わらない
-  - [ ] README の「Failure handling」節と、フラグの表を更新する
-
 ## B-236 [todo|P3] `mysqldance check` に、文字集合に割り当てのない符号の検出（C17）を足す
 - 依存: B-248
 - 概要: B-118 の救済の 4 つ目。設計書 11 節の往復の比較で、割り当てのない符号を持つ列を、表・列ごとの件数で挙げる（1 回の走査で列ごとの `SUM`。4,000,000 行 × 3 列で約 3.5 秒）。ダンプが自動で救済すること（B-234）と、`--target sqlite` / `postgres` で止まる表（B-235）を併せて知らせる。
@@ -765,4 +749,5 @@
 ## B-226 [done|P3] git 世代: 第 1 段階の最終レビューで先送りした 5 点を直す
 ## B-233 [done|P2] 文字集合に割り当てのない符号の値を、読み出しで生のバイト列として持つ
 ## B-234 [done|P2] `--target mysql` で、往復できない値を文字集合つきの 16 進リテラルで出力する
+## B-235 [done|P2] `--target sqlite` / `postgres` で、往復できない値をエラーにし、置き換えを指定できるようにする
 ## B-244 [done|P2] `--jobs` で、書き出しの警告を表の順に出す

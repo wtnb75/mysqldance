@@ -16,6 +16,7 @@ import (
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/dump"
 	"mysqldance/internal/source"
+	"mysqldance/internal/sqlvalue"
 	"mysqldance/internal/writer"
 )
 
@@ -326,6 +327,43 @@ func TestParseArgsPGSchema(t *testing.T) {
 		t.Errorf("the schema name was not applied:\n%s", b.String())
 	}
 }
+
+// --replace-unmappable reaches the SQLite and PostgreSQL writers: without it a
+// value that kept its original bytes stops the dump, with it the row is written
+// (B-235). With --target mysql it is accepted and does nothing.
+func TestParseArgsReplaceUnmappable(t *testing.T) {
+	lost := sqlvalue.NewValueWithOriginal("VARCHAR", []byte("?"), "cp932", []byte{0x85, 0x40})
+	tbl := source.TableInfo{Name: "t", Columns: []sqlvalue.Column{{Name: "a", TypeName: "VARCHAR"}}}
+	open := func() (io.WriteCloser, error) { return nopCloser{io.Discard}, nil }
+	for _, replace := range []bool{false, true} {
+		args := []string{"--target", "sqlite", "-o", "out", "db1"}
+		if replace {
+			args = append([]string{"--replace-unmappable"}, args...)
+		}
+		got, err := parseArgs(args, noEnv)
+		if err != nil {
+			t.Fatalf("parseArgs %v: %v", args, err)
+		}
+		rw, err := got.Writer.NewRowWriter("db1", tbl, open)
+		if err != nil {
+			t.Fatal(err)
+		}
+		werr := rw.Write([]sqlvalue.Value{lost})
+		if replace && werr != nil {
+			t.Errorf("with --replace-unmappable: %v", werr)
+		}
+		if !replace && werr == nil {
+			t.Errorf("without --replace-unmappable the row was written")
+		}
+	}
+	if _, err := parseArgs([]string{"--replace-unmappable", "-o", "out", "db1"}, noEnv); err != nil {
+		t.Errorf("--replace-unmappable with --target mysql: %v", err)
+	}
+}
+
+type nopCloser struct{ io.Writer }
+
+func (nopCloser) Close() error { return nil }
 
 func TestParseArgsPGSchemaUsageErrors(t *testing.T) {
 	long := strings.Repeat("x", 64)
