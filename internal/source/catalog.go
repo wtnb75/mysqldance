@@ -106,9 +106,11 @@ func tableTypeFindings(rows []tableRow) []finding.Finding {
 
 type columnRow struct {
 	name, dataType, columnType string
-	nullable                   bool
-	generated                  bool
-	invisible                  bool
+	// charset is CHARACTER_SET_NAME, "" for a column that has none.
+	charset   string
+	nullable  bool
+	generated bool
+	invisible bool
 }
 
 func (s *Snapshot) listColumns(ctx context.Context) (map[string][]columnRow, error) {
@@ -121,9 +123,11 @@ func (s *Snapshot) listColumns(ctx context.Context) (map[string][]columnRow, err
 	for rows.Next() {
 		var table, nullable, extra string
 		var c columnRow
-		if err := rows.Scan(&table, &c.name, &c.dataType, &c.columnType, &nullable, &extra); err != nil {
+		var charset sql.NullString
+		if err := rows.Scan(&table, &c.name, &c.dataType, &c.columnType, &nullable, &extra, &charset); err != nil {
 			return nil, err
 		}
+		c.charset = charset.String
 		c.nullable = nullable == "YES"
 		// Match the exact markers: expression defaults show up as
 		// DEFAULT_GENERATED and are ordinary columns.
@@ -330,12 +334,20 @@ func (s *Snapshot) tableColumns(ctx context.Context, table string, cols []column
 		names = append(names, c.name)
 		name, ok := catalogTypeName(c.dataType, c.columnType)
 		mapped = mapped && ok
-		out = append(out, sqlvalue.Column{Name: c.name, TypeName: name})
+		out = append(out, sqlvalue.Column{Name: c.name, TypeName: name, CharacterSet: c.charset})
 	}
 	if mapped {
 		return out, nil
 	}
-	return s.columnTypes(ctx, table, names)
+	typed, err := s.columnTypes(ctx, table, names)
+	if err != nil {
+		return nil, err
+	}
+	// The driver does not know the character sets: they stay the catalog's.
+	for i := range typed {
+		typed[i].CharacterSet = out[i].CharacterSet
+	}
+	return typed, nil
 }
 
 // keyTypes returns the DATA_TYPE of each key column, in key order.

@@ -1,0 +1,48 @@
+package source
+
+import (
+	"strings"
+
+	"mysqldance/internal/sqlvalue"
+)
+
+// unassignedCodeCharsets are the character sets that have codes utf8mb4 cannot
+// give back, so a value in one of them may read as "?" (or U+FFFD, or NULL) and
+// lose its bytes (B-118, B-233). The list is fixed: it was found by converting
+// every 1-, 2- and 3-byte code of each character set of MySQL 8.4 (and the
+// 4-byte codes of gb18030) to utf8mb4 and back, and keeping the ones where some
+// code did not return as itself. The result and the method are in section 11 of
+// the design document. A character set that is not here (latin1, the utf8 family,
+// binary and so on) came back clean on MySQL 8.4, so its columns are read as they
+// were. The list was derived on MySQL 8.4 only; the query it adds was run on 8.0,
+// MariaDB 10.11 and 11.4, and MySQL 5.7 and 5.6 (the same section), but their own
+// tables of codes were not compared, so a character set that has holes only on
+// one of them is not here.
+var unassignedCodeCharsets = map[string]bool{
+	"armscii8": true, "big5": true, "cp1250": true, "cp1251": true, "cp1256": true,
+	"cp1257": true, "cp932": true, "dec8": true, "eucjpms": true, "euckr": true,
+	"gb18030": true, "gb2312": true, "gbk": true, "geostd8": true, "greek": true,
+	"hebrew": true, "hp8": true, "sjis": true, "swe7": true, "tis620": true,
+	"ucs2": true, "ujis": true,
+}
+
+// hasUnassignedCodes reports whether a column of the character set may hold a
+// value that utf8mb4 cannot give back. The name is as information_schema gives it.
+func hasUnassignedCodes(charset string) bool {
+	return unassignedCodeCharsets[strings.ToLower(charset)]
+}
+
+// rawCheckSelect returns the select item that reads the original bytes of c, a
+// column whose character set has unassigned codes, when the value does not
+// survive the trip to utf8mb4 and back, and NULL when it does (or when the value
+// is NULL). The comparison uses the _bin collation: it pads with spaces, but the
+// trip never changes only the trailing spaces, so it hides no loss (R-270). A
+// conversion that gives NULL (a code the character set cannot convert at all)
+// does not equal the value either. The character set name is one of the fixed
+// list, not user input.
+func rawCheckSelect(c sqlvalue.Column) string {
+	q := sqlvalue.QuoteIdent(c.Name)
+	cs := strings.ToLower(c.CharacterSet)
+	return "CASE WHEN CONVERT(CONVERT(" + q + " USING utf8mb4) USING " + cs + ") COLLATE " + cs + "_bin = " +
+		q + " COLLATE " + cs + "_bin THEN NULL ELSE HEX(CAST(" + q + " AS BINARY)) END"
+}
