@@ -1865,3 +1865,83 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - MySQL 8.4 の `SHOW CREATE VIEW` だけを見た。MySQL 8.0 / 5.7 / 5.6 と MariaDB の出力（括弧、`CASE`、別名）が同じ形かは確かめていない。
 - 形の網羅: サブクエリの中、`WITH ROLLUP`、ウィンドウ関数、`DISTINCT`、`GROUP BY` の別名と位置の指定は見ていない。型が要る形（x 系）も一部だけ。
 - 実機の確認に使ったスクリプトはリポジトリに入れていない（コードを変えない項目のため）。再現は、21.1 の表と、21.3 の形（MySQL の `SHOW CREATE VIEW` の本文を `"` に直したもの）を `CREATE VIEW` に流せばよい。
+
+## 22. MySQL 向けのデータファイルをトランザクションで包む効果（B-136）
+
+確認日: 2026-11-30。コードは変えていない。PostgreSQL と SQLite 向けのデータファイルは `BEGIN;` / `COMMIT;` で包むが、MySQL 向けは包まないので、復元では `INSERT` 1 文ごとに commit される。包むと復元が速くなるかを実機で測り、**包むと復元は約 2.8 倍速くなる**ことを確かめた。実装は別の項目にする（22.7）。
+
+### 22.1 確かめ方
+
+- サーバー: MySQL 8.4.13（`mysql:8.4`、`--character-set-server=utf8mb4`）。`innodb_flush_log_at_trx_commit=1`、`sync_binlog=1`、`log_bin=1`（8.4 の既定のまま。設定は変えていない）、`innodb_buffer_pool_size=128MB`。Docker は OrbStack（8 CPU、メモリ 8GB、overlay2）。
+- データ: `task sample:big ROWS=1000000 ROWSIZE=short` で作った `sample_big.int_short`（`BIGINT` の主キー、`INT`、`VARCHAR(32)` の 3 列、100 万行）。`--target mysql` でダンプした `sample_big.10-data.int_short.sql` は 27,698,971 バイト、`INSERT` は 1001 文（1 文に約 1000 行）。
+- 「今の形」はダンプしたまま。「包んだ形」は、ダンプしたファイルを手で書き換えて作った（コードは変えていない）。
+  - **B（`START TRANSACTION`）**: 最初の `INSERT INTO` の前に `START TRANSACTION;` を、末尾に `COMMIT;` を足す。
+  - **C（`SET autocommit=0`）**: 最初の `INSERT INTO` の前に `SET autocommit=0;` を、末尾に `COMMIT;` を足す。
+- 復元: 同じコンテナで、毎回 `DROP DATABASE sample_big` → スキーマファイルを流す（測らない）→ データファイルを `docker exec -i <container> mysql -uroot ... < file` で流す、の時間だけを測った。**各 3 回**、A → B → C の順を 3 周した。終わるたびに `COUNT(*)` が 1000000 であることを確かめた。
+
+### 22.2 復元の時間（`mysql` クライアント）
+
+| 形 | 3 回の時間（秒） | 中央値 | 最小 | 最大 |
+| --- | --- | --- | --- | --- |
+| A: 今の形（包まない） | 8.21、8.10、7.74 | **8.10 s** | 7.74 | 8.21 |
+| B: `START TRANSACTION;` と `COMMIT;` | 3.31、2.90、2.92 | **2.92 s** | 2.90 | 3.31 |
+| C: `SET autocommit=0;` と `COMMIT;` | 3.00、2.95、2.94 | **2.95 s** | 2.94 | 3.00 |
+
+- 包むと 8.10 s → 2.92 s（中央値で **約 2.8 倍速い**）。B と C に差は無い（0.03 s。ばらつきの範囲）。
+- 遅い理由は、`log_bin=1` と `innodb_flush_log_at_trx_commit=1` で、commit のたびに redo log とバイナリログの fsync が起きるため（1001 回）と考えられる。**fsync の回数が原因かは確かめていない**（`innodb_flush_log_at_trx_commit=2` や `skip-log-bin` での比較はしていない。この項目は既定値での比較だけ）。
+- 絶対値は、この環境（OrbStack、ホストのディスク）のもの。比に意味がある。fsync が速い環境（NVMe に直接マウント、tmpfs など）では差が小さくなりうる。
+
+### 22.3 `docker-entrypoint-initdb.d` と `mysql` クライアントの復元
+
+- どちらの形も、100 万行が復元できた（`COUNT(*) = 1000000`）。
+  - `mysql` クライアント: A、B、C すべて 100 万行（22.2 の各回で確認）。
+  - `docker-entrypoint-initdb.d`: `docker create` した空の `mysql:8.4` に `docker cp` で `sample_big.00-schema.sql` と、A または B のデータファイルを `/docker-entrypoint-initdb.d/` に置き、`docker start` した。どちらも終了コード 0 で起動し、100 万行が入っていた。C はこの経路では試していない（B と同じ働きのため）。
+- 起動から接続できるまでの時間は、A が 15.7 s、B が 9.5 s（**1 回ずつ**。サーバーの初期化を含むので中央値は取っていない。傾向を見るだけの値）。
+
+### 22.4 途中で文が失敗したとき
+
+100 万行の表のデータファイルの、500 番目の `INSERT` のあとに、主キーが重複する 1 文（`INSERT INTO int_short VALUES (1,0,'dup');`）を足して流した（`mysql` クライアントは `--force` なし。エラーで止まる）。
+
+| 形 | クライアントの終了コード | 残った行 |
+| --- | --- | --- |
+| A: 今の形 | 1（`ERROR 1062 ... Duplicate entry '1'`） | **508,807 行**（失敗した文より前の `INSERT` が commit 済み） |
+| B: `START TRANSACTION;` と `COMMIT;` | 1（同じエラー） | **0 行**（接続が切れて、開いていたトランザクションが rollback された） |
+
+- `docker-entrypoint-initdb.d` では、どちらも同じ `ERROR 1062` でコンテナが終了コード 1 で終わる（初期化に失敗する）。コンテナは使えないので、残る行の違いは実際には見えない（クライアントの結果と同じになる）。
+- **包むと、1 ファイルが全部入るか、何も入らないかになる**（InnoDB の表のとき）。今の形は、途中までが入った状態で止まる。
+
+### 22.5 非 InnoDB の表
+
+InnoDB の表 `inno` と MyISAM の表 `myi` を作り、同じ列の主キーの重複で 5 文目が失敗する 6 文を流した（`mysql` クライアント）。
+
+| 形 | `inno` の行 | `myi` の行 |
+| --- | --- | --- |
+| 包まない | 3 | 3 |
+| 包む | **0**（rollback された） | **3**（rollback されない） |
+
+- **MyISAM の表は、包んでも rollback されない**。失敗したときの残り方が InnoDB と違う（失敗までの行が残る）。包む場合の「全部入るか、何も入らないか」は InnoDB の表だけの保証で、MyISAM などの表には当てはまらない。
+- 失敗したとき、クライアントは `ROLLBACK` を送らず接続を切る。サーバー側の暗黙の rollback で `inno` は 0 行になった（上の表）。
+- データファイルには DDL を入れていない（スキーマは別のファイル）ので、トランザクションの途中で暗黙の commit は起きない。
+
+### 22.6 包む場合の形（案）
+
+- **`START TRANSACTION;` と `COMMIT;` を使う**。`SET autocommit=0;` と速さは同じ（22.2）。`SET autocommit=0` は、`COMMIT;` のあとも、同じ接続でそのあとに流れるファイルの `autocommit` を 0 のままにする（`cat a.sql b.sql | mysql` のように 1 接続で複数のファイルを流す使い方のとき、後ろのファイルが commit されずに終わりうる）。**これは測っていない。仕様から考えたこと**。`START TRANSACTION` は `COMMIT` で閉じるので、接続の状態を残さない。
+- 位置: ヘッダの `SET` と `USE` のあと、最初の `INSERT` の前に `START TRANSACTION;`、最後の `INSERT` の後ろに `COMMIT;`。PostgreSQL 向けの `BEGIN;` / `COMMIT;`（`internal/writer/postgres.go`）と同じ並び。
+- **決定性・差分の局所性への影響**: `INSERT` の区切りは行の内容のハッシュで決めるので、`START TRANSACTION;` / `COMMIT;` で変わらない。変わるのは各データファイルに 2 行が足されることだけで、**実装後の最初のダンプは全データファイルに 2 行の差分が出る**（行の差分ではないが、全ファイルに出る）。
+- 1 ファイルが 1 つのトランザクションになるので、大きい表では undo log とバイナリログのトランザクションが大きくなる。27MB（100 万行）では問題は見えなかったが、**これより大きい表は測っていない**。レプリカのあるサーバーへの復元では、1 つの大きいトランザクションがレプリケーションの遅れになりうる（**測っていない。推測**）。
+- 採るなら、MySQL 向けのデータファイルを包むのは `--target mysql` のときだけ。SQLite・PostgreSQL 向けは今のまま。
+
+### 22.7 結論と、実装の別項目
+
+- **包む価値がある**: 既定のサーバーの設定で、100 万行の復元が 8.10 s → 2.92 s。失敗時は、InnoDB の表では何も残らない（22.4）。
+- 欠点は、初回に全データファイルの差分が出ることと、非 InnoDB の表は rollback されないこと（22.5）。後者は今の形でも同じ（部分的に残る）ので、悪化はしない。
+- 実装は別の項目にする（`BACKLOG.md`）。実装のときに README の出力形式の節も更新する。
+
+### 22.8 確認していないこと
+
+- MySQL 8.0、5.7、5.6、MariaDB。8.4.13 だけを測った。5.6 / 5.7 は `START TRANSACTION` を使えるが、速さは測っていない。
+- `innodb_flush_log_at_trx_commit=2`、`sync_binlog=0`、`skip-log-bin` などの設定。既定値だけを見た。
+- 100 万行（約 27MB）より大きい表、行が大きい表（BLOB の `int_large` など）。包んだときの undo log、バイナリログ、メモリの大きさ。
+- `str_short`（`CHAR(32)` の主キー、順序がばらばらの挿入）と `nokey_short`（主キー無し）。`int_short` だけを測った。主キーが挿入順でない表では、commit の回数のほかに、ページ分割の費用があるので、比が変わりうる。
+- 複数の接続での並列の復元、外部キーがある表（`FOREIGN_KEY_CHECKS=0` のまま）。
+- 実機の確認に使ったスクリプトはリポジトリに入れていない（コードを変えない項目のため）。再現は、`task sample:big ROWS=1000000 ROWSIZE=short`、`--target mysql` でのダンプ、22.1 の書き換え（最初の `INSERT INTO` の前と末尾に足す）、空の `mysql:8.4` に `docker exec -i ... mysql < file` で流す、の順。
