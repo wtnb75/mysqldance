@@ -600,6 +600,13 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。5.7 で skip させるのか、直すのか、PostgreSQL のテストを自分のデータベースだけで比べるように直すのかを決める
 
+## B-241 [todo|P3] `mysqldance check` が読み取りだけであることを、サーバーの `Com_*` カウンタで確かめる
+- 依存: B-122
+- 概要: 設計書 13.6 の 4。B-122 は、送った文を記録して許可リストと照らすところまで（13.6 の 1 と 3）を入れた。検査の終わりに同じセッションの `SHOW SESSION STATUS LIKE 'Com_%'` を読み、`Com_flush`、`Com_lock_tables`、`Com_insert`、`Com_update`、`Com_delete`、`Com_create_*`、`Com_drop_*`、`Com_alter_*`、`Com_grant` などが 0 であることを、統合テストで確かめる。記録のラッパーが見落とした文を、サーバーの数え方で捕まえる。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。`Inspect` が最後に読むのか、テスト用の接続の差し込み口で読むのか（本番の `check` は `SHOW SESSION STATUS` を足さない方がよいか）、数える `Com_*` の一覧、版ごとの違い（5.6 と MariaDB）を決める
+  - [ ] 統合テストが、`check` の検査の終わりに `Com_*` の書き込み・ロック・DDL の系統が 0 であることを確かめる（`task test:integration`）
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
