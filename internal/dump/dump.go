@@ -502,7 +502,7 @@ func dumpDB(ctx context.Context, opt Options, snap *source.Snapshot, db string, 
 	}); err != nil {
 		return schema, err
 	}
-	if err := writeTables(ctx, opt, snap, db, schema.Tables, plan, seen, st, tot); err != nil {
+	if err := writeTables(ctx, opt, snap.Readers(), db, schema.Tables, plan, seen, st, tot); err != nil {
 		return schema, err
 	}
 	return schema, writeExtraFiles(opt, schema, plan, st)
@@ -667,10 +667,9 @@ func extraFiles(wr writer.Writer, schema writer.Schema, plan *naming.Plan) []ext
 // largest estimate first (readOrder). Whatever order they start or finish in,
 // the output is the same: file contents depend on the table alone, and the
 // checks below run in table order.
-func writeTables(ctx context.Context, opt Options, snap *source.Snapshot, db string, tables []source.TableInfo, plan *naming.Plan, seen map[string]string, st *stage, tot *dbTotals) error {
+func writeTables[R rowSource](ctx context.Context, opt Options, readers []R, db string, tables []source.TableInfo, plan *naming.Plan, seen map[string]string, st *stage, tot *dbTotals) error {
 	results := make([]tableResult, len(tables))
-	readers := snap.Readers()
-	errs := eachTable(ctx, readers, readOrder(tables, len(readers)), func(ctx context.Context, r *source.Snapshot, i int) error {
+	errs := eachTable(ctx, readers, readOrder(tables, len(readers)), func(ctx context.Context, r R, i int) error {
 		var err error
 		results[i], err = writeTable(ctx, opt, r, plan, db, tables[i], st)
 		return err
@@ -688,12 +687,6 @@ func writeTables(ctx context.Context, opt Options, snap *source.Snapshot, db str
 		tot.files += len(names)
 		tot.rows += results[i].rows
 		tot.bytes += results[i].bytes
-		// The final names are known only now; say what is shortened for the
-		// files that are written (a part number can shorten the table part
-		// further than it is for a single file).
-		if plan.TableShortened(t.Name, len(names)) {
-			warnTableShortened(opt.Log, db, t.Name, plan.EscapedTable(t.Name), plan.TableComponent(t.Name, len(names)))
-		}
 		if len(names) <= 1 {
 			continue
 		}
@@ -702,6 +695,22 @@ func writeTables(ctx context.Context, opt Options, snap *source.Snapshot, db str
 			if err := claim(seen, n, fmt.Sprintf("table %q of database %q", t.Name, db)); err != nil {
 				return err
 			}
+		}
+	}
+	// Nothing below can fail inside writeTables. The tables finish in any order,
+	// so the warnings of the writer are logged here, in table order, and only for
+	// a database that got this far (a failed table or a name clash is reported by
+	// its error alone, R-280). A later step (another database, the commit) can
+	// still fail the run, as it could for the warnings logged before (R-055).
+	for i, t := range tables {
+		for _, w := range results[i].warnings {
+			logWarning(opt.Log, db, w)
+		}
+		// The final names are known only now; say what is shortened for the
+		// files that are written (a part number can shorten the table part
+		// further than it is for a single file).
+		if n := len(results[i].names); plan.TableShortened(t.Name, n) {
+			warnTableShortened(opt.Log, db, t.Name, plan.EscapedTable(t.Name), plan.TableComponent(t.Name, n))
 		}
 	}
 	return nil
@@ -748,11 +757,13 @@ type rowSource interface {
 }
 
 // tableResult is what writeTable wrote for a table: the final names of its data
-// files (without the directory), the rows, and the bytes of the files.
+// files (without the directory), the rows, the bytes of the files, and what the
+// writer could not carry over (logged by writeTables, in table order).
 type tableResult struct {
-	names []string
-	rows  int64
-	bytes int64
+	names    []string
+	rows     int64
+	bytes    int64
+	warnings []writer.Warning
 }
 
 // countingFile counts the bytes written to a staged data file into *n. Only
@@ -847,10 +858,9 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 	res.names = names
 	finished = true
 	// After the last failure point, so a table that is not output is not reported.
+	// They are logged by writeTables, in table order, once every table of the database is written.
 	if w, ok := rw.(writer.Warner); ok {
-		for _, warning := range w.Warnings() {
-			logWarning(opt.Log, db, warning)
-		}
+		res.warnings = w.Warnings()
 	}
 	// Progress, not a result: the files are staged and the run can still fail
 	// before the commit (R-174).
@@ -907,7 +917,7 @@ func readCost(t source.TableInfo) int64 {
 // order is a permutation of [0, len(order))). After the first failure no new
 // call starts and ctx is canceled for the running ones. It returns when all
 // goroutines are done, so the readers are free again.
-func eachTable(ctx context.Context, readers []*source.Snapshot, order []int, fn func(ctx context.Context, r *source.Snapshot, i int) error) []error {
+func eachTable[R any](ctx context.Context, readers []R, order []int, fn func(ctx context.Context, r R, i int) error) []error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	n := len(order)
