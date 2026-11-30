@@ -100,6 +100,32 @@ func TestValueAccessors(t *testing.T) {
 	}
 }
 
+// TestValueOriginal checks the original bytes of a value the character set could
+// not round-trip (B-233): they are an extra, the existing accessors and the
+// literal do not change, and NewValue never has any.
+func TestValueOriginal(t *testing.T) {
+	plain := NewValue("VARCHAR", []byte("?"), false)
+	if _, _, ok := plain.Original(); ok {
+		t.Error("NewValue: Original() ok = true, want false")
+	}
+
+	orig := []byte{0x85, 0x40}
+	v := NewValueWithOriginal("VARCHAR", []byte("?"), "cp932", orig)
+	got, cs, ok := v.Original()
+	if !ok || cs != "cp932" || string(got) != "\x85\x40" {
+		t.Errorf("Original() = %x, %q, %v; want 8540, cp932, true", got, cs, ok)
+	}
+	// Everything else is the value read as utf8mb4.
+	if v.Type() != "VARCHAR" || string(v.Bytes()) != "?" || v.IsNull() || v.Literal() != "'?'" {
+		t.Errorf("type %q bytes %q null %v literal %q changed", v.Type(), v.Bytes(), v.IsNull(), v.Literal())
+	}
+	// The value keeps its own copy, as NewValue does.
+	orig[0] = 0
+	if got, _, _ := v.Original(); got[0] != 0x85 {
+		t.Errorf("Original() changed with the source buffer: %x", got)
+	}
+}
+
 func TestQuoteIdent(t *testing.T) {
 	tests := map[string]string{
 		"t":     "`t`",

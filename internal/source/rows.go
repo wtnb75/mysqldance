@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -81,12 +82,26 @@ type rowScanner interface {
 // eachRowOf is the part of EachRow after the query: it types the rows, applies
 // t.Mask, and orders and passes them on.
 func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalue.Value) error) (err error) {
-	raw := make([]sql.RawBytes, len(t.Columns))
+	// The query of selectList returns each column, and after a column whose
+	// character set has unassigned codes, the item that reads its original bytes.
+	// check[i] is the position of that item for column i, or -1.
+	raw := make([]sql.RawBytes, 0, len(t.Columns)+2)
+	check := make([]int, len(t.Columns))
+	cell := make([]int, len(t.Columns))
+	isFloat := make([]bool, len(t.Columns))
+	for i, c := range t.Columns {
+		cell[i] = len(raw)
+		raw = append(raw, nil)
+		check[i] = -1
+		if hasUnassignedCodes(c.CharacterSet) {
+			check[i] = len(raw)
+			raw = append(raw, nil)
+		}
+		isFloat[i] = sqlvalue.IsFloat(c.TypeName)
+	}
 	dest := make([]any, len(raw))
-	isFloat := make([]bool, len(raw))
 	for i := range raw {
 		dest[i] = &raw[i]
-		isFloat[i] = sqlvalue.IsFloat(t.Columns[i].TypeName)
 	}
 
 	// The sorter of each unique index and the one that orders a table without a key
@@ -121,7 +136,7 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 			} else {
 				key = appendSortKey(key[:0], row)
 			}
-			val = encodeRow(val[:0], row)
+			val = encodeRow(val[:0], t.Columns, row)
 			return srt.Add(key, val)
 		}
 	}
@@ -129,15 +144,29 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 		if err := rows.Scan(dest...); err != nil {
 			return err
 		}
-		row := make([]sqlvalue.Value, len(raw))
-		for i, b := range raw {
+		row := make([]sqlvalue.Value, len(t.Columns))
+		for i, c := range t.Columns {
+			b := raw[cell[i]]
 			if b != nil && isFloat[i] {
 				if b, err = sqlvalue.ExactFloat(b); err != nil {
 					return fmt.Errorf("table %s, column %s: %w", sqlvalue.QuoteIdent(t.Name),
-						sqlvalue.QuoteIdent(t.Columns[i].Name), err)
+						sqlvalue.QuoteIdent(c.Name), err)
 				}
 			}
-			row[i] = sqlvalue.NewValue(t.Columns[i].TypeName, b, b == nil)
+			// A value the character set could not give back in utf8mb4 also gets
+			// its original bytes (B-233). The value itself stays what the server
+			// converted, so the output does not change.
+			if check[i] >= 0 && b != nil && raw[check[i]] != nil {
+				orig, err := hex.DecodeString(string(raw[check[i]]))
+				if err != nil {
+					// The text itself is not shown: it is the value.
+					return fmt.Errorf("table %s, column %s: the original bytes of a value are not hex",
+						sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(c.Name))
+				}
+				row[i] = sqlvalue.NewValueWithOriginal(c.TypeName, b, c.CharacterSet, orig)
+				continue
+			}
+			row[i] = sqlvalue.NewValue(c.TypeName, b, b == nil)
 		}
 		// Before the sort, so that a row the sort holds (in memory or in a scratch
 		// file) is already masked, and so is the order it is played back in.
@@ -213,12 +242,22 @@ func (s *Snapshot) qualified(name string) string {
 // `col * 1e0`: its exact value as a DOUBLE, which keeps -0 too (B-059). It does
 // not use CAST(... AS DOUBLE), which MySQL 5.7 and 8.0 before 8.0.17 lack.
 // EachRow turns that text back into the FLOAT's own notation.
+//
+// A column whose character set has unassigned codes (hasUnassignedCodes) is
+// followed by rawCheckSelect, the item that gives the original bytes of a value
+// that utf8mb4 cannot give back, and NULL for the others (B-233). The item has no
+// alias: EachRow reads the items by position, and an alias that equalled a column
+// name could be taken for it by the ORDER BY of rowsQuery.
 func selectList(cols []sqlvalue.Column) string {
-	q := make([]string, len(cols))
-	for i, c := range cols {
-		q[i] = sqlvalue.QuoteIdent(c.Name)
+	q := make([]string, 0, len(cols)+2)
+	for _, c := range cols {
+		item := sqlvalue.QuoteIdent(c.Name)
 		if sqlvalue.IsFloat(c.TypeName) {
-			q[i] += " * 1e0"
+			item += " * 1e0"
+		}
+		q = append(q, item)
+		if hasUnassignedCodes(c.CharacterSet) {
+			q = append(q, rawCheckSelect(c))
 		}
 	}
 	return strings.Join(q, ", ")

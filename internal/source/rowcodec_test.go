@@ -15,7 +15,7 @@ func TestRowCodecRoundTrip(t *testing.T) {
 		sqlvalue.NewValue("blob", []byte("\x00\xff\n'"), false), // binary
 		sqlvalue.NewValue("varchar", []byte{}, false),           // empty string, not NULL
 	}
-	got, err := decodeRow(cols, encodeRow(nil, row))
+	got, err := decodeRow(cols, encodeRow(nil, cols, row))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,13 +29,77 @@ func TestRowCodecRoundTrip(t *testing.T) {
 	}
 }
 
+// TestRowCodecKeepsOriginal checks that the original bytes of a value (B-233)
+// survive the sort's scratch file, and that a column that cannot have them (a
+// character set without unassigned codes, or none) costs no extra byte.
+func TestRowCodecKeepsOriginal(t *testing.T) {
+	cols := []sqlvalue.Column{
+		{TypeName: "VARCHAR", CharacterSet: "cp932"},
+		{TypeName: "VARCHAR", CharacterSet: "cp932"},
+		{TypeName: "VARCHAR", CharacterSet: "cp932"},
+		{TypeName: "VARCHAR", CharacterSet: "latin1"},
+		{TypeName: "INT"},
+	}
+	row := []sqlvalue.Value{
+		sqlvalue.NewValueWithOriginal("VARCHAR", []byte("a?b"), "cp932", []byte("a\x85\x40b")),
+		sqlvalue.NewValue("VARCHAR", []byte("あ"), false),
+		sqlvalue.NewValue("VARCHAR", nil, true),
+		sqlvalue.NewValue("VARCHAR", []byte("é"), false),
+		sqlvalue.NewValue("INT", []byte("7"), false),
+	}
+	got, err := decodeRow(cols, encodeRow(nil, cols, row))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range row {
+		if got[i].IsNull() != row[i].IsNull() || !slices.Equal(got[i].Bytes(), row[i].Bytes()) {
+			t.Errorf("column %d: got %+v, want %+v", i, got[i], row[i])
+		}
+		wo, wcs, wok := row[i].Original()
+		go_, gcs, gok := got[i].Original()
+		if gok != wok || gcs != wcs || !slices.Equal(go_, wo) {
+			t.Errorf("column %d: Original() = %x, %q, %v; want %x, %q, %v", i, go_, gcs, gok, wo, wcs, wok)
+		}
+	}
+
+	// Only the columns of a character set with unassigned codes carry the extra
+	// marker: the cells below are 1 + 3 (cp932, no original), 1 (NULL), 1 + 2
+	// (latin1) and 1 + 1 (INT) bytes, plus 1 marker for each cp932 cell that is
+	// not NULL, and the original of the first one.
+	plain := []sqlvalue.Value{row[1], row[2], row[3], row[4]}
+	if got, want := len(encodeRow(nil, cols[1:], plain)), (1+3+1)+1+(1+2)+(1+1); got != want {
+		t.Errorf("encoded length = %d, want %d", got, want)
+	}
+
+	enc := encodeRow(nil, cols, row)
+	for n := range len(enc) {
+		if _, err := decodeRow(cols, enc[:n]); err == nil {
+			t.Errorf("truncated to %d bytes: no error", n)
+		}
+	}
+}
+
+// TestRowCodecOriginalUsesTheColumnsCharacterSet checks that the character set of
+// a decoded original is the column's, so the encoding need not store it.
+func TestRowCodecOriginalUsesTheColumnsCharacterSet(t *testing.T) {
+	cols := []sqlvalue.Column{{TypeName: "VARCHAR", CharacterSet: "sjis"}}
+	row := []sqlvalue.Value{sqlvalue.NewValueWithOriginal("VARCHAR", []byte("?"), "sjis", []byte{0x85, 0x40})}
+	got, err := decodeRow(cols, encodeRow(nil, cols, row))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, cs, ok := got[0].Original(); !ok || cs != "sjis" || string(o) != "\x85\x40" {
+		t.Errorf("Original() = %x, %q, %v", o, cs, ok)
+	}
+}
+
 func TestRowCodecRejectsTruncated(t *testing.T) {
 	cols := []sqlvalue.Column{{TypeName: "varchar"}, {TypeName: "varchar"}}
 	row := []sqlvalue.Value{
 		sqlvalue.NewValue("varchar", []byte("hello"), false),
 		sqlvalue.NewValue("varchar", []byte("world"), false),
 	}
-	enc := encodeRow(nil, row)
+	enc := encodeRow(nil, cols, row)
 	for n := range len(enc) {
 		if _, err := decodeRow(cols, enc[:n]); err == nil {
 			t.Errorf("truncated to %d bytes: no error", n)

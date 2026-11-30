@@ -11,17 +11,28 @@ type Column struct {
 	Name string
 	// TypeName is database/sql's ColumnType.DatabaseTypeName().
 	TypeName string
+	// CharacterSet is the column's CHARACTER_SET_NAME, or "" for a column that
+	// has none (a number, a date, a binary string) or when it is not known.
+	CharacterSet string
 }
 
 // Value is one cell read from the source: the column's type name, the bytes the
 // MySQL text protocol delivered, and whether the cell is NULL. It carries no
 // dialect; Literal renders it for MySQL, and writers for other DBMSs can render
-// it their own way. The fields are private so that only NewValue builds one
-// (review ledger R-047).
+// it their own way. The fields are private so that only NewValue and
+// NewValueWithOriginal build one (review ledger R-047).
+//
+// A cell of a column whose character set has codes that utf8mb4 cannot give
+// back may also carry the original bytes and the character set (B-233). They
+// are an extra: raw stays what was read as utf8mb4, and Bytes and Literal do
+// not look at them.
 type Value struct {
 	typeName string
 	raw      []byte
 	null     bool
+	// orig and origCharset are set together, only by NewValueWithOriginal.
+	orig        []byte
+	origCharset string
 }
 
 // NewValue returns a Value holding a copy of raw, because database/sql reuses
@@ -32,6 +43,29 @@ func NewValue(typeName string, raw []byte, isNull bool) Value {
 		return Value{typeName: typeName, null: true}
 	}
 	return Value{typeName: typeName, raw: append([]byte{}, raw...)}
+}
+
+// NewValueWithOriginal is NewValue for a non-NULL cell that also has its bytes
+// in the column's own character set, because utf8mb4 cannot give them back
+// (B-233). raw is what the server converted to utf8mb4 (a "?" for a code the
+// character set does not assign); original is the cell as the character set
+// stores it. Both are copied.
+func NewValueWithOriginal(typeName string, raw []byte, charset string, original []byte) Value {
+	v := NewValue(typeName, raw, false)
+	v.orig = append([]byte{}, original...)
+	v.origCharset = charset
+	return v
+}
+
+// Original returns the cell's bytes in the character set of its column and the
+// name of that character set, and false for a cell that has no such extra (it
+// reads back as utf8mb4 without loss, or it is NULL). The caller must not
+// modify the bytes.
+func (v Value) Original() (original []byte, charset string, ok bool) {
+	if v.origCharset == "" {
+		return nil, "", false
+	}
+	return v.orig, v.origCharset, true
 }
 
 // Type returns database/sql's DatabaseTypeName of the column.

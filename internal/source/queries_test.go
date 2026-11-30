@@ -145,6 +145,11 @@ func TestTableInfoColumnTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The driver does not tell the character set; the catalog does (see
+	// TestTableInfoCharacterSets).
+	for i := range want {
+		want[i].CharacterSet = ti.Columns[i].CharacterSet
+	}
 	if !reflect.DeepEqual(ti.Columns, want) {
 		for i := range want {
 			if ti.Columns[i] != want[i] {
@@ -164,14 +169,16 @@ func TestUnmappedTypeFallsBack(t *testing.T) {
 	s := openSnapshot(t, cfg, db)
 	cols := []columnRow{
 		{name: "id", dataType: "int", columnType: "int"},
-		{name: "g", dataType: "no_such_type", columnType: "no_such_type"},
+		{name: "g", dataType: "no_such_type", columnType: "no_such_type", charset: "cp932"},
 		{name: "h", dataType: "bigint", columnType: "bigint unsigned"},
 	}
 	got, err := s.tableColumns(context.Background(), "u", cols)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []sqlvalue.Column{{Name: "id", TypeName: "INT"}, {Name: "g", TypeName: "VARCHAR"}, {Name: "h", TypeName: "UNSIGNED BIGINT"}}
+	// The character set comes from the catalog rows also when the types come from
+	// the server.
+	want := []sqlvalue.Column{{Name: "id", TypeName: "INT"}, {Name: "g", TypeName: "VARCHAR", CharacterSet: "cp932"}, {Name: "h", TypeName: "UNSIGNED BIGINT"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("tableColumns = %v, want %v", got, want)
 	}
