@@ -763,21 +763,21 @@
 - 初出: B-066
 - 再出: 0
 
-## R-103 `sqlite3` コマンドのテストが、`sqlite3` の有無を確かめる前に MySQL のダンプを作る
+## R-290 `sqlite3` コマンドのテストが、`sqlite3` の有無を確かめる前に MySQL のダンプを作る
 - 対象: internal/dump/sqlite_cli_test.go の restoreSQLiteCLI（`exec.LookPath`）
 - 指摘: `sqlite3` が無い環境では、DB の作成とダンプをしてから skip するので、skip が遅い。
 - 却下の理由: 効率だけの指摘で、失敗のシナリオはない。統合テストは MySQL が有るときだけ動き、無駄になるのは数十ミリ秒。`sqlite3` が無い環境は skip して、CI では失敗にする（B-069 で確定）。
 - 初出: B-069
 - 再出: 0
 
-## R-104 `compareSQLiteRows` の引数が、名前のない interface になっている
+## R-291 `compareSQLiteRows` の引数が、名前のない interface になっている
 - 対象: internal/dump/sqlite_test.go の compareSQLiteRows
 - 指摘: `*sql.DB` か、`cells` と共通の名前付き interface にすべき。
 - 却下の理由: 好みの問題。`cells` が同じ形の interface を受けており、それに揃えた。`CLAUDE.md` や linter の規約にない。
 - 初出: B-069
 - 再出: 0
 
-## R-105 CI の skip 検査の文言が、テストの定数と別に書かれている
+## R-292 CI の skip 検査の文言が、テストの定数と別に書かれている
 - 対象: .github/workflows/integration.yml の Fail if the integration tests were skipped、internal/dump/sqlite_cli_test.go の sqliteCLISkip
 - 指摘: 文言を変える、または `-v` を外すと、grep が合わなくなり、skip しても CI が通る。`sqlite3` が無い runner では、入れる手順がない。
 - 却下の理由: `MYSQLDANCE_TEST_DSN` の検査（同じ job の既存の仕組み）と同じ方式で、`-v` は同じ job が既に使っている。定数のコメントに CI が grep することを書いた。`ubuntu-latest` に `sqlite3` が無ければ、job が失敗するのが意図した動作。
@@ -1110,7 +1110,7 @@
 ## R-152 別の DB を読むビューの警告が MySQL ライタだけにあり、SQLite / PostgreSQL では黙って落ちる
 - 対象: internal/writer/mysql.go の WriteSchema と `schemafile.View.Reads`
 - 指摘: 他のライタが `Reads` を見ないので、警告なしにビューが壊れる。
-- 却下の理由: 前提が事実と違う。SQLite と PostgreSQL のライタはビューを出力せず、ビューごとに「not output」の警告を出す（sqlite.go の `views are not converted to SQLite`、postgres.go の `views are not converted to PostgreSQL`）。壊れるビューは出力に存在しない。
+- 却下の理由: 前提が事実と違う。SQLite と PostgreSQL のライタはビューを変換して出力する（B-062 / B-064）が、別の DB を読むビュー（`Reads` が空でないもの）は、共通の `writeViews`（internal/writer/sqliteview.go）が `view ... is not output: it reads another database (...)` という警告つきで落とす。黙って壊れるのではなく、壊れるビューは出力に存在しない。
 - 初出: B-023
 - 再出: 0
 
@@ -1359,7 +1359,7 @@
 - 初出: B-061
 - 再出: 0
 
-## R-188 SQLite の外部キーの親の判定が、テーブル名の大文字小文字を区別して引く
+## R-293 SQLite の外部キーの親の判定が、テーブル名の大文字小文字を区別して引く
 - 対象: internal/writer/sqlite.go の writeSQLiteTable（`defs[fk.RefTable]`）
 - 指摘: `lower_case_table_names` が 1 / 2 のサーバーで `REFERENCED_TABLE_NAME` と `TABLE_NAME` の綴りが違うと、親が見つからず判定を飛ばして外部キーを出力する。
 - 却下の理由: 失敗のシナリオを示せない（綴りが食い違う実例がない）。PostgreSQL のライタ（`byName[fk.RefTable]`）も同じ完全一致で引き、ライタに届くテーブル名は `dump` が大文字小文字の衝突を先に検査している（R-053）。綴りの違いに備えるなら、外部キーの出力全体（`REFERENCES` の綴りも）で揃える別件で、今回の範囲ではない。
@@ -1644,7 +1644,7 @@
 ## R-228 SQLite の外部キーの親が `defs` に無いとき、大文字小文字の違いで外部キーを落とす
 - 対象: internal/writer/sqlite.go の writeSQLiteTable（`defs[fk.RefTable]`）
 - 指摘: `lower_case_table_names` が 1 / 2 のサーバーで `REFERENCED_TABLE_NAME` の綴りが表名と違うと、親が見つからず、有効な外部キーを「親が出力されない」と警告して落とす。
-- 却下の理由: B-114 の確定した仕様が「`defs[fk.RefTable]` の引き方（完全一致）は今のまま変えない」と決めている。綴りが食い違う実例は示されておらず、PostgreSQL のライタ（`byName[fk.RefTable]`）も同じ完全一致で引く。ライタに届く表名は `dump` が大文字小文字の衝突を先に検査している。R-188 と同じ理由。
+- 却下の理由: B-114 の確定した仕様が「`defs[fk.RefTable]` の引き方（完全一致）は今のまま変えない」と決めている。綴りが食い違う実例は示されておらず、PostgreSQL のライタ（`byName[fk.RefTable]`）も同じ完全一致で引く。ライタに届く表名は `dump` が大文字小文字の衝突を先に検査している。R-293 と同じ理由。
 - 初出: B-114
 - 再出: 0
 

@@ -166,7 +166,7 @@ func writeSQLiteTable(out *strings.Builder, db string, t source.TableInfo, def s
 		// defs is not output (for example it was excluded), and a reference to it
 		// would fail with "no such table" on a write to the child.
 		// The lookup is an exact match on purpose, as in the PostgreSQL writer
-		// (review ledger R-188, R-228).
+		// (review ledger R-293, R-228).
 		parent, ok := defs[fk.RefTable]
 		if !ok {
 			warn("foreign key %s references table %s, which is not output", name, sqlvalue.QuoteIdent(fk.RefTable))
