@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
@@ -168,6 +169,50 @@ func TestParseArgsNoDataTableAndExcludeTableConflict(t *testing.T) {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, stderr.String())
 		}
+	}
+}
+
+func TestParseArgsLatin1AsUTF8(t *testing.T) {
+	got, err := parseArgs([]string{"--latin1-as-utf8", "db1.t.a", "--latin1-as-utf8", "*.*.*", "-o", "out", "db1"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if want := []string{"db1.t.a", "*.*.*"}; !reflect.DeepEqual(got.Latin1AsUTF8, want) {
+		t.Errorf("Latin1AsUTF8 = %q, want %q", got.Latin1AsUTF8, want)
+	}
+	// Without the flag the list is nil, so the options are as before.
+	got, err = parseArgs([]string{"-o", "out", "db1"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if got.Latin1AsUTF8 != nil {
+		t.Errorf("Latin1AsUTF8 = %q, want nil", got.Latin1AsUTF8)
+	}
+}
+
+func TestParseArgsLatin1AsUTF8UsageErrors(t *testing.T) {
+	for _, spec := range []string{"", "t", "t.a", ".t.a", "db..a", "db.t."} {
+		var stderr bytes.Buffer
+		_, err := parseArgsTo([]string{"--latin1-as-utf8", spec, "-o", "out", "db1"}, noEnv, &stderr)
+		if !errors.Is(err, errUsage) {
+			t.Errorf("--latin1-as-utf8 %q: err = %v, want errUsage", spec, err)
+		}
+		if !strings.Contains(stderr.String(), "--latin1-as-utf8") || !strings.Contains(stderr.String(), spec) {
+			t.Errorf("--latin1-as-utf8 %q: stderr does not name the flag and the value:\n%s", spec, stderr.String())
+		}
+	}
+}
+
+// The flag does nothing visible yet (B-126 reads the values and documents it),
+// so the usage text does not mention it.
+func TestUsageDoesNotShowLatin1AsUTF8Yet(t *testing.T) {
+	var stderr bytes.Buffer
+	_, err := parseArgsTo([]string{"--help"}, noEnv, &stderr)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("err = %v, want flag.ErrHelp", err)
+	}
+	if stderr.Len() == 0 || strings.Contains(stderr.String(), "latin1") {
+		t.Errorf("usage is empty or mentions latin1:\n%s", stderr.String())
 	}
 }
 
