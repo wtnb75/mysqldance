@@ -577,6 +577,68 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
   - `VECTOR`（`--target sqlite` / `postgres`）: スキーマを書く段階で `column type "vector(3)" has no SQLite counterpart`（PostgreSQL は `has no PostgreSQL counterpart`）のエラーで止まる。黙って落とさず、「置き換えられない型」の方針（上の 322 行目）どおり。
   - 確認していない: 9.7.4 以外の 9.x、9.x から 8.4 や MariaDB への復元、`mysqldance check` の結果、`--jobs` が 2 以上のとき、`VECTOR` の列を持つ表の `scan` / マスク、9.x で増えたほかの機能。
   - 対応: `VECTOR` の値を 16 進リテラルで出す実装は別項目（B-242）。README の互換性の表の「MySQL 9.x」の行は、**この項目では変えない**（`Unverified` のまま）。`mysqldance check` の `C01` が「表に載っていない版（9.x のすべて）は `info`」とコードで決めていて（README の `C01` の行も同じ）、表だけ変えると食い違うため。表の更新（9.7.4 を `Conditional`: `VECTOR` の列を除く、にする）と `C01` の変更は、B-242 の側で一緒に行う。
+- 【確認済み・案あり】PostgreSQL 向けの接頭辞インデックス（B-142。確認日: 2026-12-01。コードは変えていない）。**今の出力（接頭辞インデックスを列全体の btree にして警告する）は、値が大きいと復元が止まる**。非 UNIQUE は `hash` インデックス、UNIQUE は式の `CREATE UNIQUE INDEX` にする案を推す。実装は別項目。
+  - 確かめ方: Docker の `mysql:8.4`（8.4.13）と `postgres:17`（17.12）。MySQL に DB `pfx` を作り、表ごとに 1 行（`id INT PRIMARY KEY`、`body LONGTEXT` または `LONGBLOB`、`KEY k (body(100))`）を入れた。`TEXT` は 64KB までなので `LONGTEXT` にした。値は、圧縮が効かない値（`MD5(RAND())` の連結の 16 進文字列。BLOB は同じ文字列を `UNHEX`）と、圧縮が効く値（`REPEAT('a', n)`）。`mysqldance --target postgres` で出力し、空の DB に `psql`（`ON_ERROR_STOP` なし）でファイルを順に流して、表ごとの行数を見た。同じ出力を `--target sqlite` でも作り、Python の `sqlite3`（SQLite 3.46.1）に `executescript` で流した。測定のスクリプトはリポジトリに入れない。再現に要る SQL は次のとおり。
+
+    ```sql
+    -- MySQL: 圧縮が効かない値の表（N 文字）。BLOB は LONGBLOB と UNHEX(<2N 文字の同じ式>)。圧縮が効く値は REPEAT('a', N)
+    SET SESSION cte_max_recursion_depth = 1000000; SET SESSION group_concat_max_len = 1000000000;
+    CREATE TABLE r_N (id INT PRIMARY KEY, body LONGTEXT, KEY k (body(100)));
+    INSERT INTO r_N VALUES (1, (SELECT LEFT(GROUP_CONCAT(MD5(RAND()) SEPARATOR ''), N)
+      FROM (WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < N / 32 + 1) SELECT i FROM s) q));
+    -- PostgreSQL: 1 つの値の大きさの上限（N を二分探索）。bytea は decode(repeat('61', N), 'hex') と decode(left(<16 進>, 2 * N), 'hex')
+    CREATE TABLE t (id int PRIMARY KEY, body text); CREATE INDEX t_body ON t (body);
+    INSERT INTO t VALUES (1, left((SELECT string_agg(md5(random()::text || g), '') FROM generate_series(1, N / 32 + 1) g), N));
+    INSERT INTO t VALUES (1, repeat('a', N));
+    -- 式インデックス: CREATE INDEX ... ON t (left(body, 100)) / ON t (substring(raw FROM 1 FOR 100))。UNIQUE は CREATE UNIQUE INDEX
+    -- hash: CREATE INDEX ... ON t USING hash (body)
+    ```
+
+  - **今の出力は、どの大きさから復元が失敗するか**（単独の列の btree、1 行。PostgreSQL の btree は 1 つの索引行を約 2,704 バイトまでに制限する）。`text` と `bytea` で同じ値だった（`text` は ASCII なので文字数とバイト数が同じ）:
+
+    | 値 | 通る最大 | 失敗する最小 | エラー |
+    | --- | --- | --- | --- |
+    | 圧縮が効かない | 2,692 | 2,693 | 最小の失敗（2,693）と 3,000 は `index row size 2712 exceeds btree version 4 maximum 2704 for index "..."`（3,000 は `3016`）。10,000 以上は `index row requires N bytes, maximum size is 8191` |
+    | 圧縮が効く（`'a'` の繰り返し） | 234,510 | 234,511 | 同じ `2712 exceeds ... 2704`。1,000,000 は `index row requires 11464 bytes, maximum size is 8191` |
+
+    失敗した最小の大きさは、単調と仮定した二分探索で決めた（100,000 は通り、1,000,000 は失敗の標本とは合う）。値の大きさだけでなく中身で変わる（圧縮後の大きさで決まる）ので、**データを見ずに、ダンプの時点で安全かは決められない**。
+  - **今の出力の復元**（15 表、各 1 行。インデックスは `CREATE INDEX` としてスキーマファイル（`pfx.00-schema.sql`）にあり、データより前に作られる）: 通った表は `r_2000`、`r_2692`、`a_100000`、`a_234510`、`b_2692`、`small`。**失敗した表は 9 つ**で、`r_2693`、`r_3000`、`r_100000`、`r_4000000`、`a_234511`、`a_1000000`、`a_4000000`、`b_2693`、`b_100000`（行数 0。ほかの表の復元は続いた）。失敗は復元時の `INSERT` のエラーで、握りつぶされない。PostgreSQL の文は全体で成否が決まるので、`INSERT` 1 文（既定で最大 1,000 行）のうち 1 行の値が大きいだけで、その文の全行が入らない。ダンプ時の警告（`index k covers a column prefix; the whole column is indexed`）は、復元が止まりうることを言っていない。
+  - **UNIQUE の向き**（MySQL 8.4 の `UNIQUE KEY (body(100))` と、PostgreSQL の 2 つの形。1 つ目の行を入れてから 2 つ目を入れる）:
+
+    | 2 つの値 | MySQL 接頭辞 100（`0900_ai_ci`） | PG 列全体の `UNIQUE` | PG `UNIQUE INDEX (left(body, 100))` |
+    | --- | --- | --- | --- |
+    | 先頭 100 文字が同じで、101 文字目から違う | 拒否 | **受け付ける** | 拒否 |
+    | 100 文字目だけ大文字小文字が違う | 拒否 | 受け付ける | 受け付ける |
+    | 100 文字目だけアクセントが違う | 拒否 | 受け付ける | 受け付ける |
+    | 100 文字目で違う | 受け付ける | 受け付ける | 受け付ける |
+    | 多バイト文字（`あ`）100 個が同じで、101 文字目から違う / 100 文字目で違う | 拒否 / 受け付ける | 受け付ける / 受け付ける | 拒否 / 受け付ける |
+    | 末尾の空白だけ違う（`'a'` と `'a '`） | `0900_ai_ci` は受け付ける、`general_ci` と `bin` は拒否 | 受け付ける | 受け付ける |
+
+    MySQL の接頭辞の長さは、文字列型では文字数、BLOB ではバイト数だった（`bytea` の `UNIQUE INDEX (substring(body FROM 1 FOR 100))` も同じ向き。先頭 100 バイトが同じなら拒否、100 バイト目で違えば受け付ける）。`general_ci` と `bin` の列でも、先頭 100 文字が同じ組は拒否した。**MySQL が通して PostgreSQL が拒む組は、試した中になかった**。列全体の `UNIQUE` は、MySQL が拒む組を全部受け付ける（弱い）。式の `UNIQUE INDEX` は、先頭 n 文字が**バイトで**同じ組だけ拒み、照合順序で等しい組（大文字小文字、アクセント、`PAD SPACE` の末尾の空白）は拒めない。先頭 n 文字がバイトで同じなら、どの MySQL の照合順序でも等しいので、式の `UNIQUE` が拒む組は MySQL も拒んだ組の一部で、MySQL のデータの復元は止めない。逆向きが起きうるのは、ダンプが別の値を同じ値にする場合（`--replace-unmappable` の `?`、マスクの `fixed` など）。これは接頭辞と関係なく列全体の `UNIQUE` でも起きるので、今回は調べていない。
+  - **式インデックス**（`left(col, n)`、バイナリ型は `substring(col FROM 1 FOR n)`）:
+    - 出力のスキーマの `CREATE INDEX ... ("body")` 15 本をこの形に書き換えて、同じデータを復元すると、**エラー 0 で 15 表すべての行が入った**（今の出力で失敗した 9 表を含む）。
+    - **`WHERE body = x` には使われない**（20,000 行の表。列全体のインデックスは `Index Scan`、`left(body, 100)` のインデックスだけだと `Seq Scan`）。問い合わせに `left(body, 100) = left(x, 100) AND body = x` を足したときだけ使われた。MySQL の接頭辞インデックスは `WHERE body = x` をそのまま速くするので、**意味は同じでも使われ方が違う**。
+    - **式にしても、`n` が大きいと同じ上限に当たる**。ランダムな文字で、通る最大の `n`: 1 バイト文字 2,692、2 バイト文字 1,346、3 バイト文字 897、4 バイト文字 673（`n` × 文字の最大バイト幅が 2,692 まで）。MySQL の接頭辞は、`utf8mb4` で 768 文字、BLOB で 3,072 バイトまで作れる（`body(769)` と `body(3073)` は `ERROR 1071 ... max key length is 3072 bytes`）ので、`utf8mb4` の 674 文字以上、BLOB の 2,693 バイト以上は、式にしても失敗しうる。
+    - 複数列のインデックスは上限が下がる（索引行の合計で決まる。通常の `text` 列 2〜3 本で測った。式や接頭辞の列との組み合わせは測っていない）。ランダムな文字で、通る最大の 1 列の大きさ（列の数ごと）: 1 列 2,692、2 列 1,344（合計 2,688）、3 列 892（合計 2,676）。
+  - **`hash` インデックス**（`CREATE INDEX ... USING hash (col)`）: 4,000,000 文字の `text` と 4,000,000 バイトの `bytea` が入った（上限が実質ない）。`WHERE col = x` に**自動で使われた**（`text`、`bytea` とも `Index Scan`）。`LIKE 'abc%'` には使われなかった（`Seq Scan`）。**`UNIQUE` は作れない**（`access method "hash" does not support unique indexes`）。
+  - **主キーの接頭辞**: MySQL は `PRIMARY KEY (body(100))`（`LONGTEXT NOT NULL`）を作れる。PostgreSQL の主キーは式にできない。今の出力は列全体の `PRIMARY KEY` になり、同じ btree の上限があるはずだが、PostgreSQL での失敗は確かめていない。
+  - **SQLite**（B-036 の `--target sqlite`）: **15 表すべてが復元できた**（4,000,000 文字の行、100,000 バイトの BLOB を含む）。大きさの上限は効かない。スキーマは `CREATE INDEX ... (`body`)` の列全体のインデックスで、警告の文言は PostgreSQL と同じ。UNIQUE の弱さ（上の表の「列全体」）は同じ向きで効く。
+  - **案の比較**（どれもスキーマをデータで変えない。データを見て、収まる値のときだけ btree にする案は、行を足すだけでスキーマが変わるので採らない）:
+
+    | 案 | 復元 | `WHERE col = x` | UNIQUE |
+    | --- | --- | --- | --- |
+    | A. 今のまま（列全体の btree） | 値が大きいと止まる（上の表） | 使われる（入る値だけ） | 弱い（MySQL が拒む組を通す） |
+    | B. 式インデックス | `n` × 幅 ≤ 2,692 なら通る | 使われない | `UNIQUE INDEX` にできる。MySQL に近い（照合順序の違いは拒めない） |
+    | C. 警告して落とす | 通る | 使われない | UNIQUE が消える |
+    | D. `hash` | 通る | 使われる | 作れない |
+  - 【判断（案）】
+    - **非 UNIQUE の接頭辞インデックス: D（`hash`）にする**。復元が止まらず、`WHERE col = x` の用途を残せる。範囲と並べ替えには使えなくなるので、警告に書く。
+    - **UNIQUE の接頭辞インデックス: B の `CREATE UNIQUE INDEX ... (left(col, n))` にする**（バイナリ型は `substring`）。MySQL が拒む組の一部を拒み続けられる。`n` × その文字集合の最大バイト幅が 2,692 を超えるとき（`utf8mb4` の 674 文字以上など）は、失敗しうるので、C（警告して落とす）にする。UNIQUE を落としても、MySQL のデータは一意だったので、復元は通る。
+    - **主キーの接頭辞**: 式にできない。この項目では扱わない（別件。PostgreSQL での失敗を確かめてから決める）。
+    - **SQLite 向け（B-036）は変えない**。復元は通るので、今の警告のままにする（影響しない）。
+    - 警告の文言は、どの案でも、ダンプ時に出す文を「何に変わったか」を言う形に直す。出力の形（`CREATE INDEX` の中身）が変わるので、実装のときは README の該当節（PostgreSQL 向けのインデックス）も同じ変更で直す。
+  - 別件（この項目では実装しない）: 接頭辞のない列でも、MySQL が通して PostgreSQL が通さないインデックスがある。MySQL の鍵の長さの上限は 3,072 バイトで、PostgreSQL の約 2,692 バイトより大きい。たとえば `VARCHAR(700)`（`utf8mb4` で 2,800 バイト）の列の通常のインデックスは、4 バイト文字が詰まった値で失敗しうる。今回は試していない。
+  - 確認していない: PostgreSQL 14〜16、18、MariaDB / MySQL 5.7 / 5.6 / 8.0 が読み出し元のとき（8.4 で作った DB だけ）。`docker-entrypoint-initdb.d` での復元（`psql` は `ON_ERROR_STOP` なしで流した）。ブロックサイズが 8kB でない PostgreSQL。`default_toast_compression = lz4` のときの圧縮が効く値の限界。`text` 以外の文字列型（`varchar`、`char`）と、`utf8mb4` 以外の文字集合（`cp932` など）での `left()` の文字数と MySQL の接頭辞の長さの一致。`hash` インデックスの大きさ・作成と更新の時間、`WHERE col = x` 以外（`IN`、結合）での使われ方。式の `UNIQUE INDEX` が外部キーの参照先にならないこと（MySQL も接頭辞は参照できない）。
 - 対象バージョンは MySQL 8.0 系以降で決定済み（10.5 節）。MariaDB は B-037 で差異を確認済み（上）、B-038 で対応した（`dialect` に、セッション設定・ビュー依存の取得・既定値の読み方を持たせた。ビュー依存は `VIEW_DEFINITION` の `` `schema`.`name` `` を大文字小文字を区別せずに探す）。5.7 系は B-039 で差異を確認した（上）。対応は B-040。5.6 は B-079 で差異を確認した（上）。B-095 で対応した（`dialectFor` が 5.6 を `mysql57` にする。`dialect` の中身は変えていない。専用の統合テストは `task test:integration:mysql56`）。
 
 ## 12. バックログ（MVP の範囲外。後で課題として積む）
@@ -605,6 +667,7 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
 - **読み出し元の検査機能**: 13 節に案を書いた（B-078。コードは変えていない）。実装は、案を見てから別項目にする。
 - **`latin1` の列に入った UTF-8**: 14 節に案を書いた（B-081。コードは変えていない）。実装は、案を見てから別項目にする。
 - **ダンプの差分の要約**: 15 節に案を書いた（B-083。コードは変えていない）。実装は、案を見てから別項目にする。
+- **PostgreSQL 向けの接頭辞インデックス**: 11 節に実機の結果と案を書いた（B-142。コードは変えていない）。実装は、案を見てから別項目にする。
 
 ## 13. 読み出し元の検査機能の設計案（B-078）
 
