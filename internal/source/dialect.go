@@ -3,11 +3,14 @@ package source
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/go-sql-driver/mysql"
 
 	"mysqldance/internal/finding"
 	"mysqldance/internal/sqlvalue"
@@ -27,6 +30,11 @@ type dialect struct {
 	// session lists the statements that pin the session settings changing
 	// SHOW CREATE output or value text. They run before the snapshot starts.
 	session []string
+	// tolerate maps a statement of session to the MySQL error number that is
+	// ignored when that statement fails with it (the server lacks the variable).
+	// Any other error of the statement, and any error of a statement not listed,
+	// fails the session.
+	tolerate map[string]uint16
 	// tables: TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS. Param: schema.
 	tables string
 	// columns: TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, EXTRA,
@@ -66,6 +74,17 @@ type dialect struct {
 	defChecks string
 }
 
+// errUnknownSystemVariable is MySQL error 1193 (ER_UNKNOWN_SYSTEM_VARIABLE).
+const errUnknownSystemVariable = 1193
+
+// tolerated reports whether err, the failure of stmt, is one that the dialect
+// ignores (see dialect.tolerate).
+func (d dialect) tolerated(stmt string, err error) bool {
+	want, ok := d.tolerate[stmt]
+	var me *mysql.MySQLError
+	return ok && errors.As(err, &me) && me.Number == want
+}
+
 // viewDep says that a view references an object of the same schema, or (for
 // the foreign result of viewDeps) a schema.
 type viewDep struct{ view, ref string }
@@ -89,13 +108,18 @@ var (
 		"SET NAMES utf8mb4",
 		"SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ",
 	}
-	// The servers without show_create_table_verbosity (MariaDB, MySQL 5.7 and 5.6).
+	// The servers without show_create_table_verbosity (MariaDB).
 	sessionNoVerbosity = slices.Concat(sessionPrelude, sessionPostlude)
+	// The servers with it (MySQL 8.x and 5.7; the latter also runs on servers
+	// that lack it, see mysql57).
+	sessionVerbosity = slices.Concat(sessionPrelude, []string{setVerbosity}, sessionPostlude)
 )
+
+const setVerbosity = "SET SESSION show_create_table_verbosity = 0"
 
 var mysql8 = dialect{
 	name:    "mysql8",
-	session: slices.Concat(sessionPrelude, []string{"SET SESSION show_create_table_verbosity = 0"}, sessionPostlude),
+	session: sessionVerbosity,
 	tables: "SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS" +
 		" FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?",
 	columns: "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, EXTRA, CHARACTER_SET_NAME" +
@@ -148,10 +172,13 @@ var mariadb = func() dialect {
 var mysql57 = func() dialect {
 	d := mysql8
 	d.name = "mysql57"
-	// 5.7.21 and earlier have no show_create_table_verbosity, and the version
-	// is not told apart: 5.7 never sets it (a decided spec, see R-069 in
-	// docs/review-decisions.md; the README says the output follows a global ON).
-	d.session = sessionNoVerbosity
+	// 5.7.22 and later have show_create_table_verbosity, and a global ON would
+	// add ROW_FORMAT to SHOW CREATE TABLE. 5.7.21 and earlier and 5.6 lack it:
+	// the version is not told apart, the statement is sent and only the error
+	// "Unknown system variable" is ignored (B-141, R-069 in
+	// docs/review-decisions.md).
+	d.session = sessionVerbosity
+	d.tolerate = map[string]uint16{setVerbosity: errUnknownSystemVariable}
 	d.viewDeps = viewDefinitions
 	d.columnDefault = mysql57ColumnDefault
 	return d

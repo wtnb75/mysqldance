@@ -34,9 +34,13 @@ func TestSessionSettingsPinned(t *testing.T) {
 		"sql_quote_show_create": "0",
 		"max_sort_length":       "4",
 	}
-	// MariaDB has no show_create_table_verbosity, and MySQL 5.7 and 5.6 are not
-	// pinned to it (5.7.21 and earlier lack it), so none can be tested for it.
-	pinsVerbosity := !isMariaDB(t, conn) && !isMySQL5(t, conn)
+	// MariaDB, MySQL 5.6 and 5.7.21 and earlier have no
+	// show_create_table_verbosity (pinSession ignores the error of the SET there), so
+	// they cannot be tested for it. The variable is probed, not read from the
+	// version, so 5.7.22 and later (B-141) are covered.
+	var probe int
+	pinsVerbosity := conn.QueryRowContext(context.Background(),
+		"SELECT @@session.show_create_table_verbosity").Scan(&probe) == nil
 	if pinsVerbosity {
 		// Adds ROW_FORMAT=DYNAMIC (the default) to SHOW CREATE TABLE.
 		mc.Params["show_create_table_verbosity"] = "1"
