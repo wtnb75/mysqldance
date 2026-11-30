@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"mysqldance/internal/sqlvalue"
 )
 
 // TestTableInfoCharacterSets checks that Tables reports the character set of each
@@ -138,7 +136,11 @@ func TestUnassignedCodesThroughTheSort(t *testing.T) {
 	var got []string
 	for _, r := range rows {
 		o, _, ok := r[0].Original()
-		got = append(got, strings.Join(sqlvalue.Literals(r), ",")+fmt.Sprintf(" %x %v", o, ok))
+		lits := make([]string, len(r))
+		for i, v := range r {
+			lits[i] = v.Literal() // the value as read; the sort key is made of it
+		}
+		got = append(got, strings.Join(lits, ",")+fmt.Sprintf(" %x %v", o, ok))
 	}
 	want := []string{"'?',2 8540 true", "'?',3 8540 true", "'あ',1  false"}
 	if strings.Join(got, ";") != strings.Join(want, ";") {

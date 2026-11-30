@@ -589,11 +589,15 @@ func readSchema(ctx context.Context, opt Options, snap *source.Snapshot, db stri
 // logWarning logs w for db. The table attribute is left out for a warning that
 // concerns no one table.
 func logWarning(log *slog.Logger, db string, w writer.Warning) {
+	level := slog.LevelWarn
+	if w.Info {
+		level = slog.LevelInfo
+	}
 	if w.Table == "" {
-		log.Warn(w.Message, "database", db)
+		log.Log(context.Background(), level, w.Message, "database", db)
 		return
 	}
-	log.Warn(w.Message, "database", db, "table", w.Table)
+	log.Log(context.Background(), level, w.Message, "database", db, "table", w.Table)
 }
 
 // planFiles decides the output file names of db and claims them in seen, so a

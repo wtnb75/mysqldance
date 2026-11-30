@@ -209,6 +209,9 @@ type Warning struct {
 	// Kind is WarnSort for a warning about how EachRow sorts the rows of a table
 	// without a key, which does not apply to a read that does not sort; else empty.
 	Kind string
+	// Info makes the message an INFO record instead of a WARN one: it tells what
+	// was done, and nothing was lost (B-234).
+	Info bool
 }
 
 // WarnSort is the Kind of a warning about the sort of a table without a key.

@@ -226,11 +226,6 @@ func (w *streamWriter) Write(row []sqlvalue.Value) error {
 
 func (w *streamWriter) Close() error { return w.stream.Close() }
 
-// infallible adapts a literal function that cannot fail.
-func infallible(f func([]sqlvalue.Value) []string) func([]sqlvalue.Value) ([]string, error) {
-	return func(row []sqlvalue.Value) ([]string, error) { return f(row), nil }
-}
-
 // keyColumns returns the indexes in a row of the columns the rows of t are
 // ordered by, or nil when t has no such key or a key column is not part of the
 // row (a generated column), in which case the whole row is used. Then updating

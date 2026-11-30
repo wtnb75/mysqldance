@@ -75,7 +75,7 @@ func TestJobsTablesAndWarningsSameAsSerial(t *testing.T) {
 	}
 	wantTables, wantWarnings := tablesAndWarnings(1)
 	if len(wantWarnings) != 3 {
-		t.Fatalf("serial warnings = %q, want one per table", wantWarnings)
+		t.Fatalf("serial warnings = %+v, want one per table", wantWarnings)
 	}
 	for _, jobs := range []int{2, 8} {
 		tables, warnings := tablesAndWarnings(jobs)
@@ -83,7 +83,7 @@ func TestJobsTablesAndWarningsSameAsSerial(t *testing.T) {
 			t.Errorf("Jobs=%d: tables = %v, want %v", jobs, tables, wantTables)
 		}
 		if !reflect.DeepEqual(warnings, wantWarnings) {
-			t.Errorf("Jobs=%d: warnings = %q, want %q", jobs, warnings, wantWarnings)
+			t.Errorf("Jobs=%d: warnings = %+v, want %+v", jobs, warnings, wantWarnings)
 		}
 	}
 }
@@ -227,7 +227,7 @@ func TestJobsLockHeldForNonInnoDB(t *testing.T) {
 			t.Fatalf("reader %d: Tables: %v", k, err)
 		}
 		if len(warnings) != 0 {
-			t.Errorf("reader %d: warnings %q, want none while the lock is held", k, warnings)
+			t.Errorf("reader %d: warnings %+v, want none while the lock is held", k, warnings)
 		}
 		for _, ti := range tables {
 			if ti.Name != "m" {

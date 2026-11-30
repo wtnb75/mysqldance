@@ -141,3 +141,22 @@ func TestQuoteIdent(t *testing.T) {
 		}
 	}
 }
+
+// A value with an original is written to a MySQL dump as a hex literal with its
+// character set; Literal, which the sort key uses, stays the "?" (B-234).
+func TestOutputLiteralOfOriginal(t *testing.T) {
+	v := NewValueWithOriginal("VARCHAR", []byte("a?"), "cp932", []byte("a\x85\x40"))
+	if got, want := v.OutputLiteral(), "_cp932 X'61"+"8540'"; got != want {
+		t.Errorf("OutputLiteral() = %q, want %q", got, want)
+	}
+	if got := v.Literal(); got != "'a?'" {
+		t.Errorf("Literal() = %q, want the ? literal", got)
+	}
+	plain := NewValue("VARCHAR", []byte("?"), false)
+	if got := plain.OutputLiteral(); got != "'?'" {
+		t.Errorf("OutputLiteral() of a plain value = %q", got)
+	}
+	if got := Literals([]Value{v, plain, NewValue("INT", nil, true)}); got[0] != v.OutputLiteral() || got[1] != "'?'" || got[2] != "NULL" {
+		t.Errorf("Literals = %q", got)
+	}
+}

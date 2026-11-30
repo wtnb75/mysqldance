@@ -150,13 +150,13 @@ func TestExcludedRefsWarnings(t *testing.T) {
 		}
 	}
 	if fk != 1 || view != 1 {
-		t.Errorf("warnings = %q, want one for the foreign key and one for v_parent", got)
+		t.Errorf("warnings = %+v, want one for the foreign key and one for v_parent", got)
 	}
 
 	// Without an exclusion there is nothing to say.
 	s2 := openSnapshot(t, cfg, db)
 	if got, err := s2.ExcludedRefs(context.Background()); err != nil || len(got) != 0 {
-		t.Errorf("ExcludedRefs without exclusion = %q, %v; want none", got, err)
+		t.Errorf("ExcludedRefs without exclusion = %+v, %v; want none", got, err)
 	}
 }
 
@@ -170,6 +170,6 @@ func TestExcludedRefsSkipsExcludedReferrer(t *testing.T) {
 	)
 	s := openSnapshot(t, excludeCfg(cfg, db+".parent", db+".child"), db)
 	if got, err := s.ExcludedRefs(context.Background()); err != nil || len(got) != 0 {
-		t.Errorf("ExcludedRefs = %q, %v; want none", got, err)
+		t.Errorf("ExcludedRefs = %+v, %v; want none", got, err)
 	}
 }
