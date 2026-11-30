@@ -36,9 +36,13 @@ type scanKOptions struct {
 }
 
 // loadPassword returns the password: the first line of the file when given, else
-// MYSQL_PWD. A trailing newline is not part of it.
-func loadPassword(passwordFile string, getenv func(string) string, logger *slog.Logger) (string, error) {
-	pw := getenv("MYSQL_PWD")
+// MYSQL_PWD, else the password of the option file (--defaults-file). A trailing
+// newline is not part of the file's password.
+func loadPassword(passwordFile, defaultsPassword string, getenv func(string) string, logger *slog.Logger) (string, error) {
+	pw := defaultsPassword
+	if env := getenv("MYSQL_PWD"); env != "" {
+		pw = env
+	}
 	if passwordFile != "" {
 		b, err := readPasswordFile(passwordFile, logger)
 		if err != nil {
@@ -96,13 +100,18 @@ Measures k-anonymity: for each table that has a column marked "quasi: true" in
 the rule file, how many rows share each combination of values of those columns.
 Prints counts only, never a value. Flags must come before the database names.
 Exit status: 0 measured (and no row under --k), 1 rows under --k, 2 not run.
-The password is read from --password-file, else from MYSQL_PWD.
+The password is read from --password-file, else from MYSQL_PWD, else from the
+password of --defaults-file.
 
   -h, --host HOST            server host (default 127.0.0.1)
   -P, --port PORT            server port (default 3306)
   -u, --user USER            user name
       --socket PATH          Unix socket (overrides host and port)
       --password-file FILE   file holding the password
+      --defaults-file FILE   MySQL option file: host, port, user, password and
+                             socket of the groups [client] and [mysqldance]. A
+                             flag on the command line wins. ~/.my.cnf is not
+                             read unless named here
       --ssl-mode MODE        disabled, preferred, required, verify-ca or
                              verify-identity (default preferred)
       --ssl-ca FILE          PEM file of CA certificates to verify the server
@@ -148,7 +157,7 @@ The password is read from --password-file, else from MYSQL_PWD.
 	case format != scanKFormatText && format != scanKFormatJSON:
 		return scanKOptions{}, usage("--format must be %s or %s, not %q", scanKFormatText, scanKFormatJSON, format)
 	}
-	src, logger, err := rf.resolve(getenv, stderr, usage)
+	src, logger, err := rf.resolve(fs, getenv, stderr, usage)
 	if err != nil {
 		return scanKOptions{}, err
 	}

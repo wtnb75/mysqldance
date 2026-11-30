@@ -12,12 +12,12 @@ import (
 // readFlags are the flags that the subcommands which only read (scan-k, scan,
 // check) share: the connection, the tables left out, the lock and the log.
 type readFlags struct {
-	host, user, socket, passwordFile string
-	sslMode, sslCA                   string
-	logLevel, logFormat              string
-	noLock                           bool
-	port                             int
-	excludeTables                    stringList
+	host, user, socket, passwordFile, defaultsFile string
+	sslMode, sslCA                                 string
+	logLevel, logFormat                            string
+	noLock                                         bool
+	port                                           int
+	excludeTables                                  stringList
 }
 
 // register adds the flags to fs.
@@ -39,6 +39,7 @@ func (f *readFlags) registerConn(fs *flag.FlagSet) {
 	fs.StringVar(&f.user, "user", "", "")
 	fs.StringVar(&f.socket, "socket", "", "")
 	fs.StringVar(&f.passwordFile, "password-file", "", "")
+	fs.StringVar(&f.defaultsFile, "defaults-file", "", "")
 	fs.StringVar(&f.sslMode, "ssl-mode", source.SSLPreferred, "")
 	fs.StringVar(&f.sslCA, "ssl-ca", "", "")
 	fs.StringVar(&f.logLevel, "log-level", "info", "")
@@ -47,7 +48,11 @@ func (f *readFlags) registerConn(fs *flag.FlagSet) {
 
 // resolve checks the flags and returns the connection settings and the logger.
 // A wrong flag is reported through usage, which returns the usage error.
-func (f *readFlags) resolve(getenv func(string) string, stderr io.Writer, usage func(format string, a ...any) error) (source.Config, *slog.Logger, error) {
+func (f *readFlags) resolve(fs *flag.FlagSet, getenv func(string) string, stderr io.Writer, usage func(format string, a ...any) error) (source.Config, *slog.Logger, error) {
+	defaults, err := applyDefaultsFile(fs, f.defaultsFile, connTargets{host: &f.host, port: &f.port, user: &f.user, socket: &f.socket})
+	if err != nil {
+		return source.Config{}, nil, err
+	}
 	if f.port <= 0 || f.port > 65535 {
 		return source.Config{}, nil, usage("--port must be between 1 and 65535")
 	}
@@ -68,7 +73,10 @@ func (f *readFlags) resolve(getenv func(string) string, stderr io.Writer, usage 
 			return source.Config{}, nil, usage("--exclude-table: %v", err)
 		}
 	}
-	if cfg.Password, err = loadPassword(f.passwordFile, getenv, logger); err != nil {
+	if defaults.warn != "" {
+		logger.Warn(defaults.warn)
+	}
+	if cfg.Password, err = loadPassword(f.passwordFile, defaults.password, getenv, logger); err != nil {
 		return source.Config{}, nil, err
 	}
 	return cfg, logger, nil
