@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -86,7 +87,11 @@ func (r repo) git(ctx context.Context, args ...string) (string, error) {
 // returns the raw standard output. A failure carries the standard error.
 func (r repo) run(ctx context.Context, env []string, stdin string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.dir}, args...)...)
-	cmd.Env = append(cleanEnv(os.Environ()), env...)
+	// git never asks for a credential on a terminal: an unattended run (cron, a
+	// service) would wait for a password nobody types. Every call gets it, so a
+	// later command that can reach a remote is covered too; env comes last, so
+	// the caller can still override it.
+	cmd.Env = append(append(cleanEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0"), env...)
 	// A cancel interrupts git, as Ctrl-C would, so it removes the lock files it
 	// holds; the default is a kill, which leaves index.lock behind and stops the
 	// next run at the preflight. A git that ignores the interrupt is killed after
@@ -104,9 +109,35 @@ func (r repo) run(ctx context.Context, env []string, stdin string, args ...strin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return stdout.String(), fmt.Errorf("git %s: %w: %s", subcommand(args), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
+}
+
+// gitPath returns a path printed by git (--git-dir, --git-path), which is
+// relative to the directory git ran in unless it is absolute.
+func (r repo) gitPath(ctx context.Context, args ...string) (string, error) {
+	p, err := r.git(ctx, append([]string{"rev-parse"}, args...)...)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(r.dir, p)
+	}
+	return p, nil
+}
+
+// subcommand is the name of the git command in args, after any "-c name=value"
+// options that come before it.
+func subcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" {
+			i++
+			continue
+		}
+		return args[i]
+	}
+	return ""
 }
 
 func cleanEnv(env []string) []string {

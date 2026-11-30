@@ -19,24 +19,29 @@ func Preflight(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	anc, rest := nearestExisting(dir)
-	realAnc, err := filepath.EvalSymlinks(anc)
-	if err != nil {
-		return err
-	}
+	anc := nearestExisting(dir)
 	_, ownErr := os.Lstat(filepath.Join(dir, ".git"))
 	own := ownErr == nil
 	if own {
-		realDir := filepath.Join(realAnc, rest)
 		top, err := repo{dir}.git(ctx, "rev-parse", "--show-toplevel")
 		if err != nil {
 			return err
 		}
-		realTop, err := filepath.EvalSymlinks(top)
+		// The same directory, not the same spelling: on a file system that ignores
+		// case, or through a symlink, the two paths differ as strings.
+		same, err := sameDir(top, dir)
 		if err != nil {
 			return err
 		}
-		if realTop != realDir {
+		if !same {
+			return notOwnRepo(dir)
+		}
+		// A linked worktree keeps its git directory apart from the common one that
+		// holds the configuration, objects and reflogs, which the repository it was
+		// made from shares.
+		if same, err = ownGitDir(ctx, dir); err != nil {
+			return err
+		} else if !same {
 			return notOwnRepo(dir)
 		}
 	} else if _, err := (repo{anc}).git(ctx, "rev-parse", "--show-toplevel"); err == nil {
@@ -68,24 +73,50 @@ func Preflight(ctx context.Context, o Options) error {
 	return nil
 }
 
+// sameDir reports whether a and b are the same directory, as the file system
+// sees it (os.SameFile), whatever their spelling.
+func sameDir(a, b string) (bool, error) {
+	sa, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	sb, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(sa, sb), nil
+}
+
+// ownGitDir reports whether the git directory of the repository at dir is also
+// its common directory, that is, nothing else shares it. A submodule passes: its
+// git directory (.git/modules/NAME) is its own common directory too (R-269).
+func ownGitDir(ctx context.Context, dir string) (bool, error) {
+	r := repo{dir}
+	gitDir, err := r.gitPath(ctx, "--git-dir")
+	if err != nil {
+		return false, err
+	}
+	common, err := r.gitPath(ctx, "--git-common-dir")
+	if err != nil {
+		return false, err
+	}
+	return sameDir(gitDir, common)
+}
+
 func notOwnRepo(dir string) error {
 	return fmt.Errorf("the output directory must be the top of its own git repository, but %s is not (a generation moves HEAD and would break a repository that holds other work)", dir)
 }
 
-// nearestExisting returns the longest existing prefix of dir and the rest.
-func nearestExisting(dir string) (anc, rest string) {
-	anc = dir
+// nearestExisting returns the longest existing prefix of dir.
+func nearestExisting(dir string) string {
+	anc := dir
 	for {
 		if _, err := os.Lstat(anc); err == nil {
-			rest, _ = filepath.Rel(anc, dir)
-			if rest == "." {
-				rest = ""
-			}
-			return anc, rest
+			return anc
 		}
 		parent := filepath.Dir(anc)
 		if parent == anc {
-			return anc, ""
+			return anc
 		}
 		anc = parent
 	}
@@ -128,12 +159,9 @@ func checkRepoState(ctx context.Context, dir string) error {
 		{"MERGE_HEAD", "a merge is in progress"},
 		{"index.lock", "another git command holds index.lock"},
 	} {
-		p, err := r.git(ctx, "rev-parse", "--git-path", c.path)
+		p, err := r.gitPath(ctx, "--git-path", c.path)
 		if err != nil {
 			return err
-		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
 		}
 		if _, err := os.Lstat(p); err == nil {
 			return fmt.Errorf("%s (%s exists)", c.what, p)
