@@ -588,12 +588,7 @@ func (c *viewConv) args(inner []viewTok, group bool) []string {
 // isAtom reports whether toks is one operand that no operator around it can
 // split: a single token, a dotted name, a call, or a parenthesized expression.
 func isAtom(toks []viewTok) bool {
-	var sig []viewTok
-	for _, t := range toks {
-		if t.kind != tokSpace {
-			sig = append(sig, t)
-		}
-	}
+	sig := sigOf(toks)
 	if len(sig) <= 1 {
 		return true
 	}

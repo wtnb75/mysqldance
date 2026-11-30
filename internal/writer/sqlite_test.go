@@ -93,7 +93,14 @@ func relationalSchema() Schema {
 					{Name: "fk_other", Columns: []string{"code"}, RefSchema: "other", RefTable: "x", RefColumns: []string{"c"},
 						OnUpdate: "NO ACTION", OnDelete: "NO ACTION"},
 				},
-				Checks: []string{"ck_qty"},
+				Checks: []source.CheckDef{
+					{Name: "ck_code", Clause: "(`code` <> _utf8mb4'bad')", Enforced: true},
+					{Name: "ck_id", Clause: "(`id` > 0)", Enforced: true},
+					{Name: "ck_off", Clause: "(`id` < 100)", Enforced: false},
+					{Name: "ck_qty", Clause: "(`qty` >= 0)", Enforced: true},
+					{Name: "ck_twice", Clause: "(`twice` > 0)", Enforced: true},
+					{Name: "ck_when", Clause: "(now() > 0)", Enforced: true},
+				},
 			},
 		},
 		Views: []schemafile.View{{Name: "v", Create: "CREATE VIEW `v` AS select now() AS `n`"}},
@@ -109,7 +116,9 @@ const wantRelationalDDL = "PRAGMA foreign_keys=OFF;\n" +
 	"  `created` TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,\n" +
 	"  `note` TEXT,\n" +
 	"  PRIMARY KEY (`id`),\n" +
-	"  FOREIGN KEY (`parent_id`, `code`) REFERENCES `parent` (`id`, `code`) ON DELETE CASCADE ON UPDATE RESTRICT\n" +
+	"  FOREIGN KEY (`parent_id`, `code`) REFERENCES `parent` (`id`, `code`) ON DELETE CASCADE ON UPDATE RESTRICT,\n" +
+	"  CONSTRAINT `ck_code` CHECK (`code` <> 'bad'),\n" +
+	"  CONSTRAINT `ck_id` CHECK (`id` > 0)\n" +
 	");\n" +
 	"CREATE INDEX `child__idx_note` ON `child` (`note`, `created` DESC);\n" +
 	"CREATE TABLE `parent` (\n" +
@@ -143,12 +152,52 @@ func TestSQLiteSchema(t *testing.T) {
 		"table `child`: index `fn` has an expression key part and is not output",
 		"table `child`: index `idx_note` covers a column prefix; the whole column is indexed",
 		"table `child`: foreign key `fk_other` references another database and is not output",
-		"table `child`: CHECK constraint `ck_qty` is not output",
+		"table `child`: CHECK constraint `ck_off` is not output: it is NOT ENFORCED",
+		"table `child`: CHECK constraint `ck_qty` is not output: it uses the column `qty`, which SQLite holds as TEXT",
+		"table `child`: CHECK constraint `ck_twice` is not output: it uses the column `twice`, which is not output",
+		"table `child`: CHECK constraint `ck_when` is not output: NOW() cannot be converted to SQLite",
+		"table `child`: CHECK constraint `ck_code` is output, but its result may differ from MySQL: a string literal (",
 		"view `v` is not output: NOW() cannot be converted to SQLite",
 	} {
 		if !strings.Contains(log, want) {
 			t.Errorf("warnings lack %q:\n%s", want, log)
 		}
+	}
+	// The ones that are output are not reported as dropped.
+	if strings.Contains(log, "CHECK constraint `ck_id`") {
+		t.Errorf("ck_id is output, but warned about:\n%s", log)
+	}
+}
+
+// The CHECK constraints in the output are enforced by SQLite.
+func TestSQLiteSchemaChecksEnforced(t *testing.T) {
+	var got bytes.Buffer
+	if err := NewSQLite(datafile.Options{}).WriteSchema(&got, relationalSchema()); err != nil {
+		t.Fatal(err)
+	}
+	db := memDB(t)
+	sqliteExec(t, db, got.String())
+	for _, bad := range []string{
+		"INSERT INTO `child` (`id`) VALUES (0)",
+		"INSERT INTO `child` (`id`, `code`) VALUES (1, 'bad')",
+	} {
+		if _, err := db.Exec(bad); err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+			t.Errorf("%s: err = %v, want a CHECK constraint failure", bad, err)
+		}
+	}
+	if _, err := db.Exec("INSERT INTO `child` (`id`) VALUES (1)"); err != nil {
+		t.Errorf("a row that satisfies the constraints: %v", err)
+	}
+}
+
+func TestSQLiteSchemaDuplicateCheckName(t *testing.T) {
+	s := relationalSchema()
+	child := s.Defs["child"]
+	child.Checks = append(child.Checks, source.CheckDef{Name: "CK_ID", Clause: "(`id` > 1)", Enforced: true})
+	s.Defs["child"] = child
+	var b bytes.Buffer
+	if err := NewSQLite(datafile.Options{}).WriteSchema(&b, s); err == nil {
+		t.Errorf("WriteSchema succeeded with two CHECK constraints named ck_id:\n%s", b.String())
 	}
 }
 

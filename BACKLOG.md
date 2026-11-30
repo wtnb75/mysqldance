@@ -28,20 +28,6 @@
   - [ ] 付けない実行では、標準出力に何も出ない
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
-## B-147 [ready|P3] `--target sqlite` で CHECK 制約を出力する
-- 概要: 今は CHECK 制約を出さず、制約ごとに警告している。ビューの許可リスト（`--target sqlite` の節）と同じ方式で式を検査し、通る式の制約を `CREATE TABLE` の中に `CONSTRAINT 名 CHECK (式)` で出す。通らない式（MySQL 固有の関数など）は、今の警告のままにする。結果が MySQL と変わりうる式（文字列の比較など）には、ビューと同様に警告を付ける。
-- 仕様:
-  - 決定: 式は `information_schema.CHECK_CONSTRAINTS.CHECK_CLAUSE` から読む（MySQL 8.0.16 以降と MariaDB 10.2 以降。5.7 / 5.6 には CHECK がない）。MySQL は列に書いた CHECK もテーブルの CHECK も同じ形で返すので、出力は全部テーブルの制約 `CONSTRAINT 名 CHECK (式)` にする（1 列だけを見る制約なら意味は同じ）。`TABLE_CONSTRAINTS.ENFORCED = 'NO'`（`NOT ENFORCED`）の制約は出さず、理由つきで警告する。
-  - 決定: 式の検査と変換は、ビューの許可リストの字句解析（`internal/writer/sqliteview.go` の `lexView` と `viewConv`）を使い回す。式だけを渡せる口を足すか、`SELECT <式>` に包んで通して式の部分を取り出すかは実装で決める。許可リストを通らない式は出さず、「CHECK constraint X is not output: <理由>」の形で警告する（今の警告の文言を理由つきにする）。MySQL と結果が変わりうる式は出したうえで、ビューと同じ形の注意（`caution`）を警告に付ける。
-  - 前提: 今の読み出しは `internal/source/dialect.go` の `defChecks`（`TABLE_NAME, CONSTRAINT_NAME`）と `internal/source/def.go` の `defChecks` で、`TableDef.Checks` は名前だけ。式と `ENFORCED` を載せる形に広げる（名前の昇順は保つ）。MariaDB は `ENFORCED` の欄が無いので、方言ごとの問い合わせにする。`--target mysql` の出力は変えない。
-  - 前提: 書く場所は `internal/writer/sqlite.go` の `for _, c := range def.Checks`（今は警告だけ）の近くと、`CREATE TABLE` を組む所。制約名は `sqlvalue.QuoteIdent` で引用し、SQLite の制約名の衝突（同じ表の中）はエラーにする。
-  - 前提: 統合テストは `task test:integration`（MySQL 8.0 / 8.4）と `task test:integration:mariadb`。出力を `sqlite3`（既存の `compareSQLiteRows` と同じ流れ）で読み込み、制約に反する `INSERT` が失敗することを確かめる。5.7 / 5.6 は CHECK がないので、出力が変わらないことだけを確かめる。
-- 受け入れ条件:
-  - [ ] 許可リストを通る式の CHECK 制約（列とテーブルの両方）が `CREATE TABLE` に出る
-  - [ ] 許可リストを通らない式は出さず、理由を警告に書く
-  - [ ] MySQL 8.0 と MariaDB の出力を SQLite で読み込み、制約に反する行の挿入が失敗する統合テストがある
-  - [ ] README の SQLite の節（出力しないものの一覧を含む）を更新する
-
 ## B-148 [ready|P3] `--target postgres` で CHECK 制約を出力する
 - 依存: B-147
 - 概要: 今は CHECK 制約を出さず、制約ごとに警告している。ビューの許可リスト（`--target postgres` の節）と同じ方式で式を検査し、通る式の制約を `<db>.90-constraints.sql` に `ALTER TABLE ... ADD CONSTRAINT 名 CHECK (式)` で出す（データの後に張るので、既存の行が制約に合わないと失敗する）。通らない式は今の警告のままにする。`TINYINT(1)` を数値として使う式など、PostgreSQL が拒む形は出さない。
@@ -518,6 +504,12 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。確かめる列の型・文字集合・大きさ、`--target postgres` の出力での復元、案の比べ方を決める
 
+## B-253 [todo|P3] `--target sqlite` の CHECK 制約で、SQLite の比較が MySQL と違う列（`_ci` の文字列、ENUM / SET と数値）の扱いを決める
+- 依存: B-147
+- 概要: B-147 のレビューで出た範囲外の指摘。(1) 大文字小文字を区別しない（`_ci`）照合順序の文字列列を `=` / `IN` / `<>` で比べる式（例: `CHECK (code IN ('A','B'))` と値 `a` の行）は、MySQL は通し、SQLite は byte 比較で拒むので、復元が止まる。今は警告つきで出している。(2) ENUM / SET 列を数値と比べる式は、MySQL は添字・ビットで、SQLite は文字列のラベルで比べるので、同じく復元が止まりうる。今は検査していない。出さずに理由つきで警告するか、列に `COLLATE NOCASE` を付けるかを決める。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。(1) と (2) それぞれの扱い（出さない、`COLLATE NOCASE`、警告のまま）と、PostgreSQL 向け（B-148）に同じ判断を使うかを決める
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
@@ -652,6 +644,7 @@
 ## B-144 [done|P2] 長い文字列キーの `ORDER BY` が `max_sort_length` で切れないよう、セッションで最大に固定する
 ## B-145 [done|P3] 読み出しの失敗後に `rows.Close()` が残りを読み捨てる時間とロックの保持を測る
 ## B-146 [done|P3] コメントの言い過ぎと、台帳の根拠が弱い項目を直す
+## B-147 [done|P3] `--target sqlite` で CHECK 制約を出力する
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる
 ## B-152 [done|P2] MariaDB で DB 名つきで作ったトリガーの出力から DB 名を取り除く
 ## B-153 [done|P2] MariaDB の統合テストの前提を MariaDB に合わせて直す

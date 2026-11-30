@@ -1,0 +1,90 @@
+package writer
+
+import (
+	"slices"
+	"strings"
+
+	"mysqldance/internal/source"
+	"mysqldance/internal/sqlvalue"
+)
+
+// convertCheck turns the expression of a CHECK constraint (CHECK_CLAUSE, MySQL
+// syntax) into the text that goes between the parentheses of CHECK (...) in the
+// dialect d. It uses the same allow list as the views (lexView and viewConv), so
+// an expression that is not understood is refused, never carried over as it is.
+// If it cannot, reason says why and expr is empty. caution lists what in the
+// converted expression may give a result that differs from MySQL.
+// cols holds the columns that the target table has, by name in lower case
+// (column names do not depend on case in MySQL, MariaDB or SQLite).
+func convertCheck(d *viewDialect, clause string, cols map[string]source.ColumnDef) (expr string, caution []string, reason string) {
+	toks, reason := lexView(strings.TrimSpace(clause), d.target)
+	if reason != "" {
+		return "", nil, reason
+	}
+	sig := sigOf(toks)
+	if len(sig) == 0 {
+		return "", nil, "its expression is empty"
+	}
+	// The clause names the columns of its own table only, in backticks and without
+	// the table (information_schema prints it so).
+	var used []source.ColumnDef
+	for i, t := range sig {
+		// TRUE and FALSE are keywords of SQLite 3.23 and later. Older versions read
+		// them as column names, which CREATE TABLE refuses, and 3.7.16 is the oldest
+		// version that is supported. The views pass them, as a view is not checked
+		// until it is queried.
+		if t.kind == tokWord && (strings.EqualFold(t.text, "true") || strings.EqualFold(t.text, "false")) {
+			return "", nil, strings.ToUpper(t.text) + " cannot be converted to " + d.target
+		}
+		if t.kind != tokIdent {
+			continue
+		}
+		if sig.op(i-1, ".") || sig.op(i+1, ".") {
+			return "", nil, "a qualified column name cannot be converted to " + d.target
+		}
+		name := unquoteIdent(t.text)
+		col, ok := cols[strings.ToLower(name)]
+		if !ok {
+			return "", nil, "it uses the column " + sqlvalue.QuoteIdent(name) + ", which is not output"
+		}
+		// SQLite gives a DECIMAL column TEXT affinity and compares it with a number
+		// as text ('10.00' < '5'); a binary column is a BLOB, which is never equal to
+		// a text literal. Either way the constraint would refuse rows MySQL accepts.
+		if typ, _ := sqliteType(col); isNumericText(col) || typ == "BLOB" {
+			return "", nil, "it uses the column " + sqlvalue.QuoteIdent(name) + ", which " + d.target + " holds as " + typ
+		}
+		used = append(used, col)
+	}
+
+	c := &viewConv{d: d, caution: map[string]bool{}}
+	out := strings.TrimSpace(c.convert(toks))
+	if c.reason != "" {
+		return "", nil, c.reason
+	}
+	// MySQL writes the whole clause in parentheses; CHECK (...) has its own.
+	// convert writes "(" and ")" as they are, so out starts and ends with the
+	// parentheses that sig starts and ends with (review ledger R-295).
+	if sig.op(0, "(") && matchingParen(sig, 0) == len(sig)-1 {
+		out = strings.TrimSpace(out[1 : len(out)-1])
+	}
+	if slices.ContainsFunc(used, isCaseInsensitiveText) && comparesValues(sig) {
+		c.caution[cautionCaseText] = true
+	}
+	for _, k := range cautionOrder {
+		if c.caution[k] {
+			caution = append(caution, k)
+		}
+	}
+	return out, caution, ""
+}
+
+// comparesValues reports whether the expression compares values, where the
+// collation of a column decides the result.
+func comparesValues(sig sigToks) bool {
+	for i := range sig {
+		if sig.opIn(i, viewCmpOps) || sig.word(i, "in") || sig.word(i, "like") || sig.word(i, "between") {
+			return true
+		}
+	}
+	return false
+}

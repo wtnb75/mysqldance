@@ -34,6 +34,17 @@ var (
 // index that may be out of range (the neighbour of the first or last token).
 type sigToks []viewTok
 
+// sigOf returns toks without the white space.
+func sigOf(toks []viewTok) sigToks {
+	var sig sigToks
+	for _, t := range toks {
+		if t.kind != tokSpace {
+			sig = append(sig, t)
+		}
+	}
+	return sig
+}
+
 func (s sigToks) at(i int) (viewTok, bool) {
 	if i < 0 || i >= len(s) {
 		return viewTok{}, false
@@ -74,12 +85,7 @@ type viewRef struct {
 // typeCautions returns the cautions that follow from the types and collations
 // of the columns the view reads. defs is Schema.Defs.
 func typeCautions(toks []viewTok, defs map[string]source.TableDef) []string {
-	var sig sigToks
-	for _, t := range toks {
-		if t.kind != tokSpace {
-			sig = append(sig, t)
-		}
-	}
+	sig := sigOf(toks)
 	refs := resolveViewColumns(sig, defs)
 	byStart := make(map[int]viewRef, len(refs))
 	byEnd := make(map[int]viewRef, len(refs))

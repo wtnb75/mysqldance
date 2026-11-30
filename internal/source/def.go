@@ -19,9 +19,19 @@ type TableDef struct {
 	Indexes []IndexDef
 	// ForeignKeys lists the foreign keys sorted by name.
 	ForeignKeys []ForeignKey
-	// Checks lists the names of the CHECK constraints, sorted. Their
-	// expressions are MySQL syntax and are not read.
-	Checks []string
+	// Checks lists the CHECK constraints sorted by name. A CHECK written on a
+	// column is listed like one written on the table.
+	Checks []CheckDef
+}
+
+// CheckDef is one CHECK constraint of a TableDef.
+type CheckDef struct {
+	Name string
+	// Clause is CHECK_CLAUSE: the expression in MySQL syntax. MySQL writes it
+	// inside parentheses, MariaDB does not.
+	Clause string
+	// Enforced is false for a constraint declared NOT ENFORCED (MySQL 8.0.16+).
+	Enforced bool
 }
 
 // ColumnDef is one column of a TableDef.
@@ -102,7 +112,7 @@ func (s *Snapshot) Defs(ctx context.Context) (_ map[string]TableDef, err error) 
 		// Byte order, whatever collation the catalog sorted by.
 		slices.SortFunc(d.Indexes, func(a, b IndexDef) int { return cmp.Compare(a.Name, b.Name) })
 		slices.SortFunc(d.ForeignKeys, func(a, b ForeignKey) int { return cmp.Compare(a.Name, b.Name) })
-		slices.Sort(d.Checks)
+		slices.SortFunc(d.Checks, func(a, b CheckDef) int { return cmp.Compare(a.Name, b.Name) })
 		out[name] = *d
 	}
 	return out, nil
@@ -195,6 +205,30 @@ func (s *Snapshot) defForeignKeys(ctx context.Context, defs map[string]*TableDef
 	return rows.Err()
 }
 
+// unescapeCheckClause undoes the escaping that MySQL puts on CHECK_CLAUSE:
+// the text of the expression comes back as if it were the body of a string, with
+// \' for every quote and \\ for every backslash. A quote with no backslash before
+// it means that the server did not escape (the quote that opens a literal is
+// never preceded by one), so the text is returned as it is.
+func unescapeCheckClause(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\'' && (i == 0 || s[i-1] != '\\') {
+			return s
+		}
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '\\' || s[i+1] == '\'') {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 func (s *Snapshot) defChecks(ctx context.Context, defs map[string]*TableDef) error {
 	rows, err := s.conn.QueryContext(ctx, s.dialect.defChecks, s.name)
 	if err != nil {
@@ -202,12 +236,15 @@ func (s *Snapshot) defChecks(ctx context.Context, defs map[string]*TableDef) err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var table, name string
-		if err := rows.Scan(&table, &name); err != nil {
+		var table, name, clause, enforced string
+		if err := rows.Scan(&table, &name, &clause, &enforced); err != nil {
 			return err
 		}
+		if s.dialect.escapedCheckClause {
+			clause = unescapeCheckClause(clause)
+		}
 		if d, ok := defs[table]; ok {
-			d.Checks = append(d.Checks, name)
+			d.Checks = append(d.Checks, CheckDef{Name: name, Clause: clause, Enforced: enforced != "NO"})
 		}
 	}
 	return rows.Err()

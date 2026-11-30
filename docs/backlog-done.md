@@ -1510,6 +1510,21 @@
   - [x] R-087 と R-062 の理由に、影響（照合順序の変化、復元の失敗）が書かれている
   - [x] `task check` が通る。出力は変わらない
 
+## B-147 [done|P3] `--target sqlite` で CHECK 制約を出力する
+- 概要: 今は CHECK 制約を出さず、制約ごとに警告している。ビューの許可リスト（`--target sqlite` の節）と同じ方式で式を検査し、通る式の制約を `CREATE TABLE` の中に `CONSTRAINT 名 CHECK (式)` で出す。通らない式（MySQL 固有の関数など）は、今の警告のままにする。結果が MySQL と変わりうる式（文字列の比較など）には、ビューと同様に警告を付ける。
+- 仕様:
+  - 決定: 式は `information_schema.CHECK_CONSTRAINTS.CHECK_CLAUSE` から読む（MySQL 8.0.16 以降と MariaDB 10.2 以降。5.7 / 5.6 には CHECK がない）。MySQL は列に書いた CHECK もテーブルの CHECK も同じ形で返すので、出力は全部テーブルの制約 `CONSTRAINT 名 CHECK (式)` にする（1 列だけを見る制約なら意味は同じ）。`TABLE_CONSTRAINTS.ENFORCED = 'NO'`（`NOT ENFORCED`）の制約は出さず、理由つきで警告する。
+  - 決定: 式の検査と変換は、ビューの許可リストの字句解析（`internal/writer/sqliteview.go` の `lexView` と `viewConv`）を使い回す。式だけを渡せる口を足すか、`SELECT <式>` に包んで通して式の部分を取り出すかは実装で決める。許可リストを通らない式は出さず、「CHECK constraint X is not output: <理由>」の形で警告する（今の警告の文言を理由つきにする）。MySQL と結果が変わりうる式は出したうえで、ビューと同じ形の注意（`caution`）を警告に付ける。
+  - 前提: 今の読み出しは `internal/source/dialect.go` の `defChecks`（`TABLE_NAME, CONSTRAINT_NAME`）と `internal/source/def.go` の `defChecks` で、`TableDef.Checks` は名前だけ。式と `ENFORCED` を載せる形に広げる（名前の昇順は保つ）。MariaDB は `ENFORCED` の欄が無いので、方言ごとの問い合わせにする。`--target mysql` の出力は変えない。
+  - 前提: 書く場所は `internal/writer/sqlite.go` の `for _, c := range def.Checks`（今は警告だけ）の近くと、`CREATE TABLE` を組む所。制約名は `sqlvalue.QuoteIdent` で引用し、SQLite の制約名の衝突（同じ表の中）はエラーにする。
+  - 前提: 統合テストは `task test:integration`（MySQL 8.0 / 8.4）と `task test:integration:mariadb`。出力を `sqlite3`（既存の `compareSQLiteRows` と同じ流れ）で読み込み、制約に反する `INSERT` が失敗することを確かめる。5.7 / 5.6 は CHECK がないので、出力が変わらないことだけを確かめる。
+- 受け入れ条件:
+  - [x] 許可リストを通る式の CHECK 制約（列とテーブルの両方）が `CREATE TABLE` に出る
+  - [x] 許可リストを通らない式は出さず、理由を警告に書く
+  - [x] MySQL 8.0 と MariaDB の出力を SQLite で読み込み、制約に反する行の挿入が失敗する統合テストがある
+  - [x] README の SQLite の節（出力しないものの一覧を含む）を更新する
+- 結果: MySQL 8.0 / 8.4 と MariaDB 10.11 の統合テスト（TestSQLiteChecks）で確かめた。式は CHECK_CLAUSE から読み、MySQL は引用符を二重にエスケープして返すので戻している。DECIMAL などの TEXT 列、BLOB 列、TRUE / FALSE を使う式は出さない。_ci 列と ENUM / SET の比較は B-253。
+
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる
 - 概要: B-144 の検証で、`task test:integration:mariadb` が 10.11 と 11.4 の両方で `TestTriggersRoundTrip`（`internal/dump`）、`TestLockTimeout`、`TestParallelSnapshotAlignedByGlobalLock`、`TestParallelSnapshotLockWaitsForRunningStatement`、`TestRoutinesKeepSQLMode`、`TestTriggers`（`internal/source`）で失敗した。10.11 では、B-144 の変更を外しても同じ 6 件が失敗した。README の Compatibility の MariaDB の「Tested」と食い違うので、原因を調べ、テストの側かコードの側かを分けて記録する。コードは変えず、直す項目は結果を見てから別に積む。
 - 仕様:

@@ -199,6 +199,86 @@ func TestSQLiteRoundTrip(t *testing.T) {
 	}
 }
 
+// CHECK constraints that convert are in the SQLite schema and are enforced
+// there; the others are reported with the reason. MySQL 5.7 and 5.6 parse a
+// CHECK and keep nothing, so they have nothing to output.
+func TestSQLiteChecks(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE ck ("+
+			" id INT NOT NULL PRIMARY KEY,"+
+			// A CHECK on a column and on the table come out the same way. It has no
+			// name here: MariaDB takes no CONSTRAINT name on a column.
+			" age INT NOT NULL CHECK (age >= 0),"+
+			" name VARCHAR(20) NOT NULL,"+
+			" price DECIMAL(10,2) NOT NULL,"+
+			" CONSTRAINT ck_id CHECK (id BETWEEN 1 AND 1000),"+
+			" CONSTRAINT ck_name CHECK (name <> 'bad'),"+
+			// A quote and a backslash in a literal (MySQL escapes the clause once more).
+			" CONSTRAINT ck_quote CHECK (name <> 'it''s' AND name <> 'a\\\\b'),"+
+			" CONSTRAINT ck_len CHECK (char_length(name) > 0),"+
+			" CONSTRAINT ck_price CHECK (price >= 0))",
+		"INSERT INTO ck VALUES (1, 20, 'ok', 5.00), (2, 0, 'zero', 0.00)",
+	)
+	dir := t.TempDir()
+	log := e.dumpSQLite(t, dir, datafile.Options{}, db)
+	schema := readFiles(t, dir)[naming.SchemaFile(db)]
+
+	if e.isMySQL5(t) {
+		if strings.Contains(schema, "CHECK") || strings.Contains(log, "CHECK constraint") {
+			t.Errorf("a server that keeps no CHECK has one in the output:\n%s\n%s", schema, log)
+		}
+		return
+	}
+	for _, want := range []string{
+		"CHECK (`age` >= 0)",
+		"CONSTRAINT `ck_id` CHECK (",
+		"CONSTRAINT `ck_name` CHECK (",
+		"CONSTRAINT `ck_quote` CHECK (",
+	} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("the schema lacks %q:\n%s", want, schema)
+		}
+	}
+	for _, name := range []string{"ck_len", "ck_price"} {
+		if strings.Contains(schema, "`"+name+"`") {
+			t.Errorf("%s is in the schema, but it does not convert:\n%s", name, schema)
+		}
+	}
+	for _, want := range []string{
+		"CHECK constraint `ck_len` is not output: CHAR_LENGTH() cannot be converted to SQLite",
+		"CHECK constraint `ck_price` is not output: it uses the column `price`, which SQLite holds as TEXT",
+		"CHECK constraint `ck_name` is output, but its result may differ from MySQL",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
+	}
+
+	lite := restoreSQLite(t, dir)
+	want := cells(t, adminQuery{e}, "SELECT id, age, name, price FROM `"+db+"`.ck ORDER BY id")
+	if got := cells(t, lite, "SELECT id, age, name, price FROM ck ORDER BY id"); !reflect.DeepEqual(got, want) {
+		t.Errorf("rows in SQLite = %q, in MySQL = %q", got, want)
+	}
+	// Each row breaks one constraint that was output.
+	for _, bad := range []string{
+		"INSERT INTO ck VALUES (3, -1, 'x', '1.00')",
+		"INSERT INTO ck VALUES (1001, 1, 'x', '1.00')",
+		"INSERT INTO ck VALUES (3, 1, 'bad', '1.00')",
+		"INSERT INTO ck VALUES (3, 1, 'it''s', '1.00')",
+		`INSERT INTO ck VALUES (3, 1, 'a\b', '1.00')`,
+	} {
+		if _, err := lite.Exec(bad); err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+			t.Errorf("%s: err = %v, want a CHECK constraint failure", bad, err)
+		}
+	}
+	if _, err := lite.Exec("INSERT INTO ck VALUES (3, 1, 'fine', '1.00')"); err != nil {
+		t.Errorf("a row that satisfies the constraints: %v", err)
+	}
+}
+
 // compareSQLiteRows checks that every table of the sqliteFixture database db
 // holds the same rows in lite, a restored SQLite database, as in MySQL.
 func compareSQLiteRows(t *testing.T, e *env, db string, lite interface {
