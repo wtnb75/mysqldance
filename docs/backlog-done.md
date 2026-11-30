@@ -1280,6 +1280,21 @@
   - [x] ダンプの出力は変わらない
 - 結果: ParseFile を internal/naming に、ownedUnits を internal/dump に足した。routines / views / events のファイルも IsOwned の対象なので、設計書 15.2 の表の 4 つに加えて単位にした。名前が ParseFile で分解できない所有ファイルは、1 ファイルだけの単位（kindUnparsed）として残す。
 
+## B-133 [done|P3] `--defaults-file` で接続情報を読めるようにする
+- 概要: 設計書 7 節は「接続情報の受け渡しは mysqldump に倣う」とするが、今は `--password-file` と `MYSQL_PWD` だけで、`~/.my.cnf` を使う運用に合わない。`--defaults-file FILE` を足し、`[client]` と `[mysqldance]` の節の `host` / `port` / `user` / `password` / `socket` を読む。コマンドラインのフラグが優先する。指定しないときに `~/.my.cnf` を自動で読むことはしない（実行する環境で出力が変わらないようにする）。
+- 仕様:
+  - 決定: パスワードの優先順位は `--password-file` > `MYSQL_PWD` > `--defaults-file` の `password`。`host` / `port` / `user` / `socket` は、コマンドラインに明示したフラグ（`fs.Visit` で分かる）が設定ファイルの値より優先する。
+  - 決定: 接続フラグ（`cmd/mysqldance/readflags.go` の `readFlags`）を持つ全サブコマンド（ダンプ本体、`scan`、`scan-k`、将来の `check`）で使える。パスワードの読み取り（`scank.go` の関数）に、設定ファイルの値を最後の候補として足す。
+  - 前提: 書式は MySQL の option file の部分集合: `[group]`、`key = value`、`#` と `;` の行頭の注釈、値を `"` / `'` で囲む形。`[client]` の後に `[mysqldance]` を読み、後の節が優先する。読まない節とキーは無視する。`!include` / `!includedir` は読まずに無視する。キーの `-` と `_` は同じとして扱う。
+  - 前提: `~/.my.cnf` は自動で読まない（指定したファイルだけ）。
+- 受け入れ条件:
+  - [x] `--defaults-file` の `[client]` と `[mysqldance]` の `host` / `port` / `user` / `password` / `socket` が使われ、後の節とフラグが優先する
+  - [x] 読めないファイル、書式の誤りはエラーになる。対応しないキーは無視する（mysql クライアント用の設定と共用できるようにする）
+  - [x] group / others が読めるファイルは、`--password-file` と同じ警告になる。パスワードはログに出ない
+  - [x] `--password-file`、`MYSQL_PWD` との優先順位を README に書く（`--password-file` > `MYSQL_PWD` > 設定ファイル）
+  - [x] ダンプ本体、`scan`、`scan-k` のどれでも `--defaults-file` が使える
+- 結果: --defaults-file を追加。[client] と [mysqldance] の host/port/user/password/socket を読む。ダンプ本体と scan・scan-k・check で使える
+
 ## B-138 [done|P2] 同じ出力先への並行実行を、出力ディレクトリのロックで拒否する
 - 概要: 却下した指摘 R-012 の見直し。一時ファイルの名前は実行ごとに `.mysqldance-0001.tmp` から振り直され、開始時の `sweepTemps` は他の実行の一時ファイルも消す。実行 B が実行 A の一時ファイルを消して同じ名前で作り直すと、A の `commit` の rename が B の書きかけのファイルを A の最終名に置き、A は終了コード 0 で終わると思われる（コードを読んだ推論で、未再現）。cron の間隔より 1 回のダンプが長引くだけで起きる。出力ディレクトリに排他ロック（プロセスが終われば OS が解放する勧告ロック。Unix は `flock`、Windows は `LockFileEx`）を取り、取れなければ出力先に触る前にエラーにする。README の「同時に実行しない」は、拒否される旨に書き換える。
 - 仕様:

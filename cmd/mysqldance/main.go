@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"os/signal"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,25 +40,12 @@ func main() {
 }
 
 // readPasswordFile reads the file and warns when group or others can read it.
-// The mode is taken from the opened file, so it is the one of the bytes read.
-// Windows mode bits carry no access rules, so nothing is checked there. The
-// warning never carries the contents.
 func readPasswordFile(path string, logger *slog.Logger) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+	b, warn, err := readFileChecked(path, "password file")
+	if warn != "" {
+		logger.Warn(warn)
 	}
-	defer func() { _ = f.Close() }()
-	if runtime.GOOS != "windows" {
-		// Read bits only (B-024); a failed Stat skips the check, the read below still runs.
-		if fi, err := f.Stat(); err == nil {
-			if perm := fi.Mode().Perm(); perm&0o044 != 0 {
-				logger.Warn(fmt.Sprintf("password file %q is readable by group or others (mode %04o); "+
-					"restrict it, for example with chmod 600", path, perm))
-			}
-		}
-	}
-	return io.ReadAll(f)
+	return b, err
 }
 
 // The values of --definer: what to do with the DEFINER clause.
@@ -273,7 +259,8 @@ func parseArgsTo(args []string, getenv func(string) string, stderr io.Writer) (d
 		_, _ = fmt.Fprint(stderr, `usage: mysqldance [flags] -o DIR DB [DB...]
 
 Flags must come before the database names.
-The password is read from --password-file, else from MYSQL_PWD.
+The password is read from --password-file, else from MYSQL_PWD, else from the
+password of --defaults-file.
 Subcommand: mysqldance scan-k --help (measure k-anonymity of the columns marked
 quasi in the rule file), mysqldance scan --help (report where the values match
 rules for sensitive data), mysqldance check --help (report what a dump of the
@@ -284,6 +271,10 @@ server would run into, without dumping). They count only as the first argument.
   -u, --user USER            user name
       --socket PATH          Unix socket (overrides host and port)
       --password-file FILE   file holding the password
+      --defaults-file FILE   MySQL option file: host, port, user, password and
+                             socket of the groups [client] and [mysqldance]. A
+                             flag on the command line wins. ~/.my.cnf is not
+                             read unless named here
       --ssl-mode MODE        disabled, preferred, required, verify-ca or
                              verify-identity (default preferred)
       --ssl-ca FILE          PEM file of CA certificates to verify the server
@@ -421,24 +412,24 @@ server would run into, without dumping). They count only as the first argument.
 
 	var excludeTables, noDataTables, pgSchemas, latin1AsUTF8 stringList
 	var (
-		host, user, socket, passwordFile, output string
-		sslMode, sslCA, target, definer          string
-		sqlSecurity                              string
-		maskRules, saltFile                      string
-		logLevel, logFormat                      string
-		noLock, showVersion, caseSafeNames       bool
-		strictColumns, strictRules               bool
-		gitCommit, gitPush                       bool
-		gitMessage, gitRemote                    string
-		fileMode, dirMode                        string
-		sortMemory                               string
-		port, jobs, keepDaily, keepWeekly        int
-		rowsPerInsert, rowsPerFile               uint64
-		maxInsertBytes                           int
-		lockTimeout                              time.Duration
-		connectTimeout, readTimeout              time.Duration
-		progressInterval                         time.Duration
-		progressMode                             string
+		host, user, socket, passwordFile, defaultsFile, output string
+		sslMode, sslCA, target, definer                        string
+		sqlSecurity                                            string
+		maskRules, saltFile                                    string
+		logLevel, logFormat                                    string
+		noLock, showVersion, caseSafeNames                     bool
+		strictColumns, strictRules                             bool
+		gitCommit, gitPush                                     bool
+		gitMessage, gitRemote                                  string
+		fileMode, dirMode                                      string
+		sortMemory                                             string
+		port, jobs, keepDaily, keepWeekly                      int
+		rowsPerInsert, rowsPerFile                             uint64
+		maxInsertBytes                                         int
+		lockTimeout                                            time.Duration
+		connectTimeout, readTimeout                            time.Duration
+		progressInterval                                       time.Duration
+		progressMode                                           string
 	)
 	fs.StringVar(&host, "h", "127.0.0.1", "")
 	fs.StringVar(&host, "host", "127.0.0.1", "")
@@ -448,6 +439,7 @@ server would run into, without dumping). They count only as the first argument.
 	fs.StringVar(&user, "user", "", "")
 	fs.StringVar(&socket, "socket", "", "")
 	fs.StringVar(&passwordFile, "password-file", "", "")
+	fs.StringVar(&defaultsFile, "defaults-file", "", "")
 	fs.StringVar(&sslMode, "ssl-mode", source.SSLPreferred, "")
 	fs.StringVar(&sslCA, "ssl-ca", "", "")
 	fs.StringVar(&output, "o", "", "")
@@ -503,6 +495,12 @@ server would run into, without dumping). They count only as the first argument.
 	}
 	if showVersion {
 		return dump.Options{}, errVersion
+	}
+	// The option file fills what the command line left out, before the values are
+	// checked, so a wrong value in the file is refused like one on the command line.
+	defaults, err := applyDefaultsFile(fs, defaultsFile, connTargets{host: &host, port: &port, user: &user, socket: &socket})
+	if err != nil {
+		return dump.Options{}, err
 	}
 	// 0 is a value the user can give, and an invalid one, so "not given" is told
 	// from it by visiting the flags that were set.
@@ -604,6 +602,9 @@ server would run into, without dumping). They count only as the first argument.
 	logger, err := newLogger(logOut, logLevel, logFormat)
 	if err != nil {
 		return usage("%v", err)
+	}
+	if defaults.warn != "" {
+		logger.Warn(defaults.warn)
 	}
 	fm, err := parseMode(fileMode, 0o400)
 	if err != nil {
@@ -718,7 +719,7 @@ server would run into, without dumping). They count only as the first argument.
 	opt.Source.Jobs = jobs
 	opt.Source.LockTimeout = lockTimeout
 	opt.Source.ConnectTimeout, opt.Source.ReadTimeout = connectTimeout, readTimeout
-	if opt.Source.Password, err = loadPassword(passwordFile, getenv, logger); err != nil {
+	if opt.Source.Password, err = loadPassword(passwordFile, defaults.password, getenv, logger); err != nil {
 		return dump.Options{}, err
 	}
 	return opt, nil

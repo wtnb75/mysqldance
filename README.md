@@ -128,6 +128,7 @@ The first argument may name a subcommand. It counts only when it is exactly the 
 | `-u`, `--user` | (none) | User name |
 | `--socket` | (none) | Unix socket. Takes precedence over host and port |
 | `--password-file` | (none) | File containing the password. One trailing newline is stripped. A warning is logged if group or others can read it |
+| `--defaults-file` | (none) | MySQL option file to read `host`, `port`, `user`, `password` and `socket` from (see "Option file" below). A flag given on the command line wins over the file. `~/.my.cnf` is never read unless it is named here. A warning is logged if group or others can read it |
 | `--ssl-mode` | `preferred` | TLS mode: `disabled`, `preferred`, `required`, `verify-ca` or `verify-identity` (see "TLS" below) |
 | `--ssl-ca` | (none) | PEM file of CA certificates used to verify the server. Only with `required`, `verify-ca` or `verify-identity`; required by `verify-ca` |
 | `-o`, `--output` | (required) | Output directory. Created if missing |
@@ -166,7 +167,8 @@ The first argument may name a subcommand. It counts only when it is exactly the 
 | `--version` | off | Print the version and commit to standard output, then exit with 0. Builds made without the release ldflags use the build info Go recorded: the module version for `go install ...@vX.Y.Z`, and the VCS revision (with `-dirty` for a modified tree) for `go build` in a checkout. Without VCS information they print `dev` and `unknown` |
 | positional | (at least one required) | Names of the databases to dump |
 
-- The password is never accepted on the command line. If `--password-file` is given its contents are used; otherwise the `MYSQL_PWD` environment variable is used.
+- The password is never accepted on the command line. The first of these that is set is used: the contents of `--password-file`, the `MYSQL_PWD` environment variable (an empty one counts as not set), the `password` of `--defaults-file`.
+- **Option file.** `--defaults-file FILE` reads the groups `[client]` and then `[mysqldance]` (the later group wins, and so does the later line in a group) for the keys `host`, `port`, `user`, `password` and `socket`. It is a subset of the MySQL option file format: `[group]` headers, `key = value` lines, `#` and `;` comment lines, a trailing ` #` comment, and values in single or double quotes (a backslash sequence `\\`, `\"`, `\'`, `\n`, `\t`, `\r`, `\b` or `\s` is read as in MySQL, with or without quotes; any other backslash is kept). Keys are case-sensitive, as in MySQL, and `-` and `_` are the same in a key. `host` must not be empty, and `port` is digits only. Other groups and other keys are ignored, so a file made for the `mysql` client can be shared; `!include` and `!includedir` lines are skipped, not followed, so a value set in an included file is not seen. A file that cannot be read, a line that is not understood, or a `port` that is not between 1 and 65535 is an error (the message names the line, never its content). `host`, `port`, `user` and `socket` given on the command line win over the file, even when they hold the default value. A `socket` in the file is not used when `-h` or `-P` is given without `--socket`, because a socket takes precedence over host and port. A line that has no `=` and is not a single word (for example `password secret`) is an error, so a typo is not read as no setting. The subcommands `scan`, `scan-k` and `check` take the flag too.
 - Prefer `--password-file` for anything but a throwaway run. On some systems the environment of a process can be read by other processes of the same host (for example through `/proc/<pid>/environ` or `ps e`), and it is inherited by every child process of the shell that exported it. A password file is not, and mysqldance warns when one is readable by group or others (see "Warnings").
 - The exit code is 0 on success and 1 on any error (including usage errors). Errors and warnings go to standard error.
 - Naming a system database (`information_schema`, `mysql`, `performance_schema`, `sys`) or a database that does not exist is an error. Every name is checked right after connecting, before the output directory is touched and before any lock is taken, so one bad name among several stops the run with nothing created, written or deleted.
@@ -485,7 +487,7 @@ rules:
 
 | Flag | Description |
 | --- | --- |
-| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--ssl-mode`, `--ssl-ca` | As for the dump (the password is also read from `MYSQL_PWD`) |
+| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
 | `--mask-rules FILE` | The rule file (required). The rules are checked against the databases as for a dump, and every column marked quasi is measured. It is an error when none is marked, so a run that measured nothing cannot pass as one that found no fault. No salt is needed |
 | `--k N` | `N` is at least 1. Exit with status 1 when a row is in a group of fewer than `N` rows. Without it the command only reports |
 | `--format table\|json` | `table` (default) is a text table; `json` is one JSON object per table, one per line |
@@ -505,7 +507,7 @@ The report has one line per table, in the order of the database names, then of t
 
 | Flag | Description |
 | --- | --- |
-| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--ssl-mode`, `--ssl-ca` | As for the dump (the password is also read from `MYSQL_PWD`) |
+| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
 | `--scan-config FILE` | A gitleaks-compatible TOML rule file. Without it, only the built-in `pii` rules are used. With it, the file decides: no built-in rule is used unless the file says `[extend] useBuiltin = ["pii", "pii-columns"]`, and the standard gitleaks rules are not used unless it says `[extend] useDefault = true` (see below) |
 | `--mask-rules FILE` | A masking rule file, as for the dump. Adds the column `MASKED` (`yes` or `no`; the key `masked` with `--format json`) that says whether a dump with these rules would mask each finding. See "Unmasked findings" below. The rules are checked against the databases first, as a dump does, but no salt is needed. A rule for a database that is not scanned, or a table left out by `--exclude-table`, is an error, as in `scan-k` |
 | `--check` | With `--mask-rules` only (otherwise a usage error): exit with status 1 if a finding is not masked. The report is written first |
@@ -543,7 +545,7 @@ This is a check of the rules: "would a dump with these rules cover what the scan
 
 | Flag | Description |
 | --- | --- |
-| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--ssl-mode`, `--ssl-ca`, `--log-level`, `--log-format` | As for the dump (the password is also read from `MYSQL_PWD`) |
+| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca`, `--log-level`, `--log-format` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
 | `--format table\|json` | `table` (default) is a text table; `json` is one JSON object per result, one per line, with the keys `id`, `severity`, `scope`, `object`, `message` and `recommend` (a list, empty when nothing is recommended) |
 | `--fail-on error\|warn` | The lowest severity that makes the exit status 1 (default `error`) |
 
@@ -596,7 +598,7 @@ All connections must show the same point in time, but each starts its own snapsh
 
 Every warning is a `WARN` record of the log (see `--log-level` and `--log-format`) on standard error; nothing is written to standard output. The record carries a `database` attribute, and a warning that is about one table (the engine and size warnings, what a writer could not carry over from a table: a column, an index, a foreign key, a `CHECK` constraint) also a `table` attribute with the table's name, so `--log-format json` output can be filtered by table. A warning about a view (`view ... reads database ...`, `view ... is not output`, `view ... reads table ..., which is excluded`) is not about a table and has no `table` attribute. A warning about one trigger also has `table` and `trigger`, one about a routine also `routine` and `type` (`PROCEDURE` or `FUNCTION`), and one about an event also `event`. For example, in the text format: `time=... level=WARN msg="table `m` uses the MyISAM engine; ..." database=shop`. The warnings are the same between runs, in the same order; the time of a record (and the `duration` of the `INFO` records below) is what differs.
 
-A `--password-file` that group or others can read (any of the permission bits `0044`) also gets a warning, whose message names the file and its mode (never the contents); the run goes on. Restrict the file, for example with `chmod 600`. The mode is not checked on Windows, where it carries no access rules. The warning is a plain `WARN` record without a `database` attribute, written before the connection is made.
+A `--password-file` or `--defaults-file` that group or others can read (any of the permission bits `0044`) also gets a warning, whose message names the file and its mode (never the contents); the run goes on. Restrict the file, for example with `chmod 600`. The mode is not checked on Windows, where it carries no access rules. The warning is a plain `WARN` record without a `database` attribute, written before the connection is made.
 
 What the MySQL driver itself would write to standard error (for example `i/o timeout` after `--read-timeout`) is also a `WARN` record, with the message `mysql driver`, the driver's text in the attribute `message`, and the `host` and `port` (or `socket`) of the connection; it has no `database` attribute. The text is written as the driver gives it, except that the connection's password, if the text holds it, is replaced with `***`. `--log-level error` hides these records.
 

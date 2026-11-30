@@ -93,13 +93,18 @@ databases (a system database, or one that does not exist).
 Exit status: 0 no finding at --fail-on or above, 1 at least one, 2 could not
 check (a wrong flag, no connection or login, a failed query). A failed TLS
 handshake is a finding (C02), so it exits 1.
-The password is read from --password-file, else from MYSQL_PWD.
+The password is read from --password-file, else from MYSQL_PWD, else from the
+password of --defaults-file.
 
   -h, --host HOST            server host (default 127.0.0.1)
   -P, --port PORT            server port (default 3306)
   -u, --user USER            user name
       --socket PATH          Unix socket (overrides host and port)
       --password-file FILE   file holding the password
+      --defaults-file FILE   MySQL option file: host, port, user, password and
+                             socket of the groups [client] and [mysqldance]. A
+                             flag on the command line wins. ~/.my.cnf is not
+                             read unless named here
       --ssl-mode MODE        disabled, preferred, required, verify-ca or
                              verify-identity (default preferred)
       --ssl-ca FILE          PEM file of CA certificates to verify the server
@@ -135,7 +140,7 @@ The password is read from --password-file, else from MYSQL_PWD.
 	if err != nil {
 		return checkOptions{}, usage("%v", err)
 	}
-	src, logger, err := rf.resolve(getenv, stderr, usage)
+	src, logger, err := rf.resolve(fs, getenv, stderr, usage)
 	if err != nil {
 		return checkOptions{}, err
 	}

@@ -64,20 +64,6 @@
   - [ ] 付けない実行では、標準出力に何も出ない
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
-## B-133 [ready|P3] `--defaults-file` で接続情報を読めるようにする
-- 概要: 設計書 7 節は「接続情報の受け渡しは mysqldump に倣う」とするが、今は `--password-file` と `MYSQL_PWD` だけで、`~/.my.cnf` を使う運用に合わない。`--defaults-file FILE` を足し、`[client]` と `[mysqldance]` の節の `host` / `port` / `user` / `password` / `socket` を読む。コマンドラインのフラグが優先する。指定しないときに `~/.my.cnf` を自動で読むことはしない（実行する環境で出力が変わらないようにする）。
-- 仕様:
-  - 決定: パスワードの優先順位は `--password-file` > `MYSQL_PWD` > `--defaults-file` の `password`。`host` / `port` / `user` / `socket` は、コマンドラインに明示したフラグ（`fs.Visit` で分かる）が設定ファイルの値より優先する。
-  - 決定: 接続フラグ（`cmd/mysqldance/readflags.go` の `readFlags`）を持つ全サブコマンド（ダンプ本体、`scan`、`scan-k`、将来の `check`）で使える。パスワードの読み取り（`scank.go` の関数）に、設定ファイルの値を最後の候補として足す。
-  - 前提: 書式は MySQL の option file の部分集合: `[group]`、`key = value`、`#` と `;` の行頭の注釈、値を `"` / `'` で囲む形。`[client]` の後に `[mysqldance]` を読み、後の節が優先する。読まない節とキーは無視する。`!include` / `!includedir` は読まずに無視する。キーの `-` と `_` は同じとして扱う。
-  - 前提: `~/.my.cnf` は自動で読まない（指定したファイルだけ）。
-- 受け入れ条件:
-  - [ ] `--defaults-file` の `[client]` と `[mysqldance]` の `host` / `port` / `user` / `password` / `socket` が使われ、後の節とフラグが優先する
-  - [ ] 読めないファイル、書式の誤りはエラーになる。対応しないキーは無視する（mysql クライアント用の設定と共用できるようにする）
-  - [ ] group / others が読めるファイルは、`--password-file` と同じ警告になる。パスワードはログに出ない
-  - [ ] `--password-file`、`MYSQL_PWD` との優先順位を README に書く（`--password-file` > `MYSQL_PWD` > 設定ファイル）
-  - [ ] ダンプ本体、`scan`、`scan-k` のどれでも `--defaults-file` が使える
-
 ## B-134 [ready|P3] フラグを DB 名の後ろにも書けるようにする
 - 概要: Go の標準の `flag` は最初の位置引数で解析を止めるので、`mysqldance -o out db --jobs 4` の `--jobs` は DB 名として扱われ、「DB が見つからない」という分かりにくいエラーになる（README の Limitations にある制限）。位置引数とフラグを混ぜて書けるようにする。`--` の後は全て DB 名として扱う。
 - 仕様:
@@ -691,6 +677,7 @@
 ## B-125 [done|P3] `--latin1-as-utf8` の指定の解析と検証を実装する
 ## B-129 [done|P3] 差分の要約のための、行の比較の部品を作る
 ## B-130 [done|P3] 差分の要約のために、前回のファイルを単位に振り分ける
+## B-133 [done|P3] `--defaults-file` で接続情報を読めるようにする
 ## B-138 [done|P2] 同じ出力先への並行実行を、出力ディレクトリのロックで拒否する
 ## B-139 [done|P2] リポジトリに LICENSE を置く
 ## B-140 [done|P2] 本物の `mysql` クライアントで復元する統合テストを足す
