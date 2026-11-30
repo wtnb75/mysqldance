@@ -1982,3 +1982,17 @@
 - 却下の理由: 桁数は、番号の値ではなく、そのテーブルの部品の総数の桁数で決まる（`dataFileParts` の `width := max(minPartDigits, len(fmt.Sprint(n)))`）。12000 個に分けたテーブルの 1 番は `00001` で、先頭の 0 は正しい名前である。先頭の 0 を拒否する規則を入れると `TestParseFileInvertsPlanNames` が落ちた。
 - 初出: B-130
 - 再出: 1（2 回目のレビューで「番号の桁数が、その番号の値の桁数より少ない名前を拒否する」形で再び出た。値の桁数ではなく総数で決まるので同じ理由で却下）
+
+## R-277 `endedByTerminator` が自前の判定で、`flag` パッケージとずれると位置引数を取りこぼす
+- 対象: cmd/mysqldance/interspersed.go の `endedByTerminator`
+- 指摘: `fs.Parse` が `--` で止まったかを、読み取り済みの引数を自前でたどって推測している。`-name=value`、`-bool=false`、`Lookup` で見つからない名前、独自の `flag.Value`（`--latin1-as-utf8` など）でずれるのではないか。
+- 却下の理由: `flag` パッケージが次の引数を値に取るかは、「`=` を含まない」かつ「値が `IsBoolFlag()` を持たない」だけで決まる（`FlagSet.parseOne`）。`endedByTerminator` は同じ 2 つの条件だけを使う。`-name=value` と `-bool=false` は `=` を含むので 1 つだけ読む。独自の `flag.Value`（`fs.Var`）は `IsBoolFlag` を持たないので、`flag` パッケージと同じく次の引数を値に取る。`Lookup` で見つからない名前は、`Parse` が既にエラーにしているので、ここには来ない。`fs.Arg(0)` を元の引数と比べる案は、`-o --` の値の `--` と終端の `--` を区別できない。`TestParseInterspersed` に、値が `--` のとき、`fs.Var` のフラグの後の `--` を入れてある。
+- 初出: B-134
+- 再出: 0
+
+## R-278 位置引数の後ろの綴り違いのフラグが、データベース名ではなく使い方の誤りになる
+- 対象: cmd/mysqldance/main.go の parseArgsTo、cmd/mysqldance/interspersed.go の `parseInterspersed`
+- 指摘: これまで `mydb -x` は DB 名が 2 つ（`mydb`、`-x`）だった。今は `-x` がフラグとして解析され、使い方の誤りになる。挙動の変更ではないか。
+- 却下の理由: B-134 の確定した仕様そのもの（位置引数とフラグを混ぜて書ける。`--` の後だけが全て DB 名）。`-` で始まる DB 名は `--` の後に書く。以前の挙動は、README の Limitations に書いた「DB が見つからない」という分かりにくいエラーの原因だった。
+- 初出: B-134
+- 再出: 0

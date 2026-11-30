@@ -98,7 +98,8 @@ func parseScanK(args []string, getenv func(string) string, stderr io.Writer) (sc
 
 Measures k-anonymity: for each table that has a column marked "quasi: true" in
 the rule file, how many rows share each combination of values of those columns.
-Prints counts only, never a value. Flags must come before the database names.
+Prints counts only, never a value. Flags and database names may be mixed; after
+"--" every argument is a database name.
 Exit status: 0 measured (and no row under --k), 1 rows under --k, 2 not run.
 The password is read from --password-file, else from MYSQL_PWD, else from the
 password of --defaults-file.
@@ -138,7 +139,8 @@ password of --defaults-file.
 	fs.StringVar(&maskRules, "mask-rules", "", "")
 	fs.Int64Var(&k, "k", 0, "")
 	fs.StringVar(&format, "format", scanKFormatText, "")
-	if err := fs.Parse(args); err != nil {
+	dbs, err := parseInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return scanKOptions{}, err
 		}
@@ -150,7 +152,7 @@ password of --defaults-file.
 	switch {
 	case maskRules == "":
 		return scanKOptions{}, usage("--mask-rules is required: the columns to measure are the ones marked quasi in it")
-	case fs.NArg() == 0:
+	case len(dbs) == 0:
 		return scanKOptions{}, usage("at least one database name is required")
 	case kGiven && k < 1:
 		return scanKOptions{}, usage("--k must be at least 1")
@@ -166,6 +168,6 @@ password of --defaults-file.
 		return scanKOptions{}, fmt.Errorf("--mask-rules: %w", err)
 	}
 	opt := scanKOptions{format: format}
-	opt.Source, opt.DBs, opt.ExcludeTables, opt.Rules, opt.K, opt.Log = src, fs.Args(), rf.excludeTables, rules, k, logger
+	opt.Source, opt.DBs, opt.ExcludeTables, opt.Rules, opt.K, opt.Log = src, dbs, rf.excludeTables, rules, k, logger
 	return opt, nil
 }
