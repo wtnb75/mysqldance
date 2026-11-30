@@ -17,7 +17,7 @@ import (
 // (review ledger R-045).
 //
 // A cell that has original bytes (B-233) adds them after the literals, as 0x00,
-// the column's position and the bytes. A literal never holds a 0x00 (it writes
+// the column's position, the length and the bytes. A literal never holds a 0x00 (it writes
 // NUL as \0), so this cannot change the order of rows that differ in their
 // literals. It makes two rows that read the same text but hold other bytes sort
 // apart: extsort needs equal keys to mean equal records.
@@ -32,6 +32,9 @@ func appendSortKey(dst []byte, row []sqlvalue.Value) []byte {
 		if orig, _, ok := v.Original(); ok {
 			dst = append(dst, 0)
 			dst = binary.AppendUvarint(dst, uint64(i))
+			// The length makes it self-delimiting: the bytes may hold a 0x00 too.
+			dst = binary.AppendUvarint(dst, uint64(len(orig)))
+			// The length makes it self-delimiting: the bytes may hold a 0x00 too.
 			dst = append(dst, orig...)
 		}
 	}

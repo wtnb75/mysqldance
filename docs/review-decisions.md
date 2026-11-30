@@ -1933,3 +1933,10 @@
 - 却下の理由: submodule の git ディレクトリは `.git/modules/<名前>` にあり、`--git-dir` と `--git-common-dir` が同じ（共有しない）。`setUpRepo` と `gc` が触るのは、その submodule 自身の設定とオブジェクトだけで、親のリポジトリには届かない。共有するのは linked worktree で、こちらは `ownGitDir` が拒む（`TestPreflightLinkedWorktree`）。submodule を拒む根拠をコードの挙動から示せない。
 - 初出: B-226
 - 再出: 0
+
+## R-270 往復の判定の `<cs>_bin` の比較が PAD SPACE で、割り当てのない符号を「等しい」と見逃しうる
+- 対象: internal/source/charset.go の rawCheckSelect
+- 指摘: `CONVERT(CONVERT(v USING utf8mb4) USING <cs>) COLLATE <cs>_bin = v COLLATE <cs>_bin` は照合順序を通すので、等しくないバイト列を等しいと見て、`Original()` を付けずに `?` のまま出すことがある。
+- 却下の理由: 設計書 11 節の確認済みの式そのもの（B-118）。`_bin` の照合順序が等しいと見る差は、末尾の空白の数だけ（PAD SPACE）で、往復で値が末尾の空白だけ変わる変換はない（変換は 1 文字ごとで、空白は 0x20 のまま戻る）。割り当てのない符号は `?`（0x3F）などの別のバイトになり、`_bin` でも等しくならない。5 つの文字集合の固定の符号（`TestUnassignedCodesAreReadAsOriginalBytes`）と、末尾の空白を含む値で確かめた。
+- 初出: B-233
+- 再出: 0

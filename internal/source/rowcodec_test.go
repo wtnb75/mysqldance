@@ -142,6 +142,33 @@ func TestSortKeySeparatesOriginalBytes(t *testing.T) {
 	}
 }
 
+// The original bytes of a cell may hold 0x00 (ucs2 writes "A" as 00 41), so the
+// suffix must be self-delimiting: these two rows differ, and their keys must too.
+func TestSortKeyOriginalBytesAreDelimited(t *testing.T) {
+	v := func(orig ...byte) sqlvalue.Value {
+		return sqlvalue.NewValueWithOriginal("VARCHAR", []byte("?"), "ucs2", orig)
+	}
+	none := sqlvalue.NewValue("VARCHAR", []byte("?"), false)
+	a := appendSortKey(nil, []sqlvalue.Value{v(0x00, 0x41), v(0x00, 0x42)})
+	b := appendSortKey(nil, []sqlvalue.Value{v(0x00, 0x41, 0x00, 0x01, 0x00, 0x42), none})
+	if string(a) == string(b) {
+		t.Errorf("different rows share the key %q", a)
+	}
+}
+
+// A literal never holds a 0x00 (appendSortKey relies on it to start the suffix).
+func TestSortKeyLiteralsHoldNoNUL(t *testing.T) {
+	row := []sqlvalue.Value{
+		sqlvalue.NewValue("VARCHAR", []byte("a\x00b"), false),
+		sqlvalue.NewValue("BLOB", []byte("\x00\x01"), false),
+		sqlvalue.NewValue("BIT", []byte{0, 1}, false),
+		sqlvalue.NewValue("VARBINARY", []byte{}, false),
+	}
+	if k := appendSortKey(nil, row); slices.Contains(k, 0) {
+		t.Errorf("the key of a row without original bytes holds a 0x00: %q", k)
+	}
+}
+
 func TestSortKeyMatchesJoinedLiterals(t *testing.T) {
 	row := []sqlvalue.Value{
 		sqlvalue.NewValue("int", []byte("2"), false),

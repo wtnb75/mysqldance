@@ -35,7 +35,8 @@ func hasUnassignedCodes(charset string) bool {
 // rawCheckSelect returns the select item that reads the original bytes of c, a
 // column whose character set has unassigned codes, when the value does not
 // survive the trip to utf8mb4 and back, and NULL when it does (or when the value
-// is NULL). The comparison is binary, so no collation hides a difference. A
+// is NULL). The comparison uses the _bin collation: it pads with spaces, but the
+// trip never changes only the trailing spaces, so it hides no loss (R-270). A
 // conversion that gives NULL (a code the character set cannot convert at all)
 // does not equal the value either. The character set name is one of the fixed
 // list, not user input.

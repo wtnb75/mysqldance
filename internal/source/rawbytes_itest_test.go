@@ -61,7 +61,11 @@ func TestUnassignedCodesAreReadAsOriginalBytes(t *testing.T) {
 				" (3, _%[1]s X'3F', _%[1]s X'3F', 'l3', 'u3'),"+
 				" (4, NULL, NULL, NULL, NULL),"+
 				" (5, _%[1]s X'61%[2]s62', _%[1]s X'61%[2]s62', 'l5', 'u5'),"+
-				" (6, _%[1]s X'', _%[1]s X'', '', '')", c.charset, c.unassigned, c.assigned),
+				" (6, _%[1]s X'', _%[1]s X'', '', ''),"+
+				// Trailing spaces: the _bin collation of the check pads with them, so they
+				// must not make a lost value look equal (and must not make 'a ' lossy).
+				" (7, _%[1]s X'%[2]s20', _%[1]s X'%[2]s20', 'l7', 'u7'),"+
+				" (8, _%[1]s X'6120', _%[1]s X'6120', 'l8', 'u8')", c.charset, c.unassigned, c.assigned),
 		)
 	}
 	s := openSnapshot(t, cfg, db)
@@ -80,6 +84,8 @@ func TestUnassignedCodesAreReadAsOriginalBytes(t *testing.T) {
 				{"NULL", ""},
 				{"'a?b'", "61" + c.unassigned + "62"},
 				{"''", ""},
+				{"'? '", c.unassigned + "20"},
+				{"'a '", ""},
 			}
 			if len(rows) != len(want) {
 				t.Fatalf("%d rows, want %d", len(rows), len(want))
