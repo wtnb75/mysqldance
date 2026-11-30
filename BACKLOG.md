@@ -584,22 +584,6 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。空の表のデータファイルの有無、`--jobs` や複数ファイルに分かれる表での位置、大きい表（100 万行より大きい）で undo log が問題にならないかの確認、MySQL 5.6 / 5.7 / MariaDB での確認、`Taskfile.yml` の統合テストの足し方を決める
 
-## B-244 [ready|P2] `--jobs` で、書き出しの警告を表の順に出す
-- 概要: `--jobs` が 2 以上のとき、`writeTable` が出す書き出しの警告（`writer.Warner`、例: sqlite の `-0`）と「table dumped」の行は、表が終わった順に出る。B-137 で読む順を推定行数の降順にしたので、この順序は推定行数で変わる。`jobs_determinism_test.go` は警告の順序が `--jobs 1` と一致することを求めているが、統合テストなので単体テストでは確かめられない。`writeTables` の後で、警告を表の順に出す。
-- 仕様:
-  - 決定: 書き出しの警告は表の順に出す。「table dumped」は進捗として終わった順のまま変えない（README の `table dumped` の記述が、すでに「the order the tables finish」と書いている）。
-  - 決定: 失敗した実行では、書き出しの警告を出さない（その実行のエラーだけが報告される）。成功した実行だけが、全表を書き終えた後に表の順で出す。
-  - 前提: 持ち方は、`internal/dump/dump.go` の `tableResult` に警告の列を足し、`writeTable` が `logWarning` を呼ぶ代わりにそこへ入れる。`writeTables` が `firstError` と `ctx.Err()` を確かめた後の、表を順に回すループ（`warnTableShortened` の前）で `logWarning` を呼ぶ。`writer.Warner` の `Warnings()` を読む位置（最後の失敗の点の後）は変えない。
-  - 前提: `warnTableShortened` との前後は、表ごとに「書き出しの警告 → 短縮の警告」とする（今は書き出しの警告が先に出ているので、同じ順）。
-  - 前提: B-234 / B-235 が足すログ（表・列ごとの件数）も、同じ経路で出す。
-  - 前提: README の「Parallel reads」の記述（「The schema, the table list and the warnings are still read on the first connection, one table after another, so their order does not change」）に、書き出しの警告も表の順に出ることを足す。`table dumped` の記述は変えない。
-  - 前提: `internal/dump/jobs_determinism_test.go`（統合テスト）が、`--jobs` 1 と 2 以上で警告の行の並びが同じことを求めている。単体テストでは、偽の `rowSource` と `Warner` を持つ偽のライタで、表の終わる順を逆にして（先の表が遅い）、警告が表の順に出ることを確かめる。
-- 受け入れ条件:
-  - [ ] `--jobs` が 2 以上で、書き出しの警告が、表の終わる順によらず表の順に出る（単体テスト）
-  - [ ] 失敗した実行では、書き出しの警告が出ない（単体テスト）
-  - [ ] `jobs_determinism_test.go` が通り、`table dumped` の順序は変わらない
-  - [ ] README の「Parallel reads」を更新する
-
 ## B-245 [todo|P3] `mysqldance check` に、カタログで分かる検査（C04 から C07）を足す
 - 依存: B-122
 - 概要: B-123 の分割の 1 つ目。設計書 13.9 の 3 のうち、判定を結果の列を返す関数に分けてある C04（`viewDefinitionFindings`）、C05（`columnVisibilityFindings`）、C06（`nonInnoDBFindings`）、C07（`tableTypeFindings`）を、`source.Inspect` から呼ぶ。`Inspect` は今 `Snapshot` を持たないので、カタログを読む部分を、ロックもスナップショットも取らない読み取りだけの形で足す。
@@ -629,6 +613,11 @@
 - 概要: B-124 の分割の 2 つ目。設計書 13.4 の C11。行をダンプと同じライタの変換に通して（13.7）、`--target postgres` で止まる値を表・列ごとの件数で報告する。`--target sqlite` の構造の警告もここで足す。同じ DB を `--target postgres` でダンプしたときの成否と一致することをテストで確かめる。
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。ライタの変換だけを呼ぶ口（出力は捨てる）をどこに置くか、`sqlite` の構造の警告の取り出し方、C09 との重複の扱いを決める
+
+## B-250 [todo|P2] `TestProgressRecordEveryInterval` が不安定なのを直す
+- 概要: `internal/dump/progress_test.go` の `TestProgressRecordEveryInterval` は、`go test ./internal/dump -run TestProgressRecordEveryInterval -count=2000 -cpu 1,2 -race` で、`origin/main` でも落ちる（B-244 の PR の CI でも落ちた）。偽の時計の tick を送った後、`startProgress` のゴルーチンが記録を出すのを待たずに `p.end` と `addRows` が進むため、記録の行数や `running` が期待とずれる、または記録が欠けるとみられる（推定。未調査）。テストの側で、tick が処理されたことを待ってから次に進むようにする。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。原因を確かめ、直すのがテストの同期だけで足りるか（`progress.go` の変更が要るか）を決める
 
 # Done
 
@@ -791,3 +780,4 @@
 ## B-225 [done|P2] git 世代: `--keep-weekly M` で週次ブランチ（`weekly/YYYY-Www`）を作り、保持数を超えた週次を消す（第 2 段階の 2）
 ## B-226 [done|P3] git 世代: 第 1 段階の最終レビューで先送りした 5 点を直す
 ## B-233 [done|P2] 文字集合に割り当てのない符号の値を、読み出しで生のバイト列として持つ
+## B-244 [done|P2] `--jobs` で、書き出しの警告を表の順に出す
