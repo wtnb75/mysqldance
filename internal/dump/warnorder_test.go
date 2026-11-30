@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/naming"
@@ -48,7 +49,30 @@ func (w warnRowWriter) Warnings() []writer.Warning {
 // fails.
 type gatedRows struct {
 	wait map[string]<-chan struct{}
-	done func(table string) error
+	// logWait holds a table back until the log has this text (set by
+	// runWarnTables, which owns the log).
+	logWait map[string]string
+	log     *syncBuf
+	done    func(table string) error
+}
+
+// syncBuf is a log buffer that the tables can write to and the test can read
+// at the same time.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 func (g gatedRows) EachRow(ctx context.Context, t source.TableInfo, _ func([]sqlvalue.Value) error) error {
@@ -57,6 +81,15 @@ func (g gatedRows) EachRow(ctx context.Context, t source.TableInfo, _ func([]sql
 		case <-ch:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+	}
+	if want := g.logWait[t.Name]; want != "" {
+		deadline := time.Now().Add(10 * time.Second)
+		for !strings.Contains(g.log.String(), want) {
+			if ctx.Err() != nil || time.Now().After(deadline) {
+				return errors.New("timed out waiting for " + want)
+			}
+			time.Sleep(time.Millisecond)
 		}
 	}
 	if g.done != nil {
@@ -78,8 +111,9 @@ func warnTables() []source.TableInfo {
 func runWarnTables(t *testing.T, w writer.Writer, rows gatedRows) (string, error) {
 	t.Helper()
 	dir := t.TempDir()
-	var log bytes.Buffer
-	opt := Options{OutDir: dir, Log: testLogger(&log), Writer: w}
+	log := &syncBuf{}
+	rows.log = log
+	opt := Options{OutDir: dir, Log: testLogger(log), Writer: w}
 	st := &stage{dir: dir}
 	tables := warnTables()
 	var tot dbTotals
@@ -88,21 +122,11 @@ func runWarnTables(t *testing.T, w writer.Writer, rows gatedRows) (string, error
 }
 
 // The write warnings come in table order, however the tables finish. Table a
-// waits until b has been written, so b finishes first; the progress records
-// stay in the order the tables finish.
+// waits until the record of b ("table dumped") is in the log, so b finishes
+// first; the progress records stay in the order the tables finish.
 func TestWriteTablesWarningsInTableOrder(t *testing.T) {
-	bDone := make(chan struct{})
-	var once sync.Once
 	w := warnWriter{Writer: writer.NewMySQL(datafile.Options{})}
-	rows := gatedRows{
-		wait: map[string]<-chan struct{}{"a": bDone},
-		done: func(table string) error {
-			if table == "b" {
-				once.Do(func() { close(bDone) })
-			}
-			return nil
-		},
-	}
+	rows := gatedRows{logWait: map[string]string{"a": "table=b rows"}}
 	log, err := runWarnTables(t, w, rows)
 	if err != nil {
 		t.Fatal(err)
