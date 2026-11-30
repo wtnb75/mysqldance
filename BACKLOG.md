@@ -614,6 +614,11 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。ライタの変換だけを呼ぶ口（出力は捨てる）をどこに置くか、`sqlite` の構造の警告の取り出し方、C09 との重複の扱いを決める
 
+## B-250 [todo|P3] `TestProgressRecordEveryInterval` が不安定なのを直す
+- 概要: `internal/dump/progress_test.go` の `TestProgressRecordEveryInterval` は、`go test ./internal/dump -run TestProgressRecordEveryInterval -count=2000 -cpu 1,2 -race` で、`origin/main` でも落ちる（B-244 の PR の CI でも落ちた）。偽の時計の tick を送った後、`startProgress` のゴルーチンが記録を出すのを待たずに `p.end` と `addRows` が進むため、記録の行数や `running` が期待とずれる、または記録が欠けるとみられる（推定。未調査）。テストの側で、tick が処理されたことを待ってから次に進むようにする。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。原因を確かめ、直すのがテストの同期だけで足りるか（`progress.go` の変更が要るか）を決める
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
