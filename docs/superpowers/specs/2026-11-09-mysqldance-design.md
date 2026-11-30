@@ -703,9 +703,9 @@ mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format ta
 検査は、次の 4 つで保証する。
 
 1. **許可する文を限る**: 検査の接続が送る文は、`SELECT`、`SHOW`、`SET SESSION`（セッションだけの変数。ダンプの `pinSession` と同じもの）、`START TRANSACTION READ ONLY`、`ROLLBACK` だけ。`FLUSH`、`LOCK TABLES`、`UNLOCK TABLES`、`SET GLOBAL`、`INSERT` / `UPDATE` / `DELETE` / DDL は送らない。**ロックを取らない**: `FLUSH TABLES WITH READ LOCK` は権限の確認にも使わない（13.2。他のセッションの書き込みを止めるため）。権限は `SHOW GRANTS` で読む。
-2. **サーバーに書き込みを拒否させる**: 検査の接続は `START TRANSACTION READ ONLY` で始める。書き込みの文があれば、サーバーが拒否する。`START TRANSACTION READ ONLY` が 5.6 と MariaDB で通るかは、**この調査では確かめていない**（マニュアルでは 5.6.5 以降）。実装の項目で確かめる。通らない版では、このトランザクションを省き、1 と 3 で保証する。
+2. **サーバーに書き込みを拒否させる**: 検査の接続は `START TRANSACTION READ ONLY` で始める。書き込みの文があれば、サーバーが拒否する。`START TRANSACTION READ ONLY` が通るかは、B-122 で実機で確かめた（確認日: 2026-11-30、`TestInspectStartTransactionReadOnly`）: MySQL 5.6.51、5.7.44、8.0、8.4、MariaDB 10.11.19、11.4.13 の**全部で通り**、その中の `INSERT` は `Error 1792: Cannot execute statement in a READ ONLY transaction` で拒否された。実装（`source.Inspect`）は、この文が構文エラー（1064）になるサーバーでは、トランザクションを省いて 1 と 3 だけで保証する（確かめた版では起きない）。1 は `source/guard.go` の `checkReadOnlyStatement` が、文を送る前に確かめる（許可リストにない文は、サーバーに届かずにツールの中で拒否される）。許可リストは、`SELECT`（`INTO OUTFILE` / `DUMPFILE`、`FOR UPDATE` / `FOR SHARE` / `LOCK IN SHARE MODE`、`GET_LOCK` などのロックの関数を含まないもの）、`SHOW`、`ROLLBACK`、`SET SESSION ...` / `SET NAMES ...` / `SET TIME_ZONE ...`（`GLOBAL` / `PERSIST` を含まないもの）、`START TRANSACTION READ ONLY`。セミコロンと、文のどこかにあるコメント（`/*`、`--`、`#`）は拒否する。
 3. **テストで文を検査する**: ドライバの前に文を記録するラッパー（`database/sql/driver` の `Connector` を包む）を置き、検査が送った**全ての文の先頭の語**が、1 の許可リストにあることを、統合テストで確かめる。MySQL なしの単体テストでは、ラッパーに偽のドライバをつないで同じ検査をする。
-4. **サーバー側のカウンタで確かめる**: 検査の終わりに、同じセッションの `SHOW SESSION STATUS LIKE 'Com_%'` のうち、`Com_flush`、`Com_lock_tables`、`Com_insert`、`Com_update`、`Com_delete`、`Com_create_*`、`Com_drop_*`、`Com_alter_*`、`Com_grant` などが 0 であることを、統合テストで確かめる（ラッパーが見落とした文を、サーバーの数え方で捕まえる）。
+4. **サーバー側のカウンタで確かめる**（B-122 の時点では**未実装**。テストにはまだない）: 検査の終わりに、同じセッションの `SHOW SESSION STATUS LIKE 'Com_%'` のうち、`Com_flush`、`Com_lock_tables`、`Com_insert`、`Com_update`、`Com_delete`、`Com_create_*`、`Com_drop_*`、`Com_alter_*`、`Com_grant` などが 0 であることを、統合テストで確かめる（ラッパーが見落とした文を、サーバーの数え方で捕まえる）。
 
 さらに、**統合テストは `SELECT` と、必要な `SHOW VIEW` だけを持つ読み取り専用のアカウント**で `check` を通す（そのアカウントで検査が最後まで走ることが、書き込みの権限を使っていない証拠になる）。ダンプの特権テスト（R-073）と同じように、アカウントは DB 名ではなく固定の短い名前で作る。
 

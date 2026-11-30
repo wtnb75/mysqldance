@@ -9,8 +9,8 @@ import (
 	"mysqldance/internal/source"
 )
 
-// readFlags are the flags that the subcommands which only read (scan-k, scan)
-// share: the connection, the tables left out, the lock and the log.
+// readFlags are the flags that the subcommands which only read (scan-k, scan,
+// check) share: the connection, the tables left out, the lock and the log.
 type readFlags struct {
 	host, user, socket, passwordFile string
 	sslMode, sslCA                   string
@@ -22,6 +22,15 @@ type readFlags struct {
 
 // register adds the flags to fs.
 func (f *readFlags) register(fs *flag.FlagSet) {
+	f.registerConn(fs)
+	fs.Var(&f.excludeTables, "exclude-table", "")
+	fs.BoolVar(&f.noLock, "no-lock", false, "")
+}
+
+// registerConn adds only the flags of the connection and of the log. check uses
+// it alone: the flags of the tables and of the lock come with the checks that
+// use them.
+func (f *readFlags) registerConn(fs *flag.FlagSet) {
 	fs.StringVar(&f.host, "h", "127.0.0.1", "")
 	fs.StringVar(&f.host, "host", "127.0.0.1", "")
 	fs.IntVar(&f.port, "P", 3306, "")
@@ -32,8 +41,6 @@ func (f *readFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.passwordFile, "password-file", "", "")
 	fs.StringVar(&f.sslMode, "ssl-mode", source.SSLPreferred, "")
 	fs.StringVar(&f.sslCA, "ssl-ca", "", "")
-	fs.Var(&f.excludeTables, "exclude-table", "")
-	fs.BoolVar(&f.noLock, "no-lock", false, "")
 	fs.StringVar(&f.logLevel, "log-level", "info", "")
 	fs.StringVar(&f.logFormat, "log-format", "text", "")
 }

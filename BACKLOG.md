@@ -1,21 +1,5 @@
 # Backlog
 
-## B-122 [ready|P3] `mysqldance check` の骨組みを作る
-- 依存: B-121
-- 概要: 設計書 13.9 の 2。`check` サブコマンドを足し、接続、C01（版と方言）、C02（TLS）、C14（対象 DB）、表と JSON Lines の出力、終了コード（13.5）を実装する。検査が読み取りだけであること（13.6）のテストを同時に入れる。
-- 仕様:
-  - 前提: 検査の結果の型は B-121 で足した `Finding`（設計書 13.7）。検査は、ダンプの判定を「結果の列を返す関数」に分けたものを呼ぶ（C01 は `dialectFor`、C02 は `tls.go` の `ValidateSSL` / `tlsConfig`、C14 は `checkNotSystem` / `checkDatabases`）。検査だけの判定を別に書かない。
-  - 前提: `check` は `scan` / `scan-k` と同じ形のサブコマンドとして足す（`cmd/mysqldance/scan.go` に倣い、接続フラグは `readFlags`（`readflags.go`）を使う）。標準出力は結果だけで、ログは標準エラー出力。
-  - 前提: この項目で足すフラグは `--format table|json` と `--fail-on warn|error`。`--target` / `--no-lock` / `--jobs` / `--no-scan` は、それを使う検査（B-123 以降）と一緒に足す。
-  - 前提: C02 は、検査自身の接続の `Ssl_version` / `Ssl_cipher` と `--ssl-mode` の要求の突き合わせと、TLS のハンドシェイクの失敗の診断まで。`tls_version` の下限の検査は B-082 の結果を待つので入れない。
-  - 前提: `START TRANSACTION READ ONLY` が 5.6 と MariaDB で通るかは着手時に実機で確かめる。通らない版では、そのトランザクションを省き、文の許可リストと記録のテスト（13.6 の 1 と 3）で保証する。結果を設計書 13.6 に書く。
-- 受け入れ条件:
-  - [ ] `mysqldance check [flags] DB...` が C01、C02、C14 の結果を、表（既定）と JSON Lines で出す
-  - [ ] 終了コードが 13.5 のとおりになる
-  - [ ] 検査が 13.6 の許可した文だけを実行し、ロックを取らないことを、文の記録で確かめるテストがある
-  - [ ] 既存の `mysqldance [flags] -o DIR DB...` の使い方は変わらない
-  - [ ] README に `check` の節を足す
-
 ## B-123 [todo|P3] `mysqldance check` に構造の検査を足す
 - 依存: B-122
 - 概要: 設計書 13.9 の 3。カタログと変数だけで分かる検査（C03 から C08、C10、C13、C16）を足す。行は読まない。
@@ -730,6 +714,7 @@
 ## B-119 [done|P2] `--exclude-table` でテーブルを出力から外せるようにする
 ## B-120 [done|P3] `--no-data-table` でテーブルのスキーマだけを出力できるようにする
 ## B-121 [done|P3] ダンプの判定を「全部を返す関数」と「先頭を返す包み」に分ける
+## B-122 [done|P3] `mysqldance check` の骨組みを作る
 ## B-138 [done|P2] 同じ出力先への並行実行を、出力ディレクトリのロックで拒否する
 ## B-139 [done|P2] リポジトリに LICENSE を置く
 ## B-140 [done|P2] 本物の `mysql` クライアントで復元する統合テストを足す
