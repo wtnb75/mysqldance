@@ -56,7 +56,7 @@ func TestSQLiteRowWriterWarnsOfNegativeZero(t *testing.T) {
 		{Table: "fp", Message: "column `d` holds 3 values of -0, which SQLite stores as 0 (a REAL column drops the sign of -0)"},
 	}
 	if got := w.Warnings(); !reflect.DeepEqual(got, want) {
-		t.Errorf("warnings = %q, want %q", got, want)
+		t.Errorf("warnings = %+v, want %+v", got, want)
 	}
 }
 
@@ -75,6 +75,6 @@ func TestSQLiteRowWriterNoWarningWithoutNegativeZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := rw.(Warner).Warnings(); len(got) != 0 {
-		t.Errorf("warnings = %q, want none", got)
+		t.Errorf("warnings = %+v, want none", got)
 	}
 }

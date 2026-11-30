@@ -82,11 +82,23 @@ func (v Value) Bytes() []byte { return v.raw }
 // Literal formats v as a MySQL SQL literal.
 func (v Value) Literal() string { return Literal(v.typeName, v.raw, v.null) }
 
-// Literals formats each value of row as a MySQL SQL literal.
+// OutputLiteral formats v as the literal a MySQL dump writes. A cell that kept
+// its original bytes (B-233) is written as a hex literal with its character
+// set, such as _cp932 X'8540', so the restore gives the bytes back instead of
+// the "?" the server converted them to (B-234). Any other cell is Literal.
+func (v Value) OutputLiteral() string {
+	if v.null || len(v.orig) == 0 {
+		return v.Literal()
+	}
+	return "_" + v.origCharset + " X'" + hexBody(v.orig) + "'"
+}
+
+// Literals formats each value of row as the literal a MySQL dump writes
+// (OutputLiteral).
 func Literals(row []Value) []string {
 	out := make([]string, len(row))
 	for i, v := range row {
-		out[i] = v.Literal()
+		out[i] = v.OutputLiteral()
 	}
 	return out
 }

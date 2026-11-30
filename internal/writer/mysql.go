@@ -143,7 +143,51 @@ func (m *MySQL) WriteTriggers(w io.Writer, s Schema) error {
 // when its row arrives; the split and the INSERT boundaries are decided on the
 // rendered text of that row and the bytes since the previous cut (see
 // datafile.Write), so no row is held.
+//
+// A value that kept its original bytes (B-233) is written as a hex literal with
+// its character set (sqlvalue.Value.OutputLiteral); the writer counts them per
+// column and reports them as Warnings (B-234).
 func (m *MySQL) NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowWriter, error) {
-	return newStreamWriter(t, open, datafile.Header(db), "", sqlvalue.QuoteIdent, m.data,
-		infallible(sqlvalue.Literals)), nil
+	w := &mysqlRowWriter{table: t.Name, columns: t.Columns, hex: make([]int, len(t.Columns)), charsets: make([]string, len(t.Columns))}
+	w.RowWriter = newStreamWriter(t, open, datafile.Header(db), "", sqlvalue.QuoteIdent, m.data, w.literals)
+	return w, nil
+}
+
+// mysqlRowWriter wraps the stream writer of the MySQL writer. It counts, for
+// each column, the values written as a hex literal with a character set.
+type mysqlRowWriter struct {
+	RowWriter
+	table    string
+	columns  []sqlvalue.Column
+	hex      []int
+	charsets []string
+}
+
+func (w *mysqlRowWriter) literals(row []sqlvalue.Value) ([]string, error) {
+	for i, v := range row {
+		if orig, cs, ok := v.Original(); ok && len(orig) > 0 && i < len(w.hex) {
+			w.hex[i]++
+			w.charsets[i] = cs
+		}
+	}
+	return sqlvalue.Literals(row), nil
+}
+
+// Warnings implements Warner: one INFO per column that had values written as a
+// hex literal, in column order. It names the column and the count, never a value.
+func (w *mysqlRowWriter) Warnings() []Warning {
+	var out []Warning
+	for i, n := range w.hex {
+		if n == 0 {
+			continue
+		}
+		noun := "values"
+		if n == 1 {
+			noun = "value"
+		}
+		out = append(out, Warning{Table: w.table, Info: true, Message: fmt.Sprintf(
+			"column %s has %d %s with bytes that character set %s has no character for; they are written as _%s X'..' hex literals so the restore gives the bytes back",
+			sqlvalue.QuoteIdent(w.columns[i].Name), n, noun, w.charsets[i], w.charsets[i])})
+	}
+	return out
 }

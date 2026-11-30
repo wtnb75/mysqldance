@@ -95,8 +95,13 @@ func TestEachRowReadsTheOriginal(t *testing.T) {
 	if len(got) != 3 || len(got[0]) != 4 {
 		t.Fatalf("rows = %d, width = %d; want 3 rows of 4 columns", len(got), len(got[0]))
 	}
-	if lits := strings.Join(sqlvalue.Literals(got[0]), ","); lits != "1,'a?b','x','ok'" {
-		t.Errorf("row 1 = %s", lits)
+	// Literal is the value as read; the dump writes the original (OutputLiteral).
+	lits := make([]string, len(got[0]))
+	for i, v := range got[0] {
+		lits[i] = v.Literal()
+	}
+	if joined := strings.Join(lits, ","); joined != "1,'a?b','x','ok'" {
+		t.Errorf("row 1 = %s", joined)
 	}
 	checkOriginal(t, got[0][1], "61854062")
 	checkOriginal(t, got[0][2], "")

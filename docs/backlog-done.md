@@ -2026,6 +2026,23 @@
   - [x] 実装後に、`cp932` の列を持つ 4,000,000 行の表（設計書 11 節の測定と同じ形）で、ダンプ全体の時間を実装の前後で測り、設計書 11 節に書く。基準より 25% を超えて増えたら、ASCII だけの値の変換を飛ばす案（`CHAR_LENGTH(col) = LENGTH(col)` など）を試して測り直す
 - 結果: Read path done: 22 character sets (round trip of every code on MySQL 8.4) get a check item and carry the original bytes. Output is byte-identical. The dump of a 4,000,000-row cp932 table takes +31% (5.82 s to 7.60 s), over the 25% line; the ASCII-skip variants were slower, so they were not adopted (design document section 11). Follow-up: B-238.
 
+## B-234 [done|P2] `--target mysql` で、往復できない値を文字集合つきの 16 進リテラルで出力する
+- 依存: B-233, B-244
+- 概要: B-118 の救済の 2 つ目。B-233 で生のバイト列を持つ値は、`_cp932 X'8540'` のように文字集合つきの 16 進リテラルで書く。ほかの値と行は今までどおり。ログに表・列・件数を出す。復元で元のバイト列に戻ることを実機で確かめる（設計書 11 節の確認と同じ形）。
+- 仕様:
+  - 決定: ログは `INFO` を、表と列ごとに 1 件。DB・表・列・件数を出し、値は出さない（件数は、その列で原文を持っていた行の数）。`--jobs` によらず、表の順に出す（B-244 の方式。`writer.Warner` の `Warnings()` ではなく、`INFO` を返せる形にするか、`Warning` に水準を足すかは実装で決める。`WARN` にはしない）。
+  - 決定: リテラルは `_<文字集合> X'<大文字の 16 進>'`（`sqlvalue.Value.Original()` が返す文字集合名とバイト列）。文字集合名は `information_schema` の名前（小文字）のまま。空のバイト列は原文を持たない（B-233 は NULL でない値に対してだけ持つ）ので出ない。
+  - 決定: 並び（キーのない表）は B-233 の `appendSortKey`（`?` のリテラルに、原文のバイト列が続く）のままで、リテラルを書き換えた後の文字列順にはしない。README の「Row order」の「each row's output string」の記述を、この規則（原文を持つ値は、`?` のリテラルと原文で並ぶ）に合わせる。
+  - 前提: 書くのは `internal/writer/mysql.go` が包む `internal/datafile` の行の組み立て。`INSERT` の区切りは、行の内容のハッシュ（`datafile`）で決まるので、リテラルの文字列が変わる行は区切りの判定も変わる。ほかの行の区切りは変わらない。ほかの値と行は今までどおりで、割り当てのある値と本物の `?` の出力は変えない。
+  - 前提: `--target sqlite` / `postgres` はこの項目では変えない（B-235）。`--mask-rules` が値を作り直した列は原文を持たないので、`?` のまま（B-233 の決めたとおり）。`keep` の列は原文を持つので 16 進で出る。
+  - 前提: 復元の確認は、`task test:integration`（MySQL 8.0 / 8.4）で、`cp932` / `sjis` / `ujis` / `gbk` / `big5` の列に、設計書 11 節の割り当てのないバイト列を入れた表をダンプし、同じサーバーに復元して、`CAST(col AS BINARY)` が元と一致することを確かめる。MariaDB / 5.7 / 5.6 は `task test:integration:mariadb` / `mysql57` / `mysql56` で確かめ、通らない版は README の「Compatibility」を変えず、設計書に書く（「Tested」にしない）。
+- 受け入れ条件:
+  - [x] ダンプを復元した表が、元の表と `CAST(col AS BINARY)` で一致する（`task test:integration` の MySQL 8.0 / 8.4）。割り当てのある値と本物の `?` の行は、今までと同じ出力
+  - [x] 往復できない値は `_<文字集合> X'..'` で出て、`INFO` のログが DB・表・列・件数を示し、値を含まない。`--jobs` によらず同じ順で出る
+  - [x] 出力が決定的で、キーのない表の並びと `INSERT` の区切りが上のとおりである（単体テスト）
+  - [x] README の出力の形式の節と、「Row order」の記述を更新する
+- 結果: `--target mysql` は、原文を持つ値を `_cp932 X8540` の形の 16 進リテラルで出す。`INFO` のログは表と列ごとに 1 件（件数つき、値なし）。`TestUnassignedCodesRoundTrip` が MySQL 8.0 / 8.4 / 5.7 / 5.6 と MariaDB 10.11 / 11.4 で通った（設計書 11 節に記録）。`Warning` に `Info` を足した。
+
 ## B-244 [done|P2] `--jobs` で、書き出しの警告を表の順に出す
 - 概要: `--jobs` が 2 以上のとき、`writeTable` が出す書き出しの警告（`writer.Warner`、例: sqlite の `-0`）と「table dumped」の行は、表が終わった順に出る。B-137 で読む順を推定行数の降順にしたので、この順序は推定行数で変わる。`jobs_determinism_test.go` は警告の順序が `--jobs 1` と一致することを求めているが、統合テストなので単体テストでは確かめられない。`writeTables` の後で、警告を表の順に出す。
 - 仕様:

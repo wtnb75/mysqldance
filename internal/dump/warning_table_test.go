@@ -29,6 +29,15 @@ func TestLogWarningTableAttribute(t *testing.T) {
 	}
 }
 
+// A warning marked Info is logged at INFO, not WARN (B-234).
+func TestLogWarningInfoLevel(t *testing.T) {
+	var log bytes.Buffer
+	logWarning(testLogger(&log), "d", writer.Warning{Table: "t", Message: "kept", Info: true})
+	if want := `level=INFO msg=kept database=d table=t`; strings.TrimSpace(log.String()) != want {
+		t.Errorf("log = %q, want %q", log.String(), want)
+	}
+}
+
 // The warnings of a writer and of the reader both reach the log with table.
 func TestWarningsCarryTable(t *testing.T) {
 	e := newEnv(t)
