@@ -127,6 +127,19 @@ type Options struct {
 	// reported as ErrGeneration and does not undo the dump.
 	Git *gitgen.Options
 
+	// Summary (B-131), when set, is called with the difference of the new dump to
+	// the files it replaced (design 15). The comparison reads the earlier files
+	// and the staged ones before the commit, and only reads: its failure (an
+	// earlier file that cannot be read, a canceled context) is a failure before
+	// the commit, as any other. The callback is called only after the commit and
+	// the removal of the stale files succeeded, so a summary means the directory
+	// is in its new state. With nil nothing is compared and no earlier file is
+	// opened. The callback must not panic or block: it runs before the final
+	// log record, the --strict-rules verdict and the git generation. The comparison reads the earlier files and the staged ones once
+	// more (and twice for a changed unit) between the last table and the commit,
+	// with no progress record, so a large dump takes that much longer.
+	Summary func(Summary)
+
 	clock    clock                  // time source of the progress records; the zero value is the real clock
 	prog     *progress              // set by Run; nil without progress records
 	maskPlan *mask.Plan             // set by Run from Mask; nil without rules
@@ -367,6 +380,13 @@ func Run(ctx context.Context, opt Options) (err error) {
 			return fmt.Errorf("database %q: %w", db, err)
 		}
 	}
+	// The earlier files are replaced by the commit, so the comparison comes first.
+	var sum Summary
+	if opt.Summary != nil {
+		if sum, err = summarize(ctx, opt.OutDir, opt.DBs, plans, st.files); err != nil {
+			return fmt.Errorf("summary: %w", err)
+		}
+	}
 	if err := st.commit(); err != nil {
 		return err
 	}
@@ -382,6 +402,10 @@ func Run(ctx context.Context, opt Options) (err error) {
 	// The bar stops here, not after the last table: B-203 fixes it to the end of
 	// the run, where the progress records end too (review ledger R-211).
 	opt.prog.stop()
+	// After the bar, so what the callback prints is not drawn over by it.
+	if opt.Summary != nil {
+		opt.Summary(sum)
+	}
 	// Only a dump that is in place is judged: a failure above returns its own
 	// error and hides nothing behind a rule that missed. The error comes after
 	// "dump finished" on purpose: the files are in place, and the exit code, not

@@ -2045,3 +2045,31 @@
 - 却下の理由: コードで確かめた。`Snapshot.MaskCatalog`（`internal/source/maskcatalog.go`）は `Run` の呼び出しごとに `t.Columns = append(t.Columns, mask.CatalogColumn{...})` で新しい配列を作り、`Def.Columns` を値で写す。書き換えるのは `Run` が持つカタログだけで、`writeTable` が読む `TableInfo.Columns` は `markLatin1` が別に複製する。
 - 初出: B-126
 - 再出: 0
+
+## R-286 要約が、データベース名の綴りの違うファイルを別の単位として数え、同じ表が `removed` と `added` に分かれる
+- 対象: internal/dump/summary.go の `summarizeDB`（`unitKey` の `db`）、internal/dump/units.go の `groupUnits`
+- 指摘: 前回と今回でファイル名のデータベース部分の綴り（短縮の有無、大文字小文字を分けるエスケープ）が違うと、同じ表が 1 件の `removed` と 1 件の `added` になり、行数を多く数える。
+- 却下の理由: B-130 で決めた単位の分け方（`TestOwnedUnitsKeepsSpellingsOfTheDatabasePartApart`）。綴りが違えばファイル名が変わり、前回のファイルは `removeStale` が消し、今回のファイルは新しく作られる。要約が報告するのは commit が変えるファイルなので、`removed` と `added` が実際の動きと一致する。論理名で対応づけるのは、設計書 15.2 の「`removeStale` と同じ集合」に反する。
+- 初出: B-131
+- 再出: 0
+
+## R-287 `sameFile` が、`Stat` と読み出しの間にファイルが変わると、エラーにせず `changed` と報告する
+- 対象: internal/dump/summary.go の `sameFile`
+- 指摘: サイズを確かめた後にファイルが伸び縮みすると、短い読み出しが「違う」になり、黙って遅い道に進む。
+- 却下の理由: 前回のファイルは commit までこの実行が持つディレクトリの中にあり、README は同じ出力ディレクトリへの同時実行を禁じている（ロックで拒否する。設計書 15.8 も範囲外としている）。変わった場合も `compareFiles` が実際の内容を数えるので、報告は内容と合う。バッファの境界のテスト（`TestSummarizeFilesOfBufferSize`）で、読み出しの端の扱いは確かめた。
+- 初出: B-131
+- 再出: 0
+
+## R-288 前回のファイルが読めないと、要約だけの失敗で実行全体が失敗する
+- 対象: internal/dump/dump.go の Run（`summarize` の呼び出し）
+- 指摘: 要約は報告なので、比較の失敗は警告に下げ、ダンプは続けるべき。
+- 却下の理由: 確定した仕様。設計書 15.6 の 2 は「`--summary` は明示して頼まれたものなので、比較できなかったのに黙ってダンプだけ成功させない」と決め、B-131 の受け入れ条件（比較が失敗すると前回のダンプが残り、コールバックは呼ばれない）も同じ。`TestRunSummaryFailureLeavesEarlierDump` で確かめた。要約を求めない実行は比較しないので、同じファイルで成功する。
+- 初出: B-131
+- 再出: 0
+
+## R-289 `Summary` のコールバックが panic すると、最後のログ・`--strict-rules` の判定・git の世代が飛ぶ
+- 対象: internal/dump/dump.go の Run（`opt.Summary(sum)` の位置）
+- 指摘: コールバックを `dump finished` や git の記録の後に呼ぶか、`recover` で守るべき。
+- 却下の理由: 確定した仕様。B-131 は「コールバックは commit と `removeStale` が成功した後にだけ呼ぶ」と決めており、位置はその範囲で選んだ（進捗バーを止めた後）。コールバックは呼び出し側のコードで、panic を握りつぶすと「黙って落とさない」に反する。`Options.Summary` のコメントに、panic や待ちを起こさないことを書いた。
+- 初出: B-131
+- 再出: 0
