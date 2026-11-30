@@ -2,10 +2,15 @@ package source
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 func TestDialectFor(t *testing.T) {
@@ -79,8 +84,8 @@ func TestDialectForMySQL56(t *testing.T) {
 			t.Errorf("dialectFor(%q): %v", v, err)
 			continue
 		}
-		// Funcs cannot be compared with DeepEqual; the session settings (which
-		// must leave out show_create_table_verbosity, unknown to 5.6) and the
+		// Funcs cannot be compared with DeepEqual; the session settings (5.6
+		// gets show_create_table_verbosity too, and its error 1193 is ignored) and the
 		// view and default readers stand for the whole dialect.
 		if !slices.Equal(d.session, want.session) {
 			t.Errorf("dialectFor(%q).session = %q, want the 5.7 one %q", v, d.session, want.session)
@@ -88,26 +93,32 @@ func TestDialectForMySQL56(t *testing.T) {
 		if reflect.ValueOf(d.viewDeps).Pointer() != reflect.ValueOf(viewDefinitions).Pointer() {
 			t.Errorf("dialectFor(%q).viewDeps is not viewDefinitions (5.6 has no VIEW_TABLE_USAGE)", v)
 		}
+		if !maps.Equal(d.tolerate, want.tolerate) || len(d.tolerate) == 0 {
+			t.Errorf("dialectFor(%q).tolerate = %v, want the 5.7 one %v", v, d.tolerate, want.tolerate)
+		}
 		if reflect.ValueOf(d.columnDefault).Pointer() != reflect.ValueOf(want.columnDefault).Pointer() {
 			t.Errorf("dialectFor(%q).columnDefault is not the 5.7 reader", v)
 		}
 	}
 }
 
-// TestDialectForMySQL57 covers MySQL 5.7 (5.7.44 was checked): no
-// show_create_table_verbosity (5.7.21 and earlier lack it, so 5.7 never sets
-// it), and views are ordered from VIEW_DEFINITION.
+// TestDialectForMySQL57 covers MySQL 5.7 (5.7.44 was checked):
+// show_create_table_verbosity is sent (5.7.22 and later have it) and the error
+// of a server without it is tolerated, and views are ordered from
+// VIEW_DEFINITION.
 func TestDialectForMySQL57(t *testing.T) {
+	const verbosity = setVerbosity
 	for _, v := range []string{"5.7.44", "5.7.21", "5.7.44-log", "5.7.44-0ubuntu0.18.04.1"} {
 		d, err := dialectFor(v)
 		if err != nil {
 			t.Errorf("dialectFor(%q): %v", v, err)
 			continue
 		}
-		for _, stmt := range d.session {
-			if strings.Contains(stmt, "show_create_table_verbosity") {
-				t.Errorf("dialectFor(%q).session has %q, which 5.7.21 and earlier do not know", v, stmt)
-			}
+		if !slices.Contains(d.session, verbosity) {
+			t.Errorf("dialectFor(%q).session = %q, want %q", v, d.session, verbosity)
+		}
+		if d.tolerate[verbosity] != errUnknownSystemVariable {
+			t.Errorf("dialectFor(%q).tolerate[%q] = %d, want %d", v, verbosity, d.tolerate[verbosity], errUnknownSystemVariable)
 		}
 		for _, want := range []string{"SET SESSION sql_mode = ''", "SET SESSION sql_quote_show_create = 1", "SET NAMES utf8mb4"} {
 			if !slices.Contains(d.session, want) {
@@ -116,6 +127,41 @@ func TestDialectForMySQL57(t *testing.T) {
 		}
 		if reflect.ValueOf(d.viewDeps).Pointer() != reflect.ValueOf(viewDefinitions).Pointer() {
 			t.Errorf("dialectFor(%q).viewDeps is not viewDefinitions (5.7 has no VIEW_TABLE_USAGE)", v)
+		}
+	}
+}
+
+// TestSessionTolerance checks that only the error 1193 of the statement that
+// the dialect names is ignored; every other error stays a failure (B-141).
+func TestSessionTolerance(t *testing.T) {
+	const verbosity = "SET SESSION show_create_table_verbosity = 0"
+	d, err := dialectFor("5.7.44")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := errors.New("connection reset")
+	for _, c := range []struct {
+		name string
+		stmt string
+		err  error
+		want bool
+	}{
+		{"unknown variable", verbosity, &mysql.MySQLError{Number: 1193}, true},
+		{"unknown variable, wrapped", verbosity, fmt.Errorf("x: %w", &mysql.MySQLError{Number: 1193}), true},
+		{"another server error", verbosity, &mysql.MySQLError{Number: 1231}, false},
+		{"not a server error", verbosity, other, false},
+		{"another statement", "SET SESSION sql_mode = ''", &mysql.MySQLError{Number: 1193}, false},
+		{"no error", verbosity, nil, false},
+	} {
+		if got := d.tolerated(c.stmt, c.err); got != c.want {
+			t.Errorf("%s: tolerated = %v, want %v", c.name, got, c.want)
+		}
+	}
+	// 8.x and MariaDB tolerate nothing: a failure there is a real one.
+	for _, v := range []string{"8.4.13", "10.11.19-MariaDB"} {
+		d, _ := dialectFor(v)
+		if d.tolerated(verbosity, &mysql.MySQLError{Number: 1193}) {
+			t.Errorf("dialectFor(%q) tolerates error 1193", v)
 		}
 	}
 }

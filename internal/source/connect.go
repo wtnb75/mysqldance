@@ -303,7 +303,7 @@ func (s *Snapshot) pinSession(ctx context.Context) error {
 // check reads values as the dump does.
 func pinSession(ctx context.Context, conn *sql.Conn, d dialect) error {
 	for _, stmt := range d.session {
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil && !d.tolerated(stmt, err) {
 			return fmt.Errorf("%s: %w", stmt, err)
 		}
 	}

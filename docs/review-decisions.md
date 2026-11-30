@@ -501,10 +501,10 @@
 - 初出: B-038
 - 再出: 0
 
-## R-069 MySQL 5.7 で `show_create_table_verbosity` を設定しないと、グローバル設定で出力が変わる
-- 対象: internal/source/dialect.go の mysql57（session）
+## R-069 （撤回済み。B-141 で受け入れた）MySQL 5.7 で `show_create_table_verbosity` を設定しないと、グローバル設定で出力が変わる
+- 対象: internal/source/dialect.go の mysql57（session, tolerate）
 - 指摘: 5.7.22 以降でグローバルが `ON` のサーバーは `ROW_FORMAT=DYNAMIC` が出力に入り、同じスキーマでも出力が変わる。決定性に反する。
-- 却下の理由: 確定した仕様そのもの（B-040 の受け入れ条件「セッション設定から `show_create_table_verbosity` を外す」、設計書 11 節の方針「5.7 は版を見分けずに外す」）。5.7.21 以前は変数がなく、`SET` が `Unknown system variable` で失敗する。ユーザーの設定が出力に出るのは、グローバル設定が `ON` のサーバーに限る。未確認であることを README の「MySQL 5.7」節に明記している。
+- 却下の理由（B-141 で見直し、指摘を受け入れた。この項目は撤回済み）: 当時は、確定した仕様そのもの（B-040 の「セッション設定から `show_create_table_verbosity` を外す」）として却下した。しかし 5.7.21 以前の失敗は、`SET` を送ってエラー 1193（`Unknown system variable`）だけを無視すれば避けられ、版を見分ける必要はない。グローバルが `ON` の 5.7.22 以降で出力が変わるのは、決定性の不変条件に反する。今は 5.7 も `SET` を送り、`dialect.tolerate` でエラー 1193 だけを無視する。他のエラーは失敗のまま。
 - 初出: B-040
 - 再出: 0
 
