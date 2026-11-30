@@ -16,6 +16,9 @@ const kindUnparsed naming.Kind = "unparsed"
 // about (design 15.2): a file of the database, or all the files of one data
 // table, which are compared as one stream whatever the number of its parts.
 type fileUnit struct {
+	// DB is the database part of the file names, as they spell it (escaped, and
+	// possibly shortened). Empty for kindUnparsed.
+	DB string
 	// Kind is the kind of the files of the unit.
 	Kind naming.Kind
 	// Table is the table part of the file names of a data unit, as the names
@@ -56,6 +59,11 @@ func ownedUnits(dir string, plan *naming.Plan) ([]fileUnit, error) {
 	if err != nil {
 		return nil, err
 	}
+	return groupUnits(names), nil
+}
+
+// groupUnits sorts file names into units; see ownedUnits for the order.
+func groupUnits(names []string) []fileUnit {
 	// The database part is in the key: files that spell it differently (an
 	// earlier run shortened it, or used the other escape) are not one stream.
 	type key struct {
@@ -81,7 +89,7 @@ func ownedUnits(dir string, plan *naming.Plan) ([]fileUnit, error) {
 		slices.SortFunc(parts, func(a, b part) int {
 			return cmp.Or(cmp.Compare(a.num, b.num), cmp.Compare(a.name, b.name))
 		})
-		u := fileUnit{Kind: k.kind, Table: k.table, Files: make([]string, len(parts))}
+		u := fileUnit{DB: k.db, Kind: k.kind, Table: k.table, Files: make([]string, len(parts))}
 		for i, p := range parts {
 			u.Files[i] = p.name
 		}
@@ -93,5 +101,5 @@ func ownedUnits(dir string, plan *naming.Plan) ([]fileUnit, error) {
 			cmp.Compare(a.Files[0], b.Files[0]),
 		)
 	})
-	return units, nil
+	return units
 }
