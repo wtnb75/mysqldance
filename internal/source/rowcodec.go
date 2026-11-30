@@ -15,12 +15,25 @@ import (
 // text in byte order, which does not depend on collations or the server.
 // Rendering each cell to a string here and again in the writer is accepted
 // (review ledger R-045).
+//
+// A cell that has original bytes (B-233) adds them after the literals, as 0x00,
+// the column's position and the bytes. A literal never holds a 0x00 (it writes
+// NUL as \0), so this cannot change the order of rows that differ in their
+// literals. It makes two rows that read the same text but hold other bytes sort
+// apart: extsort needs equal keys to mean equal records.
 func appendSortKey(dst []byte, row []sqlvalue.Value) []byte {
 	for i, v := range row {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
 		dst = append(dst, v.Literal()...)
+	}
+	for i, v := range row {
+		if orig, _, ok := v.Original(); ok {
+			dst = append(dst, 0)
+			dst = binary.AppendUvarint(dst, uint64(i))
+			dst = append(dst, orig...)
+		}
 	}
 	return dst
 }

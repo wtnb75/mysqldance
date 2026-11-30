@@ -13,7 +13,11 @@ import (
 // 4-byte codes of gb18030) to utf8mb4 and back, and keeping the ones where some
 // code did not return as itself. The result and the method are in section 11 of
 // the design document. A character set that is not here (latin1, the utf8 family,
-// binary and so on) came back clean, so its columns are read as they were.
+// binary and so on) came back clean on MySQL 8.4, so its columns are read as they
+// were. The list was derived on MySQL 8.4 only; the query it adds was run on 8.0,
+// MariaDB 10.11 and 11.4, and MySQL 5.7 and 5.6 (the same section), but their own
+// tables of codes were not compared, so a character set that has holes only on
+// one of them is not here.
 var unassignedCodeCharsets = map[string]bool{
 	"armscii8": true, "big5": true, "cp1250": true, "cp1251": true, "cp1256": true,
 	"cp1257": true, "cp932": true, "dec8": true, "eucjpms": true, "euckr": true,

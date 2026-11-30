@@ -110,6 +110,38 @@ func TestRowCodecRejectsTruncated(t *testing.T) {
 	}
 }
 
+// Two rows that read the same text but hold other original bytes (B-233) are not
+// equal records, so the sort must not tie them: extsort needs equal keys to mean
+// equal records. A row without original bytes keeps the plain key.
+func TestSortKeySeparatesOriginalBytes(t *testing.T) {
+	cell := func(orig ...byte) []sqlvalue.Value {
+		return []sqlvalue.Value{sqlvalue.NewValueWithOriginal("VARCHAR", []byte("?"), "cp932", orig)}
+	}
+	a, b := appendSortKey(nil, cell(0x85, 0x40)), appendSortKey(nil, cell(0x85, 0x41))
+	if string(a) == string(b) {
+		t.Errorf("rows with different original bytes share the key %q", a)
+	}
+	plain := appendSortKey(nil, []sqlvalue.Value{sqlvalue.NewValue("VARCHAR", []byte("?"), false)})
+	if string(plain) != "'?'" {
+		t.Errorf("plain key = %q, want %q", plain, "'?'")
+	}
+	if string(plain) == string(a) {
+		t.Errorf("a row with original bytes ties with one without")
+	}
+	// The same bytes in another column are another row.
+	two := func(first bool) []byte {
+		o := sqlvalue.NewValueWithOriginal("VARCHAR", []byte("?"), "cp932", []byte{0x85, 0x40})
+		n := sqlvalue.NewValue("VARCHAR", []byte("?"), false)
+		if first {
+			return appendSortKey(nil, []sqlvalue.Value{o, n})
+		}
+		return appendSortKey(nil, []sqlvalue.Value{n, o})
+	}
+	if string(two(true)) == string(two(false)) {
+		t.Error("original bytes in different columns share a key")
+	}
+}
+
 func TestSortKeyMatchesJoinedLiterals(t *testing.T) {
 	row := []sqlvalue.Value{
 		sqlvalue.NewValue("int", []byte("2"), false),

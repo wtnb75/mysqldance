@@ -615,6 +615,17 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。取り除く変数の一覧（`git rev-parse --local-env-vars` を使うか）を決める
 
+## B-238 [todo|P3] 割り当てのない符号の判定で増える読み出しの時間を減らす
+- 依存: B-233
+- 概要: B-233 の判定の式で、`cp932` の 4,000,000 行（3 列）のダンプが +31%（5.82 秒 → 7.60 秒）になり、基準の 25% を超えた。ASCII だけの値を飛ばす案は、正しい判定にすると速くならなかった（設計書 11 節）。増え分はほぼサーバーの変換の CPU。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。対象の列を利用者が外す指定、判定の式の別の書き方（`CONVERT` を 1 回にするなど）、許す増え分を決める
+
+## B-239 [todo|P3] MariaDB 10.11 の統合テスト 3 件が origin/main で失敗する原因を調べる
+- 概要: `task test:integration:mariadb` で、`TestMaskDumpJSONPaths`（`->>` が構文エラー）、`TestSQLiteFloatDoubleRoundTrip`（`-0` のログが出ない）、`TestExecuteMarksWhatTheRulesCoverOnAServer`（JSON 列が TEXT）が失敗する。B-233 の変更前の `origin/main` でも同じに失敗する（2026-11-30、`mariadb:10.11`）。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。MariaDB で skip させるのか、直すのか、README の「Compatibility」への影響を決める
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む

@@ -30,7 +30,8 @@ type Value struct {
 	typeName string
 	raw      []byte
 	null     bool
-	// orig and origCharset are set together, only by NewValueWithOriginal.
+	// orig and origCharset are set together, only by NewValueWithOriginal; orig is
+	// never nil then (an empty original is an empty, non-nil slice).
 	orig        []byte
 	origCharset string
 }
@@ -62,7 +63,7 @@ func NewValueWithOriginal(typeName string, raw []byte, charset string, original 
 // reads back as utf8mb4 without loss, or it is NULL). The caller must not
 // modify the bytes.
 func (v Value) Original() (original []byte, charset string, ok bool) {
-	if v.origCharset == "" {
+	if v.orig == nil {
 		return nil, "", false
 	}
 	return v.orig, v.origCharset, true
