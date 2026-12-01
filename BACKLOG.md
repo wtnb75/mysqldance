@@ -446,11 +446,6 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。ライタの変換だけを呼ぶ口（出力は捨てる）をどこに置くか、`sqlite` の構造の警告の取り出し方、C09 との重複の扱いを決める
 
-## B-250 [todo|P2] `TestProgressRecordEveryInterval` が不安定なのを直す
-- 概要: `internal/dump/progress_test.go` の `TestProgressRecordEveryInterval` は、`go test ./internal/dump -run TestProgressRecordEveryInterval -count=2000 -cpu 1,2 -race` で、`origin/main` でも落ちる（B-244 の PR の CI でも落ちた）。偽の時計の tick を送った後、`startProgress` のゴルーチンが記録を出すのを待たずに `p.end` と `addRows` が進むため、記録の行数や `running` が期待とずれる、または記録が欠けるとみられる（推定。未調査）。テストの側で、tick が処理されたことを待ってから次に進むようにする。
-- 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）。原因を確かめ、直すのがテストの同期だけで足りるか（`progress.go` の変更が要るか）を決める
-
 ## B-251 [todo|P3] `--target postgres` の接頭辞インデックスを、復元が止まらない形で出力する
 - 概要: B-142 の案（設計書 11 節）の実装。接頭辞インデックスを列全体の btree にすると、値が大きいときに復元が止まる。非 UNIQUE は `USING hash`、UNIQUE は式の `CREATE UNIQUE INDEX`（`left(col, n)`、バイナリ型は `substring`）にし、`n` × 最大バイト幅が 2,692 を超える UNIQUE は警告して落とす。SQLite 向けと主キーの接頭辞は変えない。
 - 受け入れ条件:
@@ -646,3 +641,4 @@
 ## B-234 [done|P2] `--target mysql` で、往復できない値を文字集合つきの 16 進リテラルで出力する
 ## B-235 [done|P2] `--target sqlite` / `postgres` で、往復できない値をエラーにし、置き換えを指定できるようにする
 ## B-244 [done|P2] `--jobs` で、書き出しの警告を表の順に出す
+## B-250 [done|P2] `TestProgressRecordEveryInterval` が不安定なのを直す
