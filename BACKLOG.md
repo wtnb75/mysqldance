@@ -28,19 +28,6 @@
   - [ ] 付けない実行では、標準出力に何も出ない
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
-## B-150 [ready|P3] CockroachDB を `--target postgres` の復元先として統合テストに入れる
-- 概要: B-071 の調査（設計書 11 節）で、`--target postgres` の出力は CockroachDB v26.4.0 に、コードを変えずに復元でき、行数と値が MySQL 8.4 と一致した。手作業の記録を自動テストにし、README の表を「Tested」にできるようにする。`TestPostgres*` のうち、PostgreSQL 固有の確認（後片付けの `DROP DATABASE ... WITH (FORCE)`、`integer` の型名、`pg_constraint.confdeltype`、`pg_constraint` がクラスタ全体を見ること）は、CockroachDB で読み替えるか skip する。
-- 仕様:
-  - 決定: writer は変えない（設計書 11 節の B-071 の「方針（案）」）。足すのはテスト、`Taskfile.yml` のタスク、README の表だけ。`integer` が 64 ビットになる差は、復元に影響しないので README の Compatibility の注に 1 行書く。
-  - 前提: 起動は `task compat:up NAME=cockroach` と同じ（`COMPAT_COCKROACH_IMAGE`、`cockroachdb/cockroach:v26.4.0`、`start-single-node --insecure`、ポート `33082`）。`MYSQLDANCE_TEST_PG_DSN` に `postgres://root@host:port/defaultdb?sslmode=disable` を渡して `go test -run Postgres ./internal/dump` を流す形のタスク `test:integration:cockroach` を足す。MySQL 8.4 は、出力の元を作るために既存の仕組みで起動する。
-  - 前提: CockroachDB かどうかは、接続して `SELECT version()` に `CockroachDB` を含むかで判定する（`isCockroach` のような関数。テストの足元の PostgreSQL の判定と同じ場所に置く）。読み替えるのは、後片付けの `DROP DATABASE ... WITH (FORCE)`（`CASCADE` で足りるならそれに）、`information_schema.columns.data_type` の `integer`（`bigint`）、`pg_constraint.confdeltype`（`NULL`）の 3 つ。`pg_constraint` がクラスタ全体を見る件は、後片付けが効けば起きないが、残った DB を拾うテストは、自分の DB の外部キーだけを比べる形に読み替えるか skip する。
-  - 前提: 設計書 11 節の B-071 の記録では、`TestPostgresCrossDatabaseOutputDoesNotDependOnTheOrderOfDatabases`、`TestPostgresDeterministicAndMinimalDiff`、`TestPostgresThenMySQLDumpRemovesTheConstraintsFile`、`TestPostgresRefusesValuesItCannotHold`、`TestPostgresBooleanRuleOnThisServer` は、そのまま通り、ほかの 7 つは上の 3 つの理由だけで失敗した。着手時にもう一度流して確かめる。
-  - 前提: README の Compatibility の表の CockroachDB の行（今は「Conditional ... no automated test yet (B-150)」）を、テストの結果に合わせて直す。通った確認だけを「Tested」にする。
-- 受け入れ条件:
-  - [ ] 専用のタスク（`task test:integration:cockroach`。`cockroachdb/cockroach` のタグを固定する。`test:integration` の既定には含めない）で、`TestPostgres*` のうち CockroachDB で意味のあるものが通る
-  - [ ] CockroachDB で読み替えた確認と、skip した確認を、テストの中に理由つきで残す
-  - [ ] README の Compatibility の表の CockroachDB の行を、テストの結果に合わせる
-
 ## B-154 [ready|P3] トリガー・ルーチン・イベントの本体にある DB 名の修飾を警告する
 - 依存: B-152
 - 概要: B-152 はトリガーの見出しの DB 名だけを取り除く。本体の `INSERT INTO db.log ...` や `db.fn()` は書かれたまま出るので、別の DB 名に復元すると、元の DB を指し続ける。トリガー・ルーチン・イベントの本体に、ダンプ中の DB 名の修飾があれば警告する。書き換えはしない。
@@ -623,6 +610,7 @@
 ## B-147 [done|P3] `--target sqlite` で CHECK 制約を出力する
 ## B-148 [done|P3] `--target postgres` で CHECK 制約を出力する
 ## B-149 [done|P3] TiDB を読み出し元にできるようにする（`--jobs 1`）
+## B-150 [done|P3] CockroachDB を `--target postgres` の復元先として統合テストに入れる
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる
 ## B-152 [done|P2] MariaDB で DB 名つきで作ったトリガーの出力から DB 名を取り除く
 ## B-153 [done|P2] MariaDB の統合テストの前提を MariaDB に合わせて直す

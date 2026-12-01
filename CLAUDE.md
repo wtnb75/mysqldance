@@ -20,7 +20,7 @@ task fmt                # go fmt と go fix
 
 | 変えたもの | タスク |
 | --- | --- |
-| PostgreSQL 向けのライタ | `task test:integration:postgres`（PostgreSQL 14〜18） |
+| PostgreSQL 向けのライタ | `task test:integration:postgres`（PostgreSQL 14〜18）、`task test:integration:cockroach`（CockroachDB v26.4.0） |
 | 方言、セッションの設定、カタログのクエリ | `task test:integration:mariadb`（10.11 / 11.4）、`task test:integration:mysql57`（5.7.44）、`task test:integration:mysql56`（5.6.51） |
 
 ## 構成

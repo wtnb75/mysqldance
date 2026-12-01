@@ -1557,6 +1557,20 @@
   - [x] README の Compatibility の表と、CHECK・降順・`INVISIBLE` の注意を更新する
 - 結果: TiDB v8.5.7 を読み出し元にできるようにした（--jobs 1 のみ）。task test:integration:tidb で、ダンプと MySQL 8.4 への復元・データの一致を確認。check の対応は B-254。
 
+## B-150 [done|P3] CockroachDB を `--target postgres` の復元先として統合テストに入れる
+- 概要: B-071 の調査（設計書 11 節）で、`--target postgres` の出力は CockroachDB v26.4.0 に、コードを変えずに復元でき、行数と値が MySQL 8.4 と一致した。手作業の記録を自動テストにし、README の表を「Tested」にできるようにする。`TestPostgres*` のうち、PostgreSQL 固有の確認（後片付けの `DROP DATABASE ... WITH (FORCE)`、`integer` の型名、`pg_constraint.confdeltype`、`pg_constraint` がクラスタ全体を見ること）は、CockroachDB で読み替えるか skip する。
+- 仕様:
+  - 決定: writer は変えない（設計書 11 節の B-071 の「方針（案）」）。足すのはテスト、`Taskfile.yml` のタスク、README の表だけ。`integer` が 64 ビットになる差は、復元に影響しないので README の Compatibility の注に 1 行書く。
+  - 前提: 起動は `task compat:up NAME=cockroach` と同じ（`COMPAT_COCKROACH_IMAGE`、`cockroachdb/cockroach:v26.4.0`、`start-single-node --insecure`、ポート `33082`）。`MYSQLDANCE_TEST_PG_DSN` に `postgres://root@host:port/defaultdb?sslmode=disable` を渡して `go test -run Postgres ./internal/dump` を流す形のタスク `test:integration:cockroach` を足す。MySQL 8.4 は、出力の元を作るために既存の仕組みで起動する。
+  - 前提: CockroachDB かどうかは、接続して `SELECT version()` に `CockroachDB` を含むかで判定する（`isCockroach` のような関数。テストの足元の PostgreSQL の判定と同じ場所に置く）。読み替えるのは、後片付けの `DROP DATABASE ... WITH (FORCE)`（`CASCADE` で足りるならそれに）、`information_schema.columns.data_type` の `integer`（`bigint`）、`pg_constraint.confdeltype`（`NULL`）の 3 つ。`pg_constraint` がクラスタ全体を見る件は、後片付けが効けば起きないが、残った DB を拾うテストは、自分の DB の外部キーだけを比べる形に読み替えるか skip する。
+  - 前提: 設計書 11 節の B-071 の記録では、`TestPostgresCrossDatabaseOutputDoesNotDependOnTheOrderOfDatabases`、`TestPostgresDeterministicAndMinimalDiff`、`TestPostgresThenMySQLDumpRemovesTheConstraintsFile`、`TestPostgresRefusesValuesItCannotHold`、`TestPostgresBooleanRuleOnThisServer` は、そのまま通り、ほかの 7 つは上の 3 つの理由だけで失敗した。着手時にもう一度流して確かめる。
+  - 前提: README の Compatibility の表の CockroachDB の行（今は「Conditional ... no automated test yet (B-150)」）を、テストの結果に合わせて直す。通った確認だけを「Tested」にする。
+- 受け入れ条件:
+  - [x] 専用のタスク（`task test:integration:cockroach`。`cockroachdb/cockroach` のタグを固定する。`test:integration` の既定には含めない）で、`TestPostgres*` のうち CockroachDB で意味のあるものが通る
+  - [x] CockroachDB で読み替えた確認と、skip した確認を、テストの中に理由つきで残す
+  - [x] README の Compatibility の表の CockroachDB の行を、テストの結果に合わせる
+- 結果: task test:integration:cockroach を足し、CockroachDB v26.4.0 で TestPostgres* が通る（float のビット比較の 2 件は skip、schemaname の外部キーの読み戻しは省略）。README の表を Tested にした
+
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる
 - 概要: B-144 の検証で、`task test:integration:mariadb` が 10.11 と 11.4 の両方で `TestTriggersRoundTrip`（`internal/dump`）、`TestLockTimeout`、`TestParallelSnapshotAlignedByGlobalLock`、`TestParallelSnapshotLockWaitsForRunningStatement`、`TestRoutinesKeepSQLMode`、`TestTriggers`（`internal/source`）で失敗した。10.11 では、B-144 の変更を外しても同じ 6 件が失敗した。README の Compatibility の MariaDB の「Tested」と食い違うので、原因を調べ、テストの側かコードの側かを分けて記録する。コードは変えず、直す項目は結果を見てから別に積む。
 - 仕様:

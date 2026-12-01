@@ -11,12 +11,22 @@ import (
 	"mysqldance/internal/datafile"
 )
 
+// skipIfNoFloatBits skips a test that reads float bits through float4send /
+// float8send, which CockroachDB does not have ("unimplemented").
+func (p *pgEnv) skipIfNoFloatBits(t *testing.T) {
+	t.Helper()
+	if p.cockroach {
+		t.Skip("CockroachDB has no float4send / float8send, which this test reads the bits through")
+	}
+}
+
 // TestPostgresFloatDoubleRoundTrip checks that FLOAT / DOUBLE values come back
 // from a PostgreSQL dump and restore with the same bits (B-092). The bits are
 // compared through float4send / float8send, which tell -0 from 0.
 func TestPostgresFloatDoubleRoundTrip(t *testing.T) {
 	e := newEnv(t)
 	pg := newPGEnv(t)
+	pg.skipIfNoFloatBits(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
 	e.exec(t, "CREATE TABLE fp (id INT PRIMARY KEY, f FLOAT, d DOUBLE)")
@@ -73,6 +83,7 @@ func TestPostgresFloatDoubleRoundTrip(t *testing.T) {
 func TestPostgresFloatNegativeZeroDefault(t *testing.T) {
 	e := newEnv(t)
 	pg := newPGEnv(t)
+	pg.skipIfNoFloatBits(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
 	// MySQL may keep DEFAULT -0 as the integer 0, so the expectation is what

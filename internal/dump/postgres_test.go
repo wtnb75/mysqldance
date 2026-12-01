@@ -24,8 +24,35 @@ import (
 // DSN in MYSQLDANCE_TEST_PG_DSN (a superuser, e.g.
 // postgres://postgres:pg@127.0.0.1:5432/postgres?sslmode=disable). The tests
 // skip without it; the PostgreSQL tests also need MySQL.
+//
+// The server may be CockroachDB instead of PostgreSQL (task
+// test:integration:cockroach, B-150): cockroach says so, and a test that
+// checks what is PostgreSQL's own reads the difference or skips with a reason.
 type pgEnv struct {
-	dsn string // DSN of the database created for this test
+	dsn       string // DSN of the database created for this test
+	cockroach bool   // the server is CockroachDB, not PostgreSQL
+}
+
+// isCockroach reports whether the server behind conn is CockroachDB. Its
+// version() starts with "CockroachDB CCL ..."; PostgreSQL's starts with
+// "PostgreSQL ...".
+func isCockroach(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var version string
+	if err := conn.QueryRow(ctx, "SELECT version()").Scan(&version); err != nil {
+		return false, err
+	}
+	return strings.Contains(version, "CockroachDB"), nil
+}
+
+// dropDatabaseSQL drops name together with the sessions that still use it.
+// PostgreSQL has WITH (FORCE) for that; CockroachDB has no such option, and
+// CASCADE is enough there (its DROP DATABASE does not wait for sessions).
+func dropDatabaseSQL(name string, cockroach bool) string {
+	drop := "DROP DATABASE IF EXISTS " + pgx.Identifier{name}.Sanitize()
+	if cockroach {
+		return drop + " CASCADE"
+	}
+	return drop + " WITH (FORCE)"
 }
 
 func newPGEnv(t *testing.T) *pgEnv {
@@ -39,13 +66,18 @@ func newPGEnv(t *testing.T) *pgEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cockroach, err := isCockroach(ctx, conn)
+	if err != nil {
+		_ = conn.Close(ctx)
+		t.Fatal(err)
+	}
 	name := uniqueName(t)
 	if _, err := conn.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
 		_ = conn.Close(ctx)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
+		if _, err := conn.Exec(ctx, dropDatabaseSQL(name, cockroach)); err != nil {
 			t.Errorf("drop database %s: %v", name, err)
 		}
 		_ = conn.Close(ctx)
@@ -55,7 +87,7 @@ func newPGEnv(t *testing.T) *pgEnv {
 		t.Fatal(err)
 	}
 	cfg.Database = name
-	return &pgEnv{dsn: cfg.ConnString()}
+	return &pgEnv{dsn: cfg.ConnString(), cockroach: cockroach}
 }
 
 func (p *pgEnv) connect(t *testing.T) *pgx.Conn {
@@ -241,9 +273,16 @@ func TestPostgresRoundTrip(t *testing.T) {
 	// The types the columns got.
 	types := pgCells(t, conn, db, "SELECT column_name::text, data_type::text FROM information_schema.columns"+
 		" WHERE table_schema = current_schema() AND table_name = 'flags' ORDER BY ordinal_position")
-	if want := []string{`"id","integer"`, `"b1","boolean"`, `"b2","boolean"`, `"b3","smallint"`, `"t4","smallint"`,
-		`"tu","smallint"`, `"su","integer"`, `"iu","bigint"`}; !reflect.DeepEqual(types, want) {
-		t.Errorf("types of flags = %q, want %q", types, want)
+	wantTypes := []string{`"id","integer"`, `"b1","boolean"`, `"b2","boolean"`, `"b3","smallint"`, `"t4","smallint"`,
+		`"tu","smallint"`, `"su","integer"`, `"iu","bigint"`}
+	if pg.cockroach {
+		// CockroachDB's integer is 64 bits wide and reports itself as bigint. The
+		// restore does not depend on it: every value fits either way.
+		wantTypes = []string{`"id","bigint"`, `"b1","boolean"`, `"b2","boolean"`, `"b3","smallint"`, `"t4","smallint"`,
+			`"tu","smallint"`, `"su","bigint"`, `"iu","bigint"`}
+	}
+	if !reflect.DeepEqual(types, wantTypes) {
+		t.Errorf("types of flags = %q, want %q", types, wantTypes)
 	}
 	// BOOLEAN DEFAULT TRUE came along.
 	if got := pgCells(t, conn, db, "SELECT column_default::text FROM information_schema.columns"+
@@ -251,11 +290,15 @@ func TestPostgresRoundTrip(t *testing.T) {
 		t.Errorf("default of b1 = %q", got)
 	}
 
-	// Constraints and indexes came along.
+	// Constraints and indexes came along. CockroachDB leaves confdeltype NULL on a
+	// primary key where PostgreSQL has a blank, so the key is read as it is there.
+	wantKeys := []string{`"child__PRIMARY"," ","p"`, `"fk_parent","c","f"`}
+	if pg.cockroach {
+		wantKeys = []string{`"child__PRIMARY",NULL,"p"`, `"fk_parent","c","f"`}
+	}
 	if got := pgCells(t, conn, db, "SELECT conname::text, confdeltype::text, contype::text FROM pg_constraint"+
-		" WHERE conrelid = 'child'::regclass AND contype IN ('f','p') ORDER BY conname"); !reflect.DeepEqual(got,
-		[]string{`"child__PRIMARY"," ","p"`, `"fk_parent","c","f"`}) {
-		t.Errorf("constraints of child = %q", got)
+		" WHERE conrelid = 'child'::regclass AND contype IN ('f','p') ORDER BY conname"); !reflect.DeepEqual(got, wantKeys) {
+		t.Errorf("constraints of child = %q, want %q", got, wantKeys)
 	}
 	if got := pgCells(t, conn, db, "SELECT indexname::text FROM pg_indexes WHERE schemaname = current_schema()"+
 		" AND tablename IN ('parent', 'child') ORDER BY indexname"); !reflect.DeepEqual(got,
