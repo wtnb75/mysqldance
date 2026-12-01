@@ -656,6 +656,14 @@ func readSchema(ctx context.Context, opt Options, snap *source.Snapshot, db stri
 		}
 		events = nil
 	}
+	// Only the warning about a database name in a body (B-154) reads the setting,
+	// so a database without triggers, routines or events does not ask.
+	var foldCase bool
+	if len(triggers)+len(routines)+len(events) > 0 {
+		if foldCase, err = snap.FoldsTableCase(ctx); err != nil {
+			return writer.Schema{}, err
+		}
+	}
 	var defs map[string]source.TableDef
 	if opt.Writer.NeedsDefs() {
 		if defs, err = snap.Defs(ctx); err != nil {
@@ -668,7 +676,7 @@ func readSchema(ctx context.Context, opt Options, snap *source.Snapshot, db stri
 		}
 	}
 	return writer.Schema{
-		DB: db, CreateDatabase: createDB, Tables: tables, Views: views, ViewDeps: deps, Triggers: triggers, Routines: routines, Events: events, Defs: defs,
+		DB: db, CreateDatabase: createDB, Tables: tables, Views: views, ViewDeps: deps, Triggers: triggers, Routines: routines, Events: events, Defs: defs, FoldCase: foldCase,
 		Warn: func(w writer.Warning) { logWarning(opt.Log, db, w) },
 	}, nil
 }

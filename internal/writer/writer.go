@@ -43,6 +43,9 @@ type Schema struct {
 	// put a foreign key between two databases in the file that runs last.
 	ConstraintsFile string
 	Peers           []Schema
+	// FoldCase is true when the server compares database and table names without
+	// regard to case (lower_case_table_names is not 0).
+	FoldCase bool
 	// Warn receives a Warning for each thing the writer could not carry over
 	// to its target. nil discards them.
 	Warn func(Warning)
