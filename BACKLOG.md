@@ -1,14 +1,24 @@
 # Backlog
 
-## B-127 [todo|P3] `--latin1-as-utf8` で `--target mysql` のスキーマを `utf8mb4` に書き換える
+## B-127 [ready|P3] `--latin1-as-utf8` で `--target mysql` のスキーマを `utf8mb4` に書き換える
 - 依存: B-126
 - 概要: 設計書 14.7 の 3。値を UTF-8 として書くなら、列の宣言も `utf8mb4` にしないと復元で `?` に化ける（14 節の結果）。指定した列の文字セットと照合順序を 14.5 の対応表で書き換える。
+- 仕様:
+  - 決定: 書き換えに対応するのは MySQL 8.0 / 8.4 だけ。5.7 / 5.6 / MariaDB / TiDB で `--latin1-as-utf8` と `--target mysql` を組むとエラーにする（`SHOW CREATE TABLE` の列の書式を確かめていない版を黙って通さない。設計書 14.8）。ほかの版への対応は、必要が出てから別項目にする。エラーは出力先に触る前に出す。
+  - 決定: 対応表は設計書 14.5 のとおり。`latin1_swedish_ci` と `latin1_general_ci` は `utf8mb4_general_ci`、`latin1_bin` は `utf8mb4_bin`、それ以外の `latin1` の照合順序はエラー（表・列・照合順序を示す）。テーブルの `DEFAULT CHARSET=latin1` は変えない。
+  - 決定: 指定した列の `DEFAULT` / `COMMENT` / `ENUM`・`SET` のメンバーに非 ASCII があればエラー（`information_schema.COLUMNS` の `COLUMN_DEFAULT` / `COLUMN_COMMENT` / `COLUMN_TYPE` で検出。表・列を示し、値は含めない）。付け替える実装は積まない。
+  - 決定: 指定した列の `SHOW CREATE TABLE` の行に `CHARACTER SET latin1` の句が見つからなければ、推測で句を足さずエラーにする（8.0 / 8.4 の書式の確認は、実装の最初に実機で行い、結果を設計書 14.8 に書く）。
+  - 前提: 拒否は 2 か所にある。`cmd/mysqldance/main.go` のフラグ検査（「`--latin1-as-utf8` with `--target mysql` needs the schema rewrite」）と `internal/dump/dump.go` の `Run`（同じ文言）。前者は版を知らないので外し、版の判定は `Run` の中、サーバーの版が分かった後に置く。それぞれのテストも直す。
+  - 前提: 指定の解決は `internal/dump/dump.go` の `latin1.Resolve(latin1Specs, cat)` が返す `[]latin1.Column`。この結果を、スキーマを書く `internal/schemafile` に渡して、`SHOW CREATE` の正規化の中で列の行を書き換える。`--target sqlite` / `postgres` はスキーマに文字セットがないので変えない。
+  - 前提: 書き換えは列の定義と指定だけで決まり、データに依存しない（設計書 14.6）。指定のないとき、出力は 1 バイトも変わらない。
+  - 前提: 統合テストは `task test:integration`（8.0 / 8.4）。設計書 14.2 の表（id 1 から 8）を入れる DB を使い、`--target mysql` の出力を 8.4 に復元して、値が正しい文字になることを確かめる。
 - 受け入れ条件:
-  - [ ] 指定した列の宣言が、14.5 の対応表のとおりに書き換わる
-  - [ ] `DEFAULT` / `COMMENT` / `ENUM` に非 ASCII がある列は、14.5 のとおりエラーになる
-  - [ ] 8.4 の統合テストで、ダンプして復元した値が正しい文字になる
-  - [ ] B-126 が入れた「`--target mysql` との組み合わせはエラー」を外す
-  - [ ] README を更新する
+  - [ ] 8.0 / 8.4 で、指定した列の宣言が、14.5 の対応表のとおりに書き換わる。対応表にない `latin1` の照合順序はエラー
+  - [ ] `DEFAULT` / `COMMENT` / `ENUM` / `SET` に非 ASCII がある列は、エラーになる（出力先は変わらない）
+  - [ ] 5.7 / 5.6 / MariaDB / TiDB で、このフラグと `--target mysql` の組み合わせは、出力先に触る前にエラーになる（単体テスト）
+  - [ ] 8.0 / 8.4 の統合テストで、ダンプして 8.4 に復元した値が正しい文字になる
+  - [ ] B-126 が入れた「`--target mysql` との組み合わせはエラー」を、`main.go` と `Run` の両方で外す（版の判定に置き換える）
+  - [ ] README（「The output」の節。照合順序の対応、一意キーの一致の規則と `VARCHAR` の長さの上限が変わりうること、対応する版）と設計書 14.8 を更新する
 
 ## B-128 [todo|P3] `mysqldance check` に `latin1` の列の UTF-8 の検出（C12）を足す
 - 依存: B-245, B-126
@@ -19,131 +29,260 @@
   - [ ] `--no-scan`（B-248）があれば、それに従って省かれる。無ければ常に実行する
   - [ ] README の `check` の節を更新する
 
-## B-132 [todo|P3] `--summary` と `--summary-format` を足す
+## B-132 [ready|P3] `--summary` と `--summary-format` を足す
 - 依存: B-131
 - 概要: 設計書 15.7 の 4。`--summary`（既定は出さない）で、人が読む表を標準出力に出す。`--summary-format json` で JSON Lines にする（15.3、15.5）。終了コードは変えない。
+- 仕様:
+  - 決定: 形式は設計書 15.3 のとおり。表は先頭に合計の 1 行（変更がなくても必ず出す）と、変更のある単位の行。`exact` が偽の数は `>=` を前に付ける。`(N -> M files)` はファイル数が変わった単位だけ。JSON Lines は単位ごとに 1 行と最後に合計 1 行で、時刻や所要時間を入れない。
+  - 決定: `--summary-format` だけを渡す、`table` と `json` 以外の値、は使い方のエラー。`--summary` は `check` には付けない。
+  - 決定: 終了コードは変えない（差があっても 0）。標準出力に書けなかったとき（パイプの相手が死んだ）は、ダンプの失敗にはせず、標準エラー出力にエラー（出力ディレクトリは新しい状態であることを含める）を出して終了コード 1 にする（設計書 15.6）。
+  - 前提: 結果は `internal/dump` の `Options.Summary func(Summary)`（B-131）で受ける。コールバックは `Run` の commit と古いファイルの削除が成功した後に呼ばれ、エラーを返せない。書き込みのエラーは `main.go` の側でクロージャに持っておき、`Run` が返った後に終了コードへ反映する。`--summary` なしでは `Options.Summary` を `nil` にする（比較の経路に入らない）。
+  - 前提: `UnitSummary` の欄（`DB`、`Kind`、`Table`、`Status`、`Added`、`Removed`、`Exact`、`FilesBefore`、`FilesAfter`）は `internal/dump/summary.go`。`Kind` を JSON の `unit`（`data` など）に、データの単位を `unit_of: rows`、それ以外を `lines` に写す。表のテーブル名は `Table` の綴り（エスケープ・短縮後）のまま出す。
+  - 前提: フラグの説明は `cmd/mysqldance/main.go` の手書きの usage に足す（`help_test.go` が全フラグがヘルプにあることを確かめる）。
 - 受け入れ条件:
-  - [ ] `--summary` で 15.3 の表が標準出力に出て、`--summary-format json` で JSON Lines になる。不正な値は使い方のエラー
-  - [ ] 失敗した実行では要約が出ない
+  - [ ] `--summary` で 15.3 の表が標準出力に出て、`--summary-format json` で JSON Lines になる。`--summary-format` だけの指定と、不正な値は使い方のエラー
+  - [ ] 変更のない実行でも合計の行が出る。`exact` が偽の数に `>=` が付く
+  - [ ] 失敗した実行（commit の前の失敗を含む）では要約が出ない
   - [ ] 付けない実行では、標準出力に何も出ない
+  - [ ] 標準出力への書き込みの失敗は、標準エラー出力にエラーを出して終了コード 1 にし、出力ディレクトリは新しい状態のまま（単体テスト）
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
 ## B-155 [todo|P3] DuckDB 向けの出力（`--target duckdb`）を実装する
-- 依存: B-075
+- 依存: B-075, B-256
 - 概要: B-072 の調査（設計書 11 節）で、`--target postgres` の出力は DuckDB 2.0.0 に通らず、`bytea`（`'\x00FF41'`）が黙って別のバイト列になる。`--target sqlite` も 4 点で通らない。PostgreSQL 向けの writer を基に、DuckDB 向けの writer を足すかを、B-075（CSV / Parquet）の結果を見て決める。足す場合の変更点は設計書の方針（案）の (a)〜(d)。
 
 ## B-156 [todo|P3] ClickHouse 向けの出力（`--target clickhouse`）を実装する
-- 依存: B-075
+- 依存: B-075, B-256
 - 概要: B-073 の調査（設計書 11 節）で、`--target mysql` の出力は、型を直し、`0x...` を `unhex('...')` にすれば ClickHouse に入り、値も一致した。ただし ClickHouse は、範囲を超えた整数（`Int64` に `18446744073709551615` で `-1`）、`Bool` の `2`、ゼロ日付、`\Z` を、エラーにせず別の値にする。専用の writer を足すかを、B-075（CSV / Parquet）の結果を見て決める。足す場合の変更点は設計書の方針（案）の (a)〜(d)。
 
-## B-157 [todo|P3] Cloudflare D1 に復元できる出力（`--target d1`）を設計する
+## B-157 [ready|P3] Cloudflare D1 に復元できる出力（`--target d1`）を設計する
 - 依存: B-076
 - 概要: B-076 の調査（設計書 11 節）で、`--target sqlite` の出力は libSQL にはそのまま通ったが、ローカルの `wrangler` の D1 には、`BEGIN` / `COMMIT` の拒否と、外部キーの常時検査（`PRAGMA foreign_keys=OFF` が効かない）で、そのままでは通らなかった。スキーマとデータを 1 つのファイルにつなぎ、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` を除き、先頭に `PRAGMA defer_foreign_keys=on` を足せば、全行が一致した。これを出力の形として持つかを決める。決める前に、実サービスの D1 の制限（1 文の長さの上限、`wrangler d1 execute --file` の大きさの上限）を確かめる。
+- 仕様:
+  - 決定: 出力の形は `--target d1` を `--target sqlite` とは別に足す案にする（`sqlite` のオプションにはしない）。`sqlite` の writer を基に、スキーマとデータを 1 つのファイルにつなぎ、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` を除き、先頭に `PRAGMA defer_foreign_keys=on` を足す。
+  - 決定: `INSERT` は 1 文を 100,000 バイト未満で区切る。区切りは行の内容だけで決める（差分の局所性。件数や位置で決めない）。1 行だけで 1 文の上限を超える行（`BLOB` など）は、黙って落とさずエラーにする（1 行の上限は 2,000,000 バイト）。
+  - 前提: 上限は Cloudflare のドキュメント（`https://developers.cloudflare.com/d1/platform/limits/`、2026-12-01 に確認）で、1 文 100,000 バイト、1 文字列・`BLOB`・1 行 2,000,000 バイト、`wrangler d1 execute --file` は 5 GiB、1 問い合わせ 30 秒。実サービス（`--remote`）では試さない。これらを設計書に書く。
+  - 前提: コードは変えない。記録は設計書の新しい節（末尾）。11 節の B-076 の記録（`wrangler` のローカルの D1 の結果）を参照する。実装は、案を見てから別項目にする。
 - 受け入れ条件:
-  - [ ] 実サービスの D1（`--remote`）か、Cloudflare のドキュメントで、1 文の長さ・ファイルの大きさの上限を確かめて記録する
-  - [ ] `--target` の別の名前にするか、`sqlite` のオプションにするかと、大きい表の分け方を設計書に書く
+  - [ ] 1 文の長さ・ファイルの大きさ・1 行の大きさの上限を、ドキュメントの出典と確認日つきで設計書に記録する
+  - [ ] `--target d1` の出力の形（ファイル名、1 ファイルへのつなぎ方、`PRAGMA`、`INSERT` の区切りの規則、上限を超える行のエラー）と、`sqlite` との差を設計書に書く
+  - [ ] 実装を別項目に分ける案（writer、`--rows-per-file` との関係、README、`wrangler` での確認）を設計書に書く
 
-## B-158 [todo|P3] MySQL 5.5.3 以降に対応する
+## B-158 [ready|P3] MySQL 5.5.3 以降に対応する
 - 依存: B-080
 - 概要: B-080 の調査結果（設計書 11 節）に基づき、`dialectFor` の拒否を 5.5 まで緩め、5.5 は 5.7 向けの `dialect`（`mysql57`）をそのまま使う（B-095 と同じ形）。`dialect` の中身は変えない。確認した版は 5.5.62 だけで、5.5.3 より前は `utf8mb4` がなく実機もないので、対応せず拒否のままにする。5.5.62 は TLS 1.0 までなので、暗号化してつなぐ手段は B-082 の結論による。
+- 仕様:
+  - 前提: `internal/source/dialect.go` の `dialectFor` は今、`fmt.Sscanf(version, "%d.%d", ...)` で 5.6 / 5.7 を `mysql57` にし、それ以外の 5 系を拒否する。5.5 の判定には 3 つ目の数（パッチ）が要るので、`%d.%d.%d` で読む。パッチが読めない版の文字列は、5.5 としては拒否する。
+  - 前提: B-159（TLS の下限を下げるフラグ）はこの項目の時点で未実装。README の 5.5 の注意は、平文（`--ssl-mode disabled`）でしかつながらないことを書く。B-159 が先に入っていれば、そのフラグでつなげる案内に書き換える（設計書 18.6）。
+  - 前提: `mysqldance check` の 5.5 での動作（`START TRANSACTION READ ONLY` がない。設計書 11 節の B-080）は、この項目の対象外。README の 5.5 の注意に「`check` は確かめていない」と書く。
+  - 前提: 統合テストは、`mysql:5.5`（`--platform linux/amd64`、`--ssl-mode disabled`）の専用タスク `task test:integration:mysql55`（`Taskfile.yml` の `mysql56` / `mysql57` に倣う）。`task test:integration` の既定には入れない。既存の `mysql56` / `mysql57` が落ちるテストがある（設計書 14.8）ので、新しいタスクは 5.5 で通るものだけを対象にし、通らないテストは skip の理由を書く。
 - 受け入れ条件:
   - [ ] `dialectFor` が 5.5.3 以降の 5.5 を `mysql57` にし、5.5.3 より前と 5.4 以前は拒否のまま。拒否のメッセージを版に合わせる。`dialect` 以外のコードにバージョン固有の分岐を入れない
   - [ ] 5.5.62 の実機で統合テストが通る（`mysql:5.5`、`--platform linux/amd64`、`--ssl-mode disabled` の専用タスク。`task test:integration` の既定には含めない）
   - [ ] 5.5 の出力（`--target mysql`）を新しい 8.4 と MariaDB に復元して、行数と値が一致する往復テストがある（ゼロ日付、暗黙の `TIMESTAMP` の既定値、日本語を含む）
   - [ ] README の対象バージョンと、5.5 の注意（確認した版が 5.5.62 だけであること、TLS を使えず平文になること、`--ssl-mode preferred` と `required` は `unexpected EOF` で失敗すること）、「Compatibility」の表を更新する
 
-## B-159 [todo|P3] `--tls-min-version` と `--tls-legacy-ciphers` を足して、古いサーバーに TLS でつなげるようにする
+## B-159 [ready|P3] `--tls-min-version` と `--tls-legacy-ciphers` を足して、古いサーバーに TLS でつなげるようにする
 - 依存: B-082
 - 概要: 設計書 18 節（B-082）の案どおり、TLS の下限（既定 1.2）を下げる `--tls-min-version` と、RSA 鍵交換のスイートを足す `--tls-legacy-ciphers`（既定は偽）を足す。`GODEBUG` に頼らず、5.5.62 と 5.7.21 と 5.7.44 に TLS でつなげる。
+- 仕様:
+  - 決定: 設計書 18.4 のとおり、2 つの独立したフラグ。`--tls-min-version` は `1.0` / `1.1` / `1.2` / `1.3`（既定 `1.2`）、`--tls-legacy-ciphers` は真偽値（既定は偽。足すスイートは 18.4 の 5 つで、3DES と RC4 は足さない）。版を下げても暗号スイートは自動で足さない。失敗時に版やスイートを下げて再試行しない。
+  - 決定: 不正な版の値は使い方のエラー。`--ssl-mode disabled`、と、Unix ソケットでの `preferred`（TLS を使わない）との組み合わせは、起動時にエラー（`ValidateSSL` の流儀）。
+  - 前提: 反映先は `internal/source/tls.go` の `tlsConfig` の 4 か所の `MinVersion: tls.VersionTLS12`（`preferred`、`verify-identity`、`verify-ca` / CA 付き `required`、CA なし `required`）。`Config`（`ValidateSSL` の持ち主）に 2 つの欄を足す。
+  - 前提: 警告の文面は 18.4 の案を使い、`slog.Warn` を 1 回出す（どちらかが既定から変わったとき）。ハンドシェイクの失敗のヒントは、フラグを指定していないときの TLS の失敗に 1 行足す。対象のエラー（`unexpected EOF` など）は実装で実機の結果から決め、原因を断定せず両方の案を挙げる。
+  - 前提: 5.5.62 の実機確認は、B-158 の `task test:integration:mysql55` があればそれを使う。無ければ 5.5.62 は確かめず、5.7.21 と 5.7.44 だけを確かめて、5.5 は B-158 に回す（この項目の受け入れ条件の 5.5.62 は B-158 が先に入った場合のみ）。5.7.21 / 5.7.44 は `task test:integration:mysql57` を基にし、今の `GODEBUG=tlsrsakex=1` をフラグに置き換える。
 - 受け入れ条件:
   - [ ] 2 つのフラグを `tls.go` の 4 か所に反映し、`--ssl-mode disabled` と、Unix ソケットの `preferred` との組み合わせを起動時に拒否する（単体テスト）
   - [ ] 既定のままのときの挙動が今と変わらない（単体テスト）。どちらかが既定から変わったとき、`slog.Warn` を 1 回出す。ハンドシェイクの失敗のヒントを足す
-  - [ ] 5.5.62、5.7.21、5.7.44 の実機で、`GODEBUG` なしで TLS の上のダンプが通る（専用タスクの統合テスト。`verify-ca` も含める）
+  - [ ] 5.7.21、5.7.44 の実機（B-158 が入っていれば 5.5.62 も）で、`GODEBUG` なしで TLS の上のダンプが通る（専用タスクの統合テスト。`verify-ca` も含める）
   - [ ] README（フラグの表、TLS の節の警告、5.7 の `GODEBUG` の注意）と「Compatibility」の表を更新する
 
-## B-160 [todo|P3] `--compress gzip` で各出力ファイルを `*.sql.gz` にする
+## B-160 [ready|P3] `--compress gzip` で各出力ファイルを `*.sql.gz` にする
 - 依存: B-085
 - 概要: 設計書 19 節（B-085）の案どおり、`--compress gzip` で各出力ファイルを gzip にして末尾に `.gz` を付ける（出力はディレクトリのまま。`docker-entrypoint-initdb.d` にそのまま置ける）。`IsOwned` を `.sql.gz` にも効かせ、`--compress` を切り替えても古い形式のファイルが残らないようにする。展開した内容は `--compress none` の出力とバイト単位で一致させ、圧縮後のバイト列の保証は同じ Go の版の範囲とする（19.4 の案 A）。
+- 仕様:
+  - 決定: フラグは `--compress none|gzip`（既定 `none`。出力は今と 1 バイトも変わらない）。gzip のヘッダーは決定的にする（更新時刻 0、名前なし、OS バイトを固定）。圧縮の水準は固定し、実装の最初に決めて README に書く。
+  - 決定: `--compress gzip` は `--git-commit`（設計書 17 節の B-084 は実装時に `--git-commit` になった）との同時指定を使い方のエラーにする（圧縮したファイルは git の delta が効かない。設計書 19.5、19.7）。`--archive`（B-161）と同時に指定したら使い方のエラー。ほかの組み合わせ（`--rows-per-file`、`--file-mode`）はそのまま効く。
+  - 決定: `--summary`（B-132）が入っていれば、`--compress gzip` との同時指定は使い方のエラーにする（比べるファイルが展開されていない。展開して比べる実装は別項目）。
+  - 前提: 書き込みの段階は `internal/dump/dump.go` の `stage`（`create` / `setFinal` / commit）と、`Options.FileWriter`（`wrap`）。gzip の `Close` は書き込みの終わりで呼び、その後に sync と commit を行う。`Close` の失敗は書き込みの失敗として扱う。
+  - 前提: 古いファイルの判定は `internal/naming/plan.go` の `Plan.IsOwned` と `internal/naming/naming.go` の `isOwned` / `IsOwnedBy`（名前の末尾 `.sql`、定数 `sqlExt`）。`.sql.gz` も自分のファイルとして扱う。`.gz` の付いていない他人のファイルは触らない。部品の番号（`.0001`）と辞書順の規則は変えない。
+  - 前提: 統合テストは `task test:integration`（8.4）と `task test:integration:mariadb`（10.11）。`*.sql.gz` を `docker-entrypoint-initdb.d` に置く形で復元する。5.7 / 5.6 / 8.0 の復元は確かめない（設計書 19.10）。
 - 受け入れ条件:
   - [ ] 書き込みの後に gzip を閉じてから sync と commit を行い、失敗時に途切れた `.sql.gz` が最終の名前に出ない（単体テスト）
   - [ ] 展開した内容が `--compress none` とバイト単位で一致し、同じバイナリで 2 回作った圧縮後の出力も一致する。`--compress` を切り替えた再実行で、前回の別形式のファイルが消える
   - [ ] MySQL 8.4 と MariaDB に `*.sql.gz` を復元して、行数と値が一致する（統合テスト）
-  - [ ] README（フラグ、決定性の保証の範囲、`IsOwned` の変更、`--commit` との併用不可）を更新する
+  - [ ] 使い方のエラー（`--git-commit`、`--archive`、B-132 が入っていれば `--summary` との同時指定）が出て、何も読む前に止まる
+  - [ ] README（フラグ、決定性の保証の範囲、`IsOwned` の変更、`--git-commit` との併用不可）を更新する
 
-## B-161 [todo|P3] `--archive tar` で出力を 1 つの tar にまとめる
+## B-161 [ready|P3] `--archive tar` で出力を 1 つの tar にまとめる
 - 依存: B-085
 - 概要: 設計書 19 節（B-085）の案どおり、`--archive tar` で出力を 1 つの tar にまとめる（`-o` はそのファイルのパス）。表ごとのファイルを一時ファイルに書き、commit のときに名前の順で tar にして、1 回の `rename` で置き換える。一時ファイルの掃除とロックは、アーカイブごとに分ける（共用の置き場で他の実行の一時ファイルを消さない）。
+- 仕様:
+  - 決定: フラグは `--archive none|tar`（既定 `none`。出力は今と変わらない）。`-o` はアーカイブのファイルのパス。中のファイル名は今のファイル名と同じで、ディレクトリの接頭辞を付けない。`--file-mode` を指定すればその値を `Mode` にし、なければ `0644`。
+  - 決定: `--git-commit`、`--compress`（B-160）、`--summary`（B-132）との同時指定は使い方のエラー。`.tar.gz` と zip は積まない。
+  - 決定: `-o` が既存のディレクトリのとき、または `--archive` なしで `-o` が通常のファイルのときは、何も読む前に使い方のエラーにする（ディレクトリを消して置き換えない）。
+  - 前提: 今の掃除とロックは `internal/dump/dump.go` の `sweepTemps`（`.mysqldance-*.tmp`、`tmpPrefix`）と `internal/dump/lock.go` の `lockFileName`（`.mysqldance.lock`）で、どちらも出力ディレクトリ単位。アーカイブでは、一時ファイルの名前または一時のディレクトリをアーカイブごとにして、掃除の対象をそのアーカイブのものだけにする。ロックは `<アーカイブのパス>.lock`（`*.tar` でない名前）。
+  - 前提: tar への書き込みは commit のときに、名前の順（バイト順）で行う。`rename` は 1 回で、一時ファイルはアーカイブと同じファイルシステムに置く。必要なディスクは、設計書 19.8 (2) のとおり。
 - 受け入れ条件:
   - [ ] 名前の順、`ModTime`、`Uid` / `Gid`、`Uname` / `Gname`、`Mode`、`Format` を固定し、同じバイナリで 2 回作った tar が一致する。展開した内容が通常の出力と一致する（単体テスト）
   - [ ] 失敗と `SIGINT` / `SIGTERM` のとき、前回の tar が完全なまま残る。`-o` がディレクトリのとき、または `--archive` なしで通常のファイルのときは、何も読む前にエラーにする
   - [ ] 一時ファイルの掃除とロックがアーカイブごとで、同じ置き場の別のアーカイブの実行を妨げない
+  - [ ] 使い方のエラー（`--git-commit`、`--compress`、B-132 が入っていれば `--summary` との同時指定、`-o` の種類の不一致）が、何も読む前に出る
   - [ ] README（フラグ、「Failure handling」、`/docker-entrypoint-initdb.d` に tar を置かない注意）を更新する
 
-## B-162 [todo|P3] トリガー・ルーチン・イベントの本体にある `mysql` クライアントのコマンド（`\!` など）を、出力時に拒否する
+## B-162 [ready|P3] トリガー・ルーチン・イベントの本体にある `mysql` クライアントのコマンド（`\!` など）を、出力時に拒否する
 - 依存: B-086
 - 概要: B-086 の確認で、本体の行の途中や継続行の行頭にある `\!` が、復元時に `mysql` クライアントのシェル実行として動くと分かった（先頭のサンドボックス行は、8.0 / 8.4 / 5.7 のクライアントに効かない）。今の検査は `DELIMITER` で始まる行だけ。引用符とコメントの外の `\` コマンドを `writeDelimited` の経路で拒否するか、復元側の設定（`--system-command=OFF`）を README で求めるかを決める。設計書 11 節。
+- 仕様:
+  - 決定: 出力時に拒否する。トリガー・ルーチン・イベントの本体のうち、引用符とコメントの外に `\` がある本体をエラーにする（本体の名前を示し、本体の中身は含めない）。`\N`（NULL）も `\` なので拒否に含める（安全側。偽陽性は README に書く）。README に `mysql --system-command=OFF` の案内は足さない。
+  - 決定: 本体の読み方は、`mysql` クライアントの字句規則に合わせる。`'` `"` `` ` `` の中は `\` を含めて読み飛ばす（`sql_mode` に関わらず `\` でエスケープされると読む。`NO_BACKSLASH_ESCAPES` の本体との食い違いで、クライアントとサーバーの読みがずれる本体は、拒否する側に倒す）。`/* ... */`、`-- `（行末まで）、`#`（行末まで）の中も読み飛ばす。その外にある `\` を見つけたらエラー。
+  - 前提: 今の検査は `internal/schemafile/triggers.go` の `hasDelimiterLine`（行頭の `DELIMITER` だけ）で、`triggers.go` / `routines.go` / `events.go` が `writeDelimited` の前に呼ぶ。同じ位置で、新しい検査を 3 種類に効かせる。`DELIMITER` の検査は残す。テーブル・ビュー・データのファイルの出力は 1 バイトも変えない。
+  - 前提: 実機の根拠は設計書 11 節の B-086 の記録（8.0.46 / 8.4.13 / 5.7.44 のクライアントで、行の途中と継続行の行頭の `\!` は動き、コメントと文字列の中は動かない）。実装のテストは、その 4 つの形と、`'\''`・`"\""`・`` `\` ``・`/* \! */`・`-- \!`・`# \!` の中の `\` が拒否されないことを押さえる。実クライアントで `\!` が動かないことの再確認（8.4）を統合テストに 1 つ入れる。
+  - 前提: 失敗は出力先に触る前ではなく、今の `DELIMITER` の検査と同じ段階（スキーマを書くとき。commit の前の失敗。README の「Failure handling」）で出す。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] 本体の行の途中と継続行の行頭の `\!`（と、ほかの `\` コマンド）が、3 種類のどれでもエラーになり、前回のダンプが残る
+  - [ ] 引用符とコメントの中の `\` は拒否されない（単体テスト）。`DELIMITER` の検査は今のまま
+  - [ ] エラーに本体の中身が含まれない
+  - [ ] README のトリガー・ルーチン・イベントの節に、拒否する条件（`\N` を含む）を書き、設計書 11 節の B-086 の「別の方法」を更新する
 
-## B-163 [todo|P3] PostgreSQL 向けの出力で、63 バイトを超える名前のテーブルを読むビューを、短縮後の名前で出力する
-- 依存: B-098
-- 概要: B-098 でテーブル名は SQL の中で短縮されるが、`pgDialect.ident`（`internal/writer/postgresview.go`）は 63 バイトを超える識別子を一律に拒否するので、そのテーブルを読むビューは「the name ... is over PostgreSQL's limit」の警告つきで出力されない。ビューの中のテーブル名を `pgShortName` で短縮後の名前に書き換えて出力する。B-098 のコードレビューで出た範囲外の指摘。
+## B-163 [ready|P3] PostgreSQL 向けの出力で、63 バイトを超える名前のテーブル・列・別名を読むビューを、短縮後の名前で出力する
+- 依存: B-098, B-099
+- 概要: B-098 / B-099 でテーブル名と列名は SQL の中で短縮されるが、`pgDialect.ident`（`internal/writer/postgresview.go`）は 63 バイトを超える識別子を一律に拒否するので、それらを読むビューは「the name ... is over PostgreSQL's limit」の警告つきで出力されない。ビューの中の識別子を `pgShortName` で短縮後の名前に書き換えて出力する。B-098 / B-099 のコードレビューで出た範囲外の指摘（旧 B-164 を統合した）。
+- 仕様:
+  - 決定: テーブル名・列名・別名・ビュー自身の名前は、`ident` が種類を区別できない（トークンの綴りだけを受ける）ので、同じ変更でまとめて扱う。63 バイトを超える識別子は `pgShortName`（`internal/writer/postgres.go`）で短縮して出力し、拒否はやめる。
+  - 前提: `pgShortName` は名前だけから決まる純関数（SHA-256 の先頭 4 バイト）で、`WriteSchema` が表・列ごとに衝突を調べて衝突はエラーにする。ビューの中の識別子も同じ関数を通せば、`CREATE TABLE` の名前と一致する。`pgDialect.ident` は `sqliteview.go` の `viewDialect.ident` の PostgreSQL 版で、呼び出し元は `sqliteview.go` の 2 か所（ビューの名前と、本体のトークン）。SQLite 向け（`ident` が素通し）の出力は変えない。
+  - 前提: 短縮した識別子を持つビューは、短縮した元の名前と短縮後の名前を含む注意（`convertView` の `caution`）を 1 件出す。決定的な文字列にする（トークンの出現順）。
+  - 前提: 別名の短縮は、ビューの出力列の名前を変える。ほかのビューが同じ列を参照しても、同じ関数を通るので一致する。2 つの長い別名が短縮後に同じになることは、ハッシュの接尾辞が別なので起きない（起きたら、衝突はエラーにして出力しない）。
+  - 前提: 統合テストは `task test:integration:postgres`。63 バイトを超える名前の表・列・別名を読むビューを、データごと復元して中身を比べる（B-098 / B-099 のテストの形）。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] 63 バイトを超えるテーブル名・列名・別名・ビュー名を含むビューが、短縮後の名前で出力され、警告「the name ... is over PostgreSQL's limit」が出ない（単体テスト）。63 バイト以内の名前の出力は 1 バイトも変わらない
+  - [ ] 短縮したビューに注意が 1 件出て、文言が決定的
+  - [ ] PostgreSQL の実機（14〜18）で、長い名前の表・列を読むビューを復元して、行が一致する（統合テスト）
+  - [ ] README のビューの節を更新する
 
-## B-164 [todo|P3] PostgreSQL 向けの出力で、63 バイトを超える名前の列を読むビューを、短縮後の名前で出力する
-- 依存: B-099
-- 概要: B-099 で列名は SQL の中で短縮されるが、`pgDialect.ident`（`internal/writer/postgresview.go`）は 63 バイトを超える識別子を一律に拒否するので、その列を読むビューは警告つきで出力されない。ビューの中の列名を `pgShortName` で短縮後の名前に書き換えて出力する。B-099 のコードレビューで出た範囲外の指摘。
-- 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
-
-## B-173 [todo|P3] マスク: 数値と日付を決定的にずらす変換
+## B-173 [ready|P3] マスク: 数値を決定的にずらす変換（`shift_number`）
 - 依存: B-166
-- 概要: 数値は ±n% のノイズ、日付は決定的なオフセットで、分布は近いまま実値を隠す。同じ元の値は同じ値になる。日付のずらしは `by: <列>` で、同じ利用者などの日付を同じだけずらせる（登録・注文・解約の間隔を保つため）。UNIQUE の列には使えない（B-168 の検出に任せる）。
+- 概要: 数値に ±n% のノイズを足し、分布は近いまま実値を隠す。同じ元の値は同じ値になる。日付のずらし（`by: <列>`）は B-257 に分けた。UNIQUE の列には使えない（B-168 の検出に任せる）。
+- 仕様:
+  - 決定: 変換名は `shift_number`、引数は `percent`（必須。0 より大きく 100 以下の数。YAML の整数または小数）。出力は `元の値 × (1 + r)`（`r` は `-percent/100` 以上 `percent/100` 以下）で、`r` は `HMAC-SHA256(key, 元の値のテキスト)` から決める。同じ値は、表・列・行が違っても同じ値になる（`hash_keep_shape` と同じく、鍵は変換だけのもの。`domain` は付けない）。
+  - 決定: 対象の型は整数（`TINYINT`〜`BIGINT`。`UNSIGNED` を考慮）、`DECIMAL(M,D)`、`FLOAT`、`DOUBLE`。整数は四捨五入して整数にし、`DECIMAL` は `D` 桁に四捨五入する。結果が型の範囲や `M` 桁に収まらないときは、範囲を超えた値を黙って丸めずエラーにする（行の値は含めない）。元の値が 0 のときは 0 のまま（割合では動かせない。README に書く）。NULL は NULL のまま。符号は変えない（負の値は負のまま）。
+  - 決定: キーの列の制限は `hash_keep_shape` と同じ（`BreaksKeys: true`。`OrderBy` の列・UNIQUE の列・外部キーの列には、既存の検査に従う）。`domain` / `when` / `on_null` / `on_collision` は、`hash_email` と同じく、この変換では「付けるとエラー」。JSON のパスの下では使えない（この版では）。
+  - 前提: 変換の登録は `internal/mask/fixed.go` の `DefaultRegistry` と `internal/mask/registry.go` の `Register`。`Version: 1`、`NeedsSalt: true`、鍵は `internal/mask/transform.go` の `DeriveKey(salt, "shift_number", 1)`。計算は十進の厳密な演算（`math/big` など）で行い、`float64` で桁を落とさない（`DECIMAL(30,10)` の桁を保つ）。`FLOAT` / `DOUBLE` は `float64` で計算してよいが、結果が有限でなければエラー。
+  - 前提: 性能は `internal/maskbench` に数値の変換を足して測り、設計書 `docs/superpowers/specs/2026-11-18-mask-cost-measurement.md` の目標に収まるかを確かめる。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] `shift_number` が登録され、数値型だけに使える。それ以外の型、`percent` の範囲外・欠落、salt なしは、ダンプの前にエラー（単体テスト）
+  - [ ] 同じ値は同じ値に、salt や `Version` が違えば別の値になる。結果は元の値の ±`percent`% に入り、整数は整数、`DECIMAL` は `D` 桁のまま。0 は 0、NULL は NULL。型の範囲を超える結果はエラーで、エラーに値が出ない（単体テスト）
+  - [ ] `--target mysql` / `sqlite` / `postgres` の全てで効き、`--jobs 1` と `--jobs 2` を含む 2 回の実行で全ファイルがバイト一致する。MySQL に復元して、変換した列だけが変わる（統合テスト）
+  - [ ] README の「Masking rows」に、変換、0 が動かないこと、値の分布の近さと引き換えに漏れる情報（元の値の ±n% の範囲）を書く
 
-## B-174 [todo|P3] マスク: 値の一部だけを残す変換（下 4 桁、メールのドメインなど）
+## B-257 [todo|P3] マスク: 日付を決定的にずらす変換（`shift_date`、`by: <列>`）
+- 依存: B-173
+- 概要: 日付・日時を決定的なオフセットでずらす。`by: <列>` を指定すると、同じ利用者などの日付を同じだけずらせる（登録・注文・解約の間隔を保つため）。`by` はほかの列を読むので、行の入力（`mask.Input.Row`）の使い方と、`by` の列が NULL のときの扱いを決める。UNIQUE の列には使えない（B-168 の検出に任せる）。B-173 から分けた。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。ずらす幅の引数、型ごとの範囲検査（`DATE` / `DATETIME` / `TIMESTAMP` / `TIME` / `YEAR`）、`by` の列の扱い、`derive` との順序を決める
+
+## B-174 [ready|P3] マスク: 値の一部だけを残す変換（下 4 桁、メールのドメインなど）
 - 依存: B-167
 - 概要: カード番号の下 4 桁やメールアドレスのドメインを残し、残りを B-167 の方式で置き換える。
+- 仕様:
+  - 決定: 変換名は `hash_keep_part`。引数は `keep_first`（整数、0 以上）、`keep_last`（整数、0 以上）、`keep_domain`（真偽値。最後の `@` から後ろを残す）。少なくとも 1 つは必須で、全部 0 または偽はエラー。`keep_domain` と `keep_first` / `keep_last` は組み合わせられる。
+  - 決定: 残す部分以外は、`hash_keep_shape` と同じ文字クラスの規則（`internal/mask/shape.go`）で置き換える。置き換える範囲だけを `HMAC-SHA256(key, 値の全体)` から決める（残す部分が同じで残りが違う値は別の出力になる。鍵は変換だけのもの）。文字数とバイト長は元と同じ。
+  - 決定: 値が短くて、残す部分だけで全体になる（文字数が `keep_first + keep_last` 以下）ときは、何も残さず全体を置き換える（黙って素通しにしない。README に書く）。`keep_domain` で `@` が無い値はエラー（`hash_email` と同じ。値は含めない）。`keep_first` / `keep_last` は文字単位（UTF-8 の文字）で数える。
+  - 決定: 対象の型、キーの列の制限、`domain` / `when` / `on_null` / `on_collision` と JSON のパスの扱い、不正な UTF-8 と文字集合のエラーは、`hash_keep_shape` と同じ（`BreaksKeys: true`、`NeedsSalt: true`）。
+  - 前提: 登録は `internal/mask/fixed.go` の `DefaultRegistry`。置き換えの本体は `shape.go` の `shapeState` を使い回し、鍵は `DeriveKey(salt, "hash_keep_part", 1)`。残した部分は出力に平文で残るので、README の「What is not masked」にも書く（下 4 桁・ドメインは漏れる）。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] `hash_keep_part` が登録され、文字列型だけに使える。引数の欠落・全部 0・負の値・salt なしは、ダンプの前にエラー（単体テスト）
+  - [ ] 下 4 桁（`keep_last: 4`）と `keep_domain` で、残す部分がそのまま、残りが同じ文字クラスで置き換わり、文字数とバイト長が元と同じ。短い値は全体が置き換わる。`@` の無い値は `keep_domain` でエラー（単体テスト）
+  - [ ] 全 `--target` と `--jobs 1` / `2` で全ファイルがバイト一致する。MySQL に復元して、`CHAR(n)` / `VARCHAR(n)` に収まり、変換した列だけが変わる（統合テスト）
+  - [ ] README の「Masking rows」に、変換、残す部分が漏れること、短い値の扱いを書く
 
-## B-175 [todo|P3] マスク: 出力にマスク済みであることを示す目印を入れる
+## B-175 [ready|P3] マスク: 出力にマスク済みであることを示す目印を入れる
 - 依存: B-166
 - 概要: マスクして出力したファイルに、マスク済みであることと、ルールファイルのハッシュと salt の指紋（`HMAC(salt, 固定文字列)` の先頭数バイト。salt そのものは含めない）を示すコメントを入れ、本番の生データとの取り違えを防ぐ。出力先に前回のダンプがあり、指紋が違うときは、全行が変わる旨を警告する。決定性は保つ。
+- 仕様:
+  - 決定: 目印は `--mask-rules` を付けた実行だけに入れる。付けない実行の出力は 1 バイトも変わらない。形は 1 行のコメント `-- mysqldance: masked rules=<ルールファイルのバイト列の SHA-256 の先頭 8 バイトの 16 進> salt=<指紋>`。指紋は `HMAC-SHA256(salt, "mysqldance/mask/fingerprint")` の先頭 4 バイトの 16 進。salt を使う変換が無く salt が渡されていないときは `salt=none`。
+  - 決定: 目印は、出力する全ファイル（スキーマ、データ、ビュー、トリガー、ルーチン、イベント、制約）の先頭、ヘッダーの直後に入れる。`--target mysql` / `sqlite` / `postgres` の全てで入れる。時刻や乱数を含めない（決定性）。
+  - 決定: 出力先に前回のダンプがあり、前回の目印が違う（前回に目印が無い場合を含む）ときは、`slog.Warn` を 1 回出す（「全ての行が変わる」旨。前回と今回の指紋を含めてよい。値は出さない）。比べるのは、各データベースの前回のスキーマのファイルの先頭の目印。失敗にはしない。前回のファイルが読めない・無いときは、警告も出さない。
+  - 前提: ヘッダーを作る関数は `internal/datafile/datafile.go` の `Header` / `HeaderSettings` / `HeaderUse` と、それを呼ぶ `internal/schemafile/schemafile.go` と `triggers.go`、`internal/writer/mysql.go`。`sqlite` と `postgres` の writer のヘッダーは、実装の最初に `rg` で全部の作り手を洗い出し、漏れのないことを単体テストで確かめる（全ファイルに目印がある）。目印の文字列は `Options`（`internal/dump`）か writer の設定から渡す。
+  - 前提: ルールファイルのバイト列は、`internal/mask/rules.go` が読むときのファイルの内容をそのまま使う（コメントの違いでもハッシュは変わる。`scan_replace` の設定ファイルは含めない。README に書く）。
+  - 前提: `docs/superpowers/specs/` の設計書に「目印は秘密を漏らさない」根拠（8 バイトのハッシュから salt は戻せない。salt は 16 バイト以上）を 1〜2 行書く。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] `--mask-rules` ありの実行で、全 `--target` の全種類のファイルの先頭に、目印が入る。なしの実行では、出力が従来と 1 バイトも変わらない（単体テスト）
+  - [ ] 同じデータ・ルール・salt で全ファイルがバイト一致する（`--jobs 1` と `2`、2 回の実行）。salt やルールが違えば目印が違う。salt の値が出力・ログに出ない
+  - [ ] 前回の目印が違う・無いときに警告が 1 回出る。同じなら出ない。前回が無いと出ない（単体テスト）
+  - [ ] 目印のあるファイルを MySQL（8.4）と、`--target sqlite` / `postgres` の出力で、復元できる（統合テスト）
+  - [ ] README の「Masking rows」と出力の節を更新する
 
-## B-182 [todo|P3] スキャン: 決定的なサンプリング（件数または割合の指定）
+## B-182 [ready|P3] スキャン: 決定的なサンプリング（`--sample-percent`）
 - 依存: B-177
 - 概要: 本番と同じ量の表を全件読むと時間がかかるので、各表から決定的に一部の行だけを読めるようにする。サンプリングでは珍しい値を見逃す旨を README に書き、全件スキャンも選べる。
+- 仕様:
+  - 決定: フラグは `--sample-percent P`（`mysqldance scan` だけ。`P` は 0 より大きく 100 以下の整数。既定は付けない＝全件。100 は全件と同じ）。件数の指定（`--sample-rows`）は積まない。範囲外・整数でない値は使い方のエラー。
+  - 決定: 行の選び方は、行の内容のハッシュ。サーバー側で `WHERE MOD(CRC32(<式>), 100) < P` とし、式は、キー（`TableInfo.OrderBy`）があればその列、なければ読む全列を `CONCAT_WS` でつなげたもの。同じデータなら同じ行が選ばれる。選んだ行の割合は `P`% に近いが、一致はしない（README に書く）。
+  - 決定: `scan` の報告の `SCANNED` はサンプリングした行の数、`ROWS` もサンプリングの中の数。報告に、サンプリングしたことが分かる印を入れる（表: 先頭の 1 行 `sampled: P%`。JSON: 各行に `sample_percent`）。`P` を付けない実行の出力は 1 バイトも変わらない。`--check` と組み合わせたときは、サンプリングで見逃しうる旨の警告を `slog.Warn` で 1 回出す（失敗にはしない）。
+  - 前提: 今の読み出しは `internal/scanrun/scanrun.go` の `scanTable` が `Reader.EachCells` を呼び、`source` の `SELECT`（`ORDER BY` なし）を使う。`EachCells` に条件を足す形にする（実装で決める）。`CRC32` は MySQL 5.5 / 5.6 / 5.7 / 8.x と MariaDB と TiDB にある。式に使う列は読み出す列に含まれていなくてもよい。BLOB など読まない列は式から除く（キーがなく読む列が無ければ、その表は全件読む）。
+  - 前提: 設計書か README に、サーバー側の費用（全行を走査してハッシュを計算するので、転送は減るがサーバーの読み出しは減らない）を書く。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] `--sample-percent P` で、サンプリングした行だけが検査され、同じデータで同じ報告になる（2 回の実行で一致。単体テストと統合テスト）
+  - [ ] `P` を付けない実行の出力は、従来と 1 バイトも変わらない。範囲外の `P` は使い方のエラー
+  - [ ] 報告にサンプリングの印が出る。`--check` との組み合わせで警告が 1 回出る
+  - [ ] README の「Scanning for sensitive values」の「How it reads」にあるサンプリングの記述を直し、見逃しとサーバーの費用を書く
 
-## B-183 [todo|P3] スキャン: 検出結果からマスクのルールファイルの下書きを出す（`--suggest`）
+## B-183 [ready|P3] スキャン: 検出結果からマスクのルールファイルの下書きを出す（`--suggest`）
 - 依存: B-177, B-165
 - 概要: 検出した列・JSON パスから、B-165 の形式のルールファイルの下書きを出力する。変換は検出したルールの種類から仮に選び、人が直して完成させる。
+- 仕様:
+  - 決定: フラグは `--suggest FILE`（`mysqldance scan` だけ）。下書きの YAML を `FILE` に書く。`FILE` が既にあればエラー（上書きしない）。報告は今までどおり標準出力に出る。`--suggest` は `--format` と独立。
+  - 決定: ルールの ID から変換を選ぶ。`pii-email` と `pii-column-email` は `hash_email`、`pii-phone-jp` / `pii-phone-intl` / `pii-postal-jp` / `pii-credit-card` / `pii-my-number` / `pii-ipv4` / `pii-ipv6` と `pii-column-person-name` / `pii-column-phone` / `pii-column-address` / `pii-column-postal` / `pii-column-gov-id` / `pii-column-name-generic` は `hash_keep_shape`、`pii-column-freetext` は `scan_replace`（`builtin: [pii]`）。`pii-column-birth` と、そのほかの ID（利用者のルール、標準の gitleaks のルール）は、変換を選ばず、`# DB.TABLE.COLUMN: <ルール ID> was found; choose a transform` のコメントにする。
+  - 決定: 1 つの列に複数のルールが当たったら、先に当たったルールの種類を選ぶ順は `scan_replace` > `hash_email` > `hash_keep_shape` とする（自由記述に電話番号が当たっても `scan_replace`）。JSON の列は、パスごとに `paths` の項目を作る（`hash_email` と `scan_replace` は JSON のパスの下で使えないので、`hash_keep_shape` にするか、コメントにする）。パスが `*`（100 超）や空のときは、列全体の判断を促すコメントにする。
+  - 決定: 出した下書きを、`--mask-rules` と同じ検証（`internal/mask` の `Rules.Validate`、カタログとの照合）にかける。検証に通らない列（型に合わない変換、キーの列、外部キーの親子など）は、変換を書かず、`# DB.TABLE.COLUMN: <理由>` のコメントにする。`--mask-rules` も渡されているときは、すでに変換が当たっている列は出さない。検出の無い列は出さない。下書きの先頭に、下書きであることと、検出は目安であることのコメントを書く。
+  - 前提: 検出の構造は `internal/scanrun/scanrun.go` の `Finding`（DB・表・列・パス・ルール・行数）。下書きは決定的（検出の並びのバイト順）。値や行の位置は書かない（報告と同じ）。ルールの書式は B-165（README の「Masking rows」）で、キーは `DB.TABLE.COLUMN`。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] `--suggest FILE` で、検出した列・パスの下書きが書かれ、変換が上の対応で選ばれる。既存のファイルがあればエラー（上書きしない）（単体テスト）
+  - [ ] 検証に通らない列がコメントになり、書いた下書きの変換の行は `--mask-rules` として読める（下書きを `Rules.Validate` にかけて通る。統合テスト）
+  - [ ] 同じデータで同じ下書きになる。値・行の位置が含まれない
+  - [ ] README の「Scanning for sensitive values」にフラグと対応表、「下書きであって保証ではない」旨を書く
 
-## B-186 [todo|P3] スキャン: テスト用でないホストの URL を検出する組み込みルール
+## B-186 [ready|P3] スキャン: テスト用でないホストの URL を検出する組み込みルール
 - 依存: B-176
 - 概要: 設定表に残った Webhook・S3・決済 API などの本番の URL を、テスト環境が叩かないよう検出する。許可するホスト（テスト用のもの）は利用者が設定で指定する。
+- 仕様:
+  - 決定: 組み込みのルール集 `urls`（ルール ID `url-non-test-host`）を足す。`pii-columns` と同じく、既定では有効にしない。`[extend] useBuiltin = ["urls"]` で有効にする（既存の `scan` の報告を、黙って増やさない）。
+  - 決定: 検出するのは `http://` / `https://` / `ftp://` / `s3://` / `gs://` / `wss://` / `ws://` で始まる URL のホスト部。次のホストは、組み込みの許可リストで除く: `localhost`、`127.0.0.0/8` と `::1`、`*.localhost`、`*.test`、`*.example`、`*.invalid`、`*.local`、`example.com` / `example.net` / `example.org`（とその下のサブドメイン）。RFC 2606 / 6761 の予約名と、ループバックだけ。
+  - 決定: 利用者が許可するホストは、gitleaks 互換の `[[rules.allowlists]]`（`regexes`、`regexTarget = "match"`）か、設定の `[allowlist]` で足す。専用のキーは足さない（B-176 の読み込みの範囲内）。
+  - 前提: 組み込みのルール集は `internal/scan/builtin/*.toml`（`pii.toml`、`pii-columns.toml`）と、それを読む `internal/scan/builtin.go`。新しい `urls.toml` を足し、`useBuiltin` の名前の一覧と検証（`internal/scan/validate.go`）に `urls` を加える。許可リストは正規表現で書き、ホスト部だけに当たること（`https://example.com.evil.net/` のようなホストは許可されない）を単体テストで押さえる。
+  - 前提: 検出は目安で、漏れがないことの保証にならない（README の「A finding is a hint」と同じ）。`scan_replace` の `builtin: [urls]` でも使えるかは、この項目では扱わない。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] `useBuiltin = ["urls"]` で、本番のホストの URL が検出され、組み込みの許可リストのホストは検出されない。許可リストに似せたホスト（`example.com.evil.net`）は検出される（単体テスト）
+  - [ ] `useBuiltin` に書かない実行の報告は、従来と変わらない。利用者の許可リストで足したホストが除かれる
+  - [ ] JSON 列でも文字列の葉ごとに検出される（既存の仕組み）
+  - [ ] README の「Scanning for sensitive values」に、ルール集 `urls`、許可リスト、有効にする方法を書く
 
-## B-189 [todo|P3] マスク: BLOB を同じバイト長の決定的なバイト列にする
+## B-189 [ready|P3] マスク: BLOB を同じバイト長の決定的なバイト列にする
 - 依存: B-166
 - 概要: BLOB・BINARY の中身を捨て、同じバイト長で、salt と元の値から決まるバイト列に置き換える。行サイズと I/O の量を保つ。
+- 仕様:
+  - 決定: 変換名は `hash_bytes`、引数なし。出力は、元の値と同じバイト長で、`HMAC-SHA256(key, 元の値のバイト列)` を種にして、カウンタ付きの `HMAC-SHA256`（ブロック番号を足す）をつないだバイト列。同じ値は、表・列・行が違っても同じ値になる（鍵は変換だけのもの。`DeriveKey(salt, "hash_bytes", 1)`）。NULL は NULL、長さ 0 は長さ 0。
+  - 決定: 対象の型は `BINARY`、`VARBINARY`、`TINYBLOB` / `BLOB` / `MEDIUMBLOB` / `LONGBLOB`。`BIT`、`JSON`、文字列型、空間型は対象外（型の検査でエラー）。UUID の形を保つ変換は B-191 の範囲で、ここでは扱わない。
+  - 決定: キーの列の制限と共通キー（`domain` / `when` / `on_null` / `on_collision`、JSON のパス）は `hash_keep_shape` と同じ（`BreaksKeys: true`、`NeedsSalt: true`）。`OrderBy` の列に使うと、バイナリの列は並びの検査で拒否される（設計書の既存の規則。`orderkey.go`）。
+  - 前提: 登録は `internal/mask/fixed.go` の `DefaultRegistry`。値は `sqlvalue.Value` の BLOB の表現（16 進リテラルで出る）で受け、出力もその形に合わせる。大きい値（数 MB）でも、メモリは値 1 個分（2 コピー）に収める。計算量は `internal/maskbench` に足して測り、設計書 `docs/superpowers/specs/2026-11-18-mask-cost-measurement.md` に実測を書く。
+  - 前提: `scan` は BLOB を読まない（README の「What is not scanned」）ので、`--check` の判定には影響しない。README の「What is not masked」に、BLOB のバイト長が残ることを書く。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] `hash_bytes` が登録され、バイナリ型だけに使える。それ以外の型、salt なしは、ダンプの前にエラー（単体テスト）
+  - [ ] 同じ値は同じ値に、salt や `Version` が違えば別の値になる。バイト長は元と同じ。NULL と長さ 0 は変わらない。値がエラー・ログに出ない（単体テスト）
+  - [ ] 全 `--target` と `--jobs 1` / `2` で全ファイルがバイト一致する。MySQL に復元して、バイナリの列の長さが元と同じで、変換した列だけが変わる（統合テスト）
+  - [ ] `internal/maskbench` が測り、設計書に実測を書く。README の「Masking rows」を更新する
 
-## B-190 [todo|P3] マスク: 文字列の並び順を保つ変換（オプション）
+## B-190 [ready|P3] マスク: 文字列の並び順を保つ変換の方式を調べて設計書に書く
 - 依存: B-167
-- 概要: ハッシュ化で崩れる `ORDER BY`・範囲検索・`LIKE 'abc%'` の性能の違いを避けたい利用者向けに、並び順を保つ変換を選べるようにする。先頭 n 文字を残す案は情報が漏れるので、方式と README に書くトレードオフを仕様で決める。
+- 概要: ハッシュ化で崩れる `ORDER BY`・範囲検索・`LIKE 'abc%'` の性能の違いを避けたい利用者向けに、並び順を保つ変換を選べるようにする。先頭 n 文字を残す案は情報が漏れるので、方式と README に書くトレードオフを、設計書で決める。コードは変えない。実装は、案を見てから別項目にする。
+- 仕様:
+  - 前提: 記録先は設計書（`docs/superpowers/specs/2026-11-09-mysqldance-design.md`）の末尾の新しい節。コードは変えない。使い捨ての実験は、リポジトリの外（スクラッチ）で、標準ライブラリの Go のプログラムで行う（依存を足さない）。
+  - 前提: 比べる方式は少なくとも、(a) 先頭 n 文字を残して残りをハッシュにする、(b) 列の全値の辞書順の順位への写像（2 パス。値の集合を読む必要があり、`internal/extsort` を使えるか）、(c) 順序保存暗号（Boldyreva など。鍵から決定的。順序と分布の漏れが大きい）、(d) 並び順を保たない（今の `hash_keep_shape`）。評価の軸は、漏れる情報、決定性（同じデータ・鍵でバイト一致、差分の局所性：1 行の変更が他の行を変えないか）、メモリと時間、照合順序（`_ci`、`utf8mb4_0900_ai_ci` など）との関係、UNIQUE / 外部キー / 主キーに使えるか、`INSERT` の区切りと「キーの列の並びは変換後の値の順」（B-171）との関係。
+  - 前提: 差分の局所性を満たさない方式（(b) は他の行の追加で全行が変わる）は、その理由を書く。決定性を満たせない方式は、不採用と書く。
 - 受け入れ条件:
-  - [ ] 仕様を確定する（`refine-backlog`）
+  - [ ] 4 つの方式を、上の軸で比べ、実験で確かめた事実（決定性、1 行を足したときの出力の変化、メモリ）を設計書に記録する
+  - [ ] 実装するなら採る方式と、README に書くトレードオフ（漏れる情報）、実装を分ける案（別項目）を設計書に書く。採る方式が無ければ、その理由を書いて、B-190 の結論にする
 
 ## B-191 [todo|P3] マスク: UUID・ULID の形式を保つ変換
 - 依存: B-167
@@ -458,6 +597,12 @@
 - 受け入れ条件:
   - [ ] MariaDB 10.11 / 11.4 と MySQL 5.7 で、DB 名つきで作った procedure / function / event の `SHOW CREATE` が修飾を返すかを確かめ、設計書 11 節に記録する
   - [ ] 返すサーバーがあれば、見出しの修飾を取り除く実装を別の項目として積む（返さなければ、そう記録して終わる）
+
+## B-256 [todo|P3] JSON Lines 形式の出力（`--format jsonl`）を設計して実装する
+- 依存: B-075
+- 概要: 設計書 16.6 の案で、差分の局所性と Git の差分の読みやすさをそのまま満たせ、標準ライブラリだけで書ける形式。B-155（DuckDB）と B-156（ClickHouse）が、専用の writer を足すかどうかを決める判断材料になる。`--format sql|jsonl`（既定 `sql`）と `schema.json`、ファイル名、`--rows-per-file` との関係を決める。大きい場合は実装を分ける。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。`--format` と `--target` の関係、`schema.json` の形、型の欠落のない表し方（16.4）、1 PR に収まる分け方を決める
 
 # Done
 
