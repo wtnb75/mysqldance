@@ -180,8 +180,37 @@ func writeSQLiteTable(out *strings.Builder, db string, t source.TableInfo, def s
 		lines = append(lines, "FOREIGN KEY ("+quoteList(fk.Columns)+") REFERENCES "+sqlvalue.QuoteIdent(fk.RefTable)+
 			" ("+quoteList(fk.RefColumns)+") ON DELETE "+fk.OnDelete+" ON UPDATE "+fk.OnUpdate)
 	}
-	for _, c := range def.Checks {
-		warn("CHECK constraint %s is not output", sqlvalue.QuoteIdent(c))
+	// Every CHECK is written as a constraint of the table, whether MySQL had it on
+	// a column or on the table (the catalog reports both the same way).
+	colByName := make(map[string]source.ColumnDef, len(cols))
+	for _, c := range cols {
+		colByName[strings.ToLower(c.Name)] = c
+	}
+	checkNames := make(map[string]bool, len(def.Checks))
+	for _, ck := range def.Checks {
+		name := sqlvalue.QuoteIdent(ck.Name)
+		// SQLite does not tell constraint names apart, but a name that is used twice
+		// in one table (ignoring case) means the catalog is not what this tool
+		// understands; B-147 decided that this is an error (review ledger R-294).
+		key := strings.ToLower(ck.Name)
+		if checkNames[key] {
+			return fmt.Errorf("two CHECK constraints are named %s", name)
+		}
+		checkNames[key] = true
+		if !ck.Enforced {
+			warn("CHECK constraint %s is not output: it is NOT ENFORCED", name)
+			continue
+		}
+		expr, caution, reason := convertCheck(sqliteDialect, ck.Clause, colByName)
+		if reason != "" {
+			warn("CHECK constraint %s is not output: %s", name, reason)
+			continue
+		}
+		lines = append(lines, "CONSTRAINT "+name+" CHECK ("+expr+")")
+		if len(caution) > 0 {
+			warn("CHECK constraint %s is output, but its result may differ from MySQL: %s (%s)",
+				name, strings.Join(caution, ", "), sqliteDialect.note)
+		}
 	}
 
 	out.WriteString("CREATE TABLE " + table + " (\n  " + strings.Join(lines, ",\n  ") + "\n);\n")

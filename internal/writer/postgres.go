@@ -320,7 +320,7 @@ func writePostgresTable(out *strings.Builder, t source.TableInfo, def source.Tab
 		}
 	}
 	for _, c := range def.Checks {
-		warn("CHECK constraint %s is not output", sqlvalue.QuoteIdent(c))
+		warn("CHECK constraint %s is not output", sqlvalue.QuoteIdent(c.Name))
 	}
 
 	out.WriteString("CREATE TABLE " + table + " (\n  " + strings.Join(lines, ",\n  ") + "\n);\n")

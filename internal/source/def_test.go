@@ -1,8 +1,10 @@
 package source
 
 import (
+	"cmp"
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -131,15 +133,66 @@ func TestDefs(t *testing.T) {
 		fk.OnDelete != "CASCADE" || fk.OnUpdate != "RESTRICT" {
 		t.Errorf("fk = %+v", fk)
 	}
-	wantChecks := []string{"ck_qty"}
 	if mysql57 {
-		wantChecks = nil
-	}
-	if !reflect.DeepEqual(child.Checks, wantChecks) {
-		t.Errorf("checks = %v, want %v", child.Checks, wantChecks)
+		if len(child.Checks) != 0 {
+			t.Errorf("checks = %+v, want none", child.Checks)
+		}
+	} else {
+		// MySQL writes the clause as (`qty` >= 0), MariaDB without the parentheses.
+		if len(child.Checks) != 1 || child.Checks[0].Name != "ck_qty" || !child.Checks[0].Enforced ||
+			!strings.Contains(child.Checks[0].Clause, "`qty`") || !strings.Contains(child.Checks[0].Clause, ">=") {
+			t.Errorf("checks = %+v, want ck_qty on qty, enforced", child.Checks)
+		}
 	}
 	if got := defs["parent"].Indexes; len(got) != 3 {
 		t.Errorf("parent indexes = %+v", got)
+	}
+}
+
+// A CHECK written on a column is read like one written on the table, and
+// NOT ENFORCED (MySQL 8.0.16+ only) is told apart. The list is sorted by name.
+func TestDefsChecks(t *testing.T) {
+	cfg, db, conn := testDB(t)
+	if isMySQL5(t, conn) {
+		t.Skip("MySQL 5.7 and 5.6 parse a CHECK and ignore it")
+	}
+	// MariaDB takes no CONSTRAINT name on a column and has no NOT ENFORCED, so
+	// there the column's CHECK is looked up by its expression, not its name.
+	colCheck, notEnforced, wantN := "CONSTRAINT ck_z CHECK (a > 0)", ", CONSTRAINT ck_b CHECK (a < 100) NOT ENFORCED", 3
+	if isMariaDB(t, conn) {
+		colCheck, notEnforced, wantN = "CHECK (a > 0)", "", 2
+	}
+	mustExec(t, conn, "CREATE TABLE t (a INT "+colCheck+", name VARCHAR(10), "+
+		"CONSTRAINT ck_c CHECK (name <> 'x')"+notEnforced+")")
+	defs, err := openSnapshot(t, cfg, db).Defs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := defs["t"].Checks
+	if len(checks) != wantN {
+		t.Fatalf("checks = %+v, want %d", checks, wantN)
+	}
+	if !slices.IsSortedFunc(checks, func(a, b CheckDef) int { return cmp.Compare(a.Name, b.Name) }) {
+		t.Errorf("checks are not sorted by name: %+v", checks)
+	}
+	find := func(sub string) (CheckDef, bool) {
+		for _, c := range checks {
+			if strings.Contains(c.Clause, sub) {
+				return c, true
+			}
+		}
+		return CheckDef{}, false
+	}
+	if c, ok := find("> 0"); !ok || !c.Enforced || !strings.Contains(c.Clause, "`a`") {
+		t.Errorf("the CHECK on a column = %+v (found %v), want it enforced", c, ok)
+	}
+	if c, ok := find("<> "); !ok || c.Name != "ck_c" || !c.Enforced || !strings.Contains(c.Clause, "'x'") {
+		t.Errorf("ck_c = %+v (found %v), want an enforced CHECK with the literal", c, ok)
+	}
+	if notEnforced != "" {
+		if c, ok := find("100"); !ok || c.Name != "ck_b" || c.Enforced {
+			t.Errorf("ck_b = %+v (found %v), want NOT ENFORCED", c, ok)
+		}
 	}
 }
 

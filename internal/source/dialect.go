@@ -69,9 +69,12 @@ type dialect struct {
 	// REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME,
 	// UPDATE_RULE, DELETE_RULE, one row per column in key order. Param: schema.
 	defForeignKeys string
-	// defChecks: TABLE_NAME, CONSTRAINT_NAME of CHECK constraints (8.0.16+).
-	// Param: schema.
+	// defChecks: TABLE_NAME, CONSTRAINT_NAME, CHECK_CLAUSE and ENFORCED ('YES'
+	// or 'NO') of CHECK constraints (8.0.16+, MariaDB 10.2+). Param: schema.
 	defChecks string
+	// escapedCheckClause: CHECK_CLAUSE comes back escaped once more (MySQL 8.0
+	// and 8.4: \' for a quote, \\ for a backslash), see unescapeCheckClause.
+	escapedCheckClause bool
 }
 
 // errUnknownSystemVariable is MySQL error 1193 (ER_UNKNOWN_SYSTEM_VARIABLE).
@@ -145,8 +148,14 @@ var mysql8 = dialect{
 		" AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME" +
 		" WHERE k.TABLE_SCHEMA = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL" +
 		" ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
-	defChecks: "SELECT TABLE_NAME, CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS" +
-		" WHERE CONSTRAINT_SCHEMA = ? AND CONSTRAINT_TYPE = 'CHECK'",
+	// CHECK_CONSTRAINTS has no TABLE_NAME in MySQL, so the table comes from
+	// TABLE_CONSTRAINTS, which also has ENFORCED.
+	defChecks: "SELECT t.TABLE_NAME, t.CONSTRAINT_NAME, c.CHECK_CLAUSE, t.ENFORCED" +
+		" FROM information_schema.TABLE_CONSTRAINTS t" +
+		" JOIN information_schema.CHECK_CONSTRAINTS c" +
+		" ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME" +
+		" WHERE t.CONSTRAINT_SCHEMA = ? AND t.CONSTRAINT_TYPE = 'CHECK'",
+	escapedCheckClause: true,
 }
 
 // mariadb is MariaDB (checked on 10.11 and 11.4). Every catalog query of
@@ -160,6 +169,11 @@ var mariadb = func() dialect {
 	d.session = sessionNoVerbosity
 	d.viewDeps = viewDefinitions
 	d.columnDefault = mariadbColumnDefault
+	// MariaDB has the table name in CHECK_CONSTRAINTS and no ENFORCED: every
+	// CHECK is enforced.
+	d.defChecks = "SELECT TABLE_NAME, CONSTRAINT_NAME, CHECK_CLAUSE, 'YES'" +
+		" FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ?"
+	d.escapedCheckClause = false
 	return d
 }()
 
@@ -181,6 +195,12 @@ var mysql57 = func() dialect {
 	d.tolerate = map[string]uint16{setVerbosity: errUnknownSystemVariable}
 	d.viewDeps = viewDefinitions
 	d.columnDefault = mysql57ColumnDefault
+	// 5.7 and 5.6 parse a CHECK and ignore it: TABLE_CONSTRAINTS never lists one,
+	// and it has neither CHECK_CONSTRAINTS nor ENFORCED, so the query keeps the
+	// shape of the others and returns no row.
+	d.defChecks = "SELECT TABLE_NAME, CONSTRAINT_NAME, '', 'YES' FROM information_schema.TABLE_CONSTRAINTS" +
+		" WHERE CONSTRAINT_SCHEMA = ? AND CONSTRAINT_TYPE = 'CHECK'"
+	d.escapedCheckClause = false
 	return d
 }()
 
