@@ -90,8 +90,16 @@ tasks:
       - task: fmt
       - task: lint
       - task: flow:lint
+      - task: ledger:lint
       - task: test
       - task: build
+
+  # Parallel PRs can add the same review ledger ID without a git conflict, so
+  # this runs in check and fails on main right after such a merge.
+  ledger:lint:
+    desc: Fail when docs/review-decisions.md has a duplicate ID
+    cmds:
+      - python3 -I -B scripts/ledger_ids.py docs/review-decisions.md
 
   # Builds ./mysqldance (ignored by git) for the current platform, with the
   # version and commit embedded as goreleaser does. Pass OUT=path to change
