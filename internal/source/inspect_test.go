@@ -31,6 +31,11 @@ func TestVersionFindings(t *testing.T) {
 		{"10.11.19-MariaDB-ubu2204", finding.OK, "mariadb", 2},
 		{"5.5.5-11.4.2-MariaDB", finding.OK, "mariadb", 2},
 		{"10.6.20-MariaDB", finding.Info, "not tested", 2},
+		// TiDB reports 8.0.11, which is not the version to look at (B-149).
+		{"8.0.11-TiDB-v8.5.7", finding.OK, "tidb", 2},
+		{"8.0.11-TiDB-v7.5.1", finding.Info, "not tested", 2},
+		{"8.0.11-tidb-v8.5.7", finding.OK, "tidb", 2}, // dialectFor does not care about the case
+		{"8.0.11-TiDB-v8.5.70", finding.Info, "not tested", 2},
 		{"5.5.62", finding.Error, "unsupported server version", 1},
 	}
 	for _, c := range cases {

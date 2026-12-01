@@ -28,20 +28,6 @@
   - [ ] 付けない実行では、標準出力に何も出ない
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
-## B-149 [ready|P3] TiDB を読み出し元にできるようにする（`--jobs 1`）
-- 概要: B-070 の調査（設計書 11 節）で、TiDB v8.5.7 は `dialect` を足せば `--target mysql` で読めることが分かった。`tidb` の方言を足し、`pingcap/tidb:v8.5.7` で統合テストを通す。`FLUSH TABLES WITH READ LOCK` が使えないので `--jobs 2` 以上は対象外にし、`@@tidb_snapshot` を使う対応は別項目にする。
-- 仕様:
-  - 決定: 設計書 11 節の B-070 の「方針（案）」(1)〜(7) のとおりに実装する。要点: `internal/source/dialect.go` の `dialectFor` が `VERSION()` に `TiDB` を含む版（`8.0.11-TiDB-v8.5.7`）を `tidb` にする（`mysql8` より先に判定）。セッション設定から `show_create_table_verbosity` を外す。ビュー依存は `viewDefinitions`、既定値の式の判定は 5.7 の方式。ロックは取らず `START TRANSACTION WITH CONSISTENT SNAPSHOT` だけにする。`--jobs` 2 以上は、`FLUSH TABLES WITH READ LOCK` が使えない理由と `@@tidb_snapshot` が未対応であることを書いたエラーで拒否する。出力の書式の差（`/*T![clustered_index] CLUSTERED */`、`utf8mb4_bin`）はそのまま出す。
-  - 決定: ビューの `CREATE VIEW` の解析（列名のリストを持つ TiDB の書式）と、`--target sqlite` / `postgres` でビューが出ない件は、この項目の範囲外（README に、TiDB ではビューが出ない旨を書く）。TiDB が黙って捨てる CHECK・降順・`INVISIBLE` の注意も README に書く。
-  - 前提: テストの確認は `pingcap/tidb:v8.5.7` だけ（タグを固定）。`task compat:up NAME=tidb` の仕組み（`Taskfile.yml` の `COMPAT_TIDB_IMAGE`、ポート `33081`）を、`task test:integration:one` に渡す形のタスク `test:integration:tidb` に使う。`test:integration` の既定には含めない。`root` は空パスワード。`task test:integration:mysql57` の定義（`IMAGE` / `VERSION` / `PLATFORM` / `TIMEOUT` / `RESTORE_IMAGE`）に倣い、復元先は `mysql:8.4`。
-  - 前提: 統合テストのうち TiDB で意味のないもの（`FLUSH TABLES WITH READ LOCK` を前提にするロックのテスト、`--jobs` 2 以上、CHECK・降順・`INVISIBLE`・`MyISAM` を前提にするテスト）は、`isTiDB` のような判定で理由つきで skip する（`isMySQL57` と同じ形）。
-  - 前提: README の Compatibility の表の TiDB の行（今は「MySQL 9.x and other MySQL-compatible servers (TiDB and so on)」に含まれて Unverified）を、テストの結果に合わせて分ける。通ったものだけを「Tested」にする。
-- 受け入れ条件:
-  - [ ] `dialectFor` が TiDB を判定し、セッション設定・ビュー依存・既定値の式（`CURRENT_TIMESTAMP`）の読み方を設計書の方針どおりにする
-  - [ ] `--jobs 2` 以上と、ロックが必要な場合のエラーが、TiDB では理由が分かるメッセージになる
-  - [ ] 専用の統合テストのタスク（`task test:integration:tidb`。`test:integration` の既定には含めない）で、ダンプと、MySQL 8.4 への復元・データの一致が通る
-  - [ ] README の Compatibility の表と、CHECK・降順・`INVISIBLE` の注意を更新する
-
 ## B-150 [ready|P3] CockroachDB を `--target postgres` の復元先として統合テストに入れる
 - 概要: B-071 の調査（設計書 11 節）で、`--target postgres` の出力は CockroachDB v26.4.0 に、コードを変えずに復元でき、行数と値が MySQL 8.4 と一致した。手作業の記録を自動テストにし、README の表を「Tested」にできるようにする。`TestPostgres*` のうち、PostgreSQL 固有の確認（後片付けの `DROP DATABASE ... WITH (FORCE)`、`integer` の型名、`pg_constraint.confdeltype`、`pg_constraint` がクラスタ全体を見ること）は、CockroachDB で読み替えるか skip する。
 - 仕様:
@@ -494,6 +480,12 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。(1) と (2) それぞれの扱い（出さない、`COLLATE NOCASE`、警告のまま）と、PostgreSQL 向け（B-148）に同じ判断を使うかを決める
 
+## B-254 [todo|P3] `mysqldance check` を TiDB で動くようにする
+- 概要: TiDB は `START TRANSACTION READ ONLY` を error 1235（noop function）で拒否するので、`check` が C01 の前に失敗する（B-149 のレビューで判明。README の TiDB 節に記載済み）。読み取り専用の開始を TiDB では別の文に替える（または 1235 を許容する）方針を決め、`task test:integration:tidb` で `TestInspect*` を skip せず通す。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。TiDB での読み取り専用の開始の扱いを決める
+  - [ ] TiDB v8.5.7 で `mysqldance check` が C01 を含む結果を返し、`TestInspect*` の TiDB 向け skip を外す
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
@@ -630,6 +622,7 @@
 ## B-146 [done|P3] コメントの言い過ぎと、台帳の根拠が弱い項目を直す
 ## B-147 [done|P3] `--target sqlite` で CHECK 制約を出力する
 ## B-148 [done|P3] `--target postgres` で CHECK 制約を出力する
+## B-149 [done|P3] TiDB を読み出し元にできるようにする（`--jobs 1`）
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる
 ## B-152 [done|P2] MariaDB で DB 名つきで作ったトリガーの出力から DB 名を取り除く
 ## B-153 [done|P2] MariaDB の統合テストの前提を MariaDB に合わせて直す

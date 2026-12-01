@@ -132,6 +132,10 @@ func confirmed(version string, d dialect) bool {
 		v := strings.TrimPrefix(version, "5.5.5-")
 		return strings.HasPrefix(v, "10.11.") || strings.HasPrefix(v, "11.4.")
 	}
+	if d.name == "tidb" {
+		// "8.0.11-TiDB-v8.5.7": the MySQL version in front is a fixed 8.0.11.
+		return strings.HasSuffix(strings.ToLower(version), "-tidb-v8.5.7")
+	}
 	var major, minor, patch int
 	n, _ := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch)
 	switch {
@@ -167,6 +171,9 @@ func versionFindings(version string) []finding.Finding {
 	case "mariadb":
 		out = append(out, finding.Finding{ID: "C01", Severity: finding.Info, Scope: finding.Server,
 			Message: "MariaDB keeps its own form in SHOW CREATE and its own collations; the dump is for restoring into MariaDB"})
+	case "tidb":
+		out = append(out, finding.Finding{ID: "C01", Severity: finding.Info, Scope: finding.Server,
+			Message: "TiDB keeps its own form in SHOW CREATE (a clustered index comment, utf8mb4_bin), drops CHECK, descending keys and INVISIBLE columns before the dump sees them, and takes no global read lock, so only --jobs 1 works"})
 	}
 	return out
 }

@@ -2117,3 +2117,10 @@
 - 却下の理由: 現に呼ぶのは `writePostgresChecks`（`pgCheckContext` が必ず `env` を返す）と SQLite のライタだけで、取り違える呼び出しはない。ビューの `convertView` も同じ作り（`env` は PostgreSQL のときだけ）。呼び出しが 2 か所しかない内部関数に、使われない検査を足す変更は好みの問題。
 - 初出: B-148
 - 再出: 0
+
+## R-299 TiDB では非 InnoDB の表を確かめずにロックを省く
+- 対象: internal/source/connect.go の `start`（`noGlobalLock` のとき `firstNonInnoDB` を呼ばない）
+- 指摘: TiDB の表はすべて InnoDB という前提がコードで確かめられておらず、非 InnoDB の表があっても警告なしにロック無しで読む。
+- 却下の理由: TiDB は `FLUSH TABLES WITH READ LOCK` を拒否するので、`firstNonInnoDB` で見つけてもロックは取れない。非 InnoDB の表が現れても黙ってはいない: `catalog.go` の `Tables` が、`--no-lock` なしで未ロックの非 InnoDB の表を見つけるとエラーにし、`--no-lock` のときは警告する（`TestTiDB` 系ではなく既存の `TestNonInnoDBTableWithoutLock` / `TestWarningsNonInnoDB` と同じ経路）。TiDB が `ENGINE=MyISAM` を InnoDB にすることは設計書 11 節の B-070 で確認済み。ロックを省く仕様は B-149 の【決定】。
+- 初出: B-149
+- 再出: 0

@@ -408,7 +408,10 @@ func start(ctx context.Context, sdb *sql.DB, dbs []string, noLock bool, jobs int
 	// and the whole read, so they are from the same point in time. LOCK TABLES
 	// is no option: it commits the snapshot transaction implicitly. Writes
 	// elsewhere wait until Close.
-	if !noLock {
+	// A dialect without FLUSH TABLES WITH READ LOCK (TiDB) takes no lock and does
+	// not look for non-InnoDB tables here. One that shows up anyway is not
+	// silent: Tables stops on it unless --no-lock is given, then warns (R-299).
+	if !noLock && !s.dialect.noGlobalLock {
 		first, err := s.firstNonInnoDB(ctx, dbs)
 		if err != nil {
 			_ = conn.Close()
@@ -485,6 +488,9 @@ func startParallel(ctx context.Context, sdb *sql.DB, dbs []string, jobs int, loc
 	lg.Info("connected", "jobs", jobs, "connections", jobs+1)
 	first := readers[0]
 	if err := first.detectDialect(ctx); err != nil {
+		return nil, err
+	}
+	if err := checkParallelSupported(first.dialect, jobs); err != nil {
 		return nil, err
 	}
 	for _, r := range readers {

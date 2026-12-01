@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"net"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,6 +29,7 @@ func testConfig(t *testing.T) (Config, string) {
 	if dsn == "" {
 		t.Skip("MYSQLDANCE_TEST_DSN is not set")
 	}
+	skipOnTiDB(t, dsn)
 	mc, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		t.Fatalf("parse MYSQLDANCE_TEST_DSN: %v", err)
@@ -147,7 +150,79 @@ func mustExec(t *testing.T, conn *sql.Conn, stmts ...string) {
 	t.Helper()
 	for _, s := range stmts {
 		if _, err := conn.ExecContext(context.Background(), s); err != nil {
+			skipIfTiDBRejects(t, conn, s, err)
 			t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+// tidbSkips lists the tests that check what TiDB (v8.5.7) lacks or does
+// differently, by the pattern of the top-level test name and the reason (B-149).
+// They skip only on TiDB: everywhere else the same tests run. A pattern without
+// `$` is a prefix: a new test whose name starts with it is skipped on TiDB too,
+// so name it differently when it should run there.
+var tidbSkips = []struct {
+	name   *regexp.Regexp
+	reason string
+}{
+	{regexp.MustCompile(`^(TestJobs|TestParallelSnapshot|TestLock|TestFlushTables|TestNoLockOption|TestNonInnoDB|TestExcludedNonInnoDB|TestWarningsNonInnoDB)`),
+		"TiDB has no FLUSH TABLES WITH READ LOCK or FLUSH_TABLES privilege, turns MyISAM into InnoDB, and --jobs above 1 is refused"},
+	{regexp.MustCompile(`^TestInspect(SendsOnlyReadOnly|RunsWithAReadOnly|StartTransactionReadOnly)`),
+		"TiDB rejects START TRANSACTION READ ONLY (error 1235), so mysqldance check does not run on it"},
+	{regexp.MustCompile(`^(TestSessionSettingsPinned|TestViewsAndDeps|TestListTablesIsReadOnce)$`),
+		"TiDB prints CREATE VIEW with a column list, so its views are not read as MySQL's (out of scope of B-149)"},
+	{regexp.MustCompile(`^TestDefs(Checks)?$`), "TiDB drops CHECK constraints, expression keys and FULLTEXT indexes"},
+}
+
+// skipOnTiDB skips the test when it is in tidbSkips and the server of dsn is TiDB.
+func skipOnTiDB(t *testing.T, dsn string) {
+	t.Helper()
+	top, _, _ := strings.Cut(t.Name(), "/")
+	for _, s := range tidbSkips {
+		if !s.name.MatchString(top) {
+			continue
+		}
+		db, err := sql.Open("mysql", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		var v string
+		if err := db.QueryRowContext(context.Background(), "SELECT VERSION()").Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.ToLower(v), "tidb") {
+			t.Skip(s.reason)
+		}
+	}
+}
+
+// isTiDB reports whether the test server is TiDB (v8.5.7 was checked). Tests use
+// it only to skip checks of what TiDB lacks (triggers, routines, events, INVISIBLE
+// columns, GEOMETRY, FLUSH TABLES WITH READ LOCK, --jobs above 1); production
+// code never asks.
+func isTiDB(t *testing.T, conn *sql.Conn) bool {
+	t.Helper()
+	return strings.Contains(strings.ToLower(serverVersion(t, conn)), "tidb")
+}
+
+// skipIfTiDBRejects skips the test when the test server is TiDB and it refused
+// stmt, a statement of the fixture, as unsupported (a syntax error, an unknown
+// character set or collation, or "unsupported"). The test needs something TiDB
+// lacks; any other failure, and any failure on another server, stays a failure.
+func skipIfTiDBRejects(t *testing.T, conn *sql.Conn, stmt string, err error) {
+	t.Helper()
+	var me *mysql.MySQLError
+	if !errors.As(err, &me) {
+		return
+	}
+	// Only the errors seen for the fixtures of this suite on v8.5.7: a syntax
+	// error, an unknown character set, an unsupported collation, and an
+	// unsupported statement (a stored procedure).
+	switch me.Number {
+	case 1064, 1115, 1273, 8108:
+		if isTiDB(t, conn) {
+			t.Skipf("TiDB does not support this fixture: %s: %v", stmt, err)
 		}
 	}
 }
