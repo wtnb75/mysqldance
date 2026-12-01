@@ -319,9 +319,7 @@ func writePostgresTable(out *strings.Builder, t source.TableInfo, def source.Tab
 			indexes = append(indexes, "CREATE INDEX "+sqlvalue.QuotePGIdent(full)+" ON "+table+" ("+cl+");\n")
 		}
 	}
-	for _, c := range def.Checks {
-		warn("CHECK constraint %s is not output", sqlvalue.QuoteIdent(c.Name))
-	}
+	// The CHECK constraints are written by WriteConstraints, after the data.
 
 	out.WriteString("CREATE TABLE " + table + " (\n  " + strings.Join(lines, ",\n  ") + "\n);\n")
 	for _, ix := range indexes {
@@ -706,12 +704,90 @@ func (p *Postgres) WriteConstraints(w io.Writer, s Schema) error {
 					" FOREIGN KEY (" + pgList(fk.Columns) + ") REFERENCES " + qualified(refDB.DB, fk.RefTable) +
 					" (" + pgList(fk.RefColumns) + ") ON DELETE " + fk.OnDelete + " ON UPDATE " + fk.OnUpdate + ";\n")
 			}
+			// A CHECK constraint belongs to the file of its own database.
+			if own {
+				if err := writePostgresChecks(&out, t.Name, def, used, warnings.add); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if _, err := io.WriteString(w, out.String()); err != nil {
 		return err
 	}
 	emit(s.Warn, warnings)
+	return nil
+}
+
+// pgCheckContext returns what convertCheck needs for the CHECK constraints of
+// the table def: its columns that are output (by name in lower case) and the
+// boolean columns among them. The boolean columns are those of this table
+// alone, since a constraint cannot name another table's.
+func pgCheckContext(def source.TableDef) (map[string]source.ColumnDef, *pgViewEnv) {
+	cols := make(map[string]source.ColumnDef, len(def.Columns))
+	for _, c := range def.Columns {
+		if !c.Generated {
+			cols[strings.ToLower(c.Name)] = c
+		}
+	}
+	// The names in env are lower case, as in cols (see viewConv.colKey).
+	env := newPGViewEnv(map[string]source.TableDef{"": def})
+	lower := func(m map[string]bool) map[string]bool {
+		out := make(map[string]bool, len(m))
+		for k := range m {
+			out[strings.ToLower(k)] = true
+		}
+		return out
+	}
+	env.BoolCols, env.NotOut = lower(env.BoolCols), lower(env.NotOut)
+	return cols, &env
+}
+
+// writePostgresChecks writes the CHECK constraints of the table (named table in
+// MySQL) as ALTER TABLE statements, in the order of def.Checks. A constraint that
+// is NOT ENFORCED, or whose expression does not pass the allow list of the views
+// or would be refused by PostgreSQL, is reported and left out. Like any
+// constraint of the table, a name is unique in the table: used holds the names
+// that are taken (the primary key's and the foreign keys'), and a clash is an
+// error that names the name before the cut, since a failed run prints no
+// warnings. Existing rows must satisfy the constraint (there is no NOT VALID), so
+// a restore of data that breaks it fails instead of passing silently.
+func writePostgresChecks(out *strings.Builder, table string, def source.TableDef, used map[string]string,
+	warnf func(table, format string, a ...any)) error {
+	myTable := sqlvalue.QuoteIdent(table)
+	warn := func(format string, a ...any) { warnf(table, "table %s: "+format, append([]any{myTable}, a...)...) }
+	cols, env := pgCheckContext(def)
+	for _, ck := range def.Checks {
+		myCK := sqlvalue.QuoteIdent(ck.Name)
+		if !ck.Enforced {
+			warn("CHECK constraint %s is not output: it is NOT ENFORCED", myCK)
+			continue
+		}
+		expr, caution, reason := convertCheck(pgDialect, env, ck.Clause, cols)
+		if reason != "" {
+			warn("CHECK constraint %s is not output: %s", myCK, reason)
+			continue
+		}
+		name := pgShortName(ck.Name)
+		who := "CHECK constraint " + myCK
+		if name != ck.Name {
+			warn("CHECK constraint %s is named %s in PostgreSQL, not %s (over %d bytes)",
+				myCK, sqlvalue.QuoteIdent(name), myCK, pgMaxIdent)
+		}
+		if prev, dup := used[name]; dup {
+			return fmt.Errorf("table %s: the PostgreSQL name %s of %s is already used by %s",
+				myTable, sqlvalue.QuoteIdent(name), who, prev)
+		}
+		used[name] = who
+		// Not qualified: only a table of this file's own database is written here, and
+		// the file sets the search path to it (review ledger R-297).
+		out.WriteString("ALTER TABLE " + sqlvalue.QuotePGIdent(pgShortName(table)) + " ADD CONSTRAINT " +
+			sqlvalue.QuotePGIdent(name) + " CHECK (" + expr + ");\n")
+		if len(caution) > 0 {
+			warn("CHECK constraint %s is output, but its result may differ from MySQL: %s (%s)",
+				myCK, strings.Join(caution, ", "), pgDialect.note)
+		}
+	}
 	return nil
 }
 

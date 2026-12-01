@@ -19,6 +19,9 @@ import (
 const (
 	cautionNumericText = "a numeric column held as TEXT (compared or calculated as text)"
 	cautionCaseText    = "a case-insensitive text column (SQLite compares it case-sensitively)"
+	// cautionCaseTextPG is the same for a CHECK constraint in PostgreSQL, whose
+	// default collations compare text case-sensitively too.
+	cautionCaseTextPG = "a case-insensitive text column (PostgreSQL compares it case-sensitively by default)"
 )
 
 var (

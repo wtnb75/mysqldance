@@ -108,16 +108,18 @@ var compareOps = setOf("=", "<", ">", "<=", ">=", "<>", "!=")
 // the view is refused.
 func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 	name := unquoteIdent(toks[i].text)
-	if !c.env.BoolCols[name] && !c.env.NotOut[name] {
+	if !c.env.BoolCols[c.colKey(name)] && !c.env.NotOut[c.colKey(name)] {
 		return true
 	}
 	// Only the column of a "table.column" reference counts: the table name and
-	// an alias (after AS) can have the same name.
+	// an alias (after AS) can have the same name. A CHECK constraint names its
+	// columns bare, and nothing else in it can have a column's name.
 	p := prevSignificant(toks, i)
-	if p < 0 || toks[p].kind != tokOp || toks[p].text != "." {
+	qualified := p >= 0 && toks[p].kind == tokOp && toks[p].text == "."
+	if !qualified && !c.bare {
 		return true
 	}
-	if c.env.NotOut[name] {
+	if c.env.NotOut[c.colKey(name)] {
 		// PostgreSQL checks the columns when the view is created.
 		c.reason = fmt.Sprintf("it reads the column %s, which is a generated column and is not output", sqlvalue.QuoteIdent(name))
 		return false
@@ -131,15 +133,26 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 		return refuse("as an argument of " + strings.ToUpper(c.calls[n-1]) + "()")
 	}
 	// The operators on either side, and the operand on their far side.
-	if q := prevSignificant(toks, p); q >= 0 {
-		// toks[q] is the table name; the operator is before it.
-		if o := prevSignificant(toks, q); o >= 0 && toks[o].kind == tokOp {
+	// first is the start of the reference: the table name of "table.column", or
+	// the column itself.
+	first := i
+	if qualified {
+		first = prevSignificant(toks, p)
+	}
+	if first >= 0 {
+		// The operator is before the reference.
+		if o := prevSignificant(toks, first); o >= 0 && toks[o].kind == tokOp {
 			if numericOps[toks[o].text] {
 				return refuse("in arithmetic")
 			}
 			if compareOps[toks[o].text] {
-				if f := prevSignificant(toks, o); f >= 0 && toks[f].kind == tokNumber {
-					return refuse("in a comparison with a number")
+				if f := prevSignificant(toks, o); f >= 0 {
+					if toks[f].kind == tokNumber {
+						return refuse("in a comparison with a number")
+					}
+					if c.notBoolColumn(toks[f]) {
+						return refuse("in a comparison with the column " + sqlvalue.QuoteIdent(unquoteIdent(toks[f].text)) + ", which is not boolean")
+					}
 				}
 			}
 		}
@@ -156,12 +169,39 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 			return refuse("in arithmetic")
 		}
 		if compareOps[toks[o].text] {
-			if f := nextSignificant(toks, o+1); f < len(toks) && toks[f].kind == tokNumber {
-				return refuse("in a comparison with a number")
+			f := nextSignificant(toks, o+1)
+			// A sign belongs to the number after it (flag <> -1).
+			if f < len(toks) && toks[f].kind == tokOp && (toks[f].text == "-" || toks[f].text == "+") {
+				f = nextSignificant(toks, f+1)
+			}
+			if f < len(toks) {
+				if toks[f].kind == tokNumber {
+					return refuse("in a comparison with a number")
+				}
+				if c.notBoolColumn(toks[f]) {
+					return refuse("in a comparison with the column " + sqlvalue.QuoteIdent(unquoteIdent(toks[f].text)) + ", which is not boolean")
+				}
 			}
 		}
 	}
 	return true
+}
+
+// colKey is the key of a column name in env: a CHECK constraint names its
+// columns as typed (MariaDB keeps the case of the clause), and names do not
+// depend on case, so env holds them in lower case there.
+func (c *viewConv) colKey(name string) string {
+	if c.bare {
+		return strings.ToLower(name)
+	}
+	return name
+}
+
+// notBoolColumn reports whether t is a column of a CHECK constraint that is not
+// boolean: PostgreSQL has no comparison of it with a boolean. A view's columns
+// are qualified and cannot be resolved here, so only a CHECK counts.
+func (c *viewConv) notBoolColumn(t viewTok) bool {
+	return c.bare && t.kind == tokIdent && !c.env.BoolCols[c.colKey(unquoteIdent(t.text))]
 }
 
 // unquoteIdent returns the name inside a backtick-quoted identifier token.

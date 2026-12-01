@@ -43,7 +43,7 @@ func TestConvertSQLiteCheck(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, caution, reason := convertCheck(sqliteDialect, c.clause, checkColumns())
+			got, caution, reason := convertCheck(sqliteDialect, nil, c.clause, checkColumns())
 			if reason != "" {
 				t.Fatalf("not converted: %s", reason)
 			}
@@ -77,7 +77,7 @@ func TestConvertSQLiteCheckRefused(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, _, reason := convertCheck(sqliteDialect, c.clause, checkColumns())
+			got, _, reason := convertCheck(sqliteDialect, nil, c.clause, checkColumns())
 			if reason == "" {
 				t.Fatalf("converted to %q, want it refused with %q", got, c.reason)
 			}

@@ -201,7 +201,7 @@ func writeSQLiteTable(out *strings.Builder, db string, t source.TableInfo, def s
 			warn("CHECK constraint %s is not output: it is NOT ENFORCED", name)
 			continue
 		}
-		expr, caution, reason := convertCheck(sqliteDialect, ck.Clause, colByName)
+		expr, caution, reason := convertCheck(sqliteDialect, nil, ck.Clause, colByName)
 		if reason != "" {
 			warn("CHECK constraint %s is not output: %s", name, reason)
 			continue
