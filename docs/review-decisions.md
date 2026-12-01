@@ -2089,3 +2089,31 @@
 - 却下の理由: 失敗のシナリオを示せない。`viewConv.convert` は `(` と `)` の演算子トークンをそのまま書き、`IF(` や `CONCAT(` の書き換えは先頭の単語の後ろで起きる。`sig` の先頭が `(` で、その対の括弧が末尾なら、`out` も同じ括弧で始まって終わる。`TestConvertSQLiteCheck` の「if() becomes CASE」「parentheses that do not enclose the whole」で確かめた。
 - 初出: B-147
 - 再出: 1
+
+## R-296 CHECK 制約を `NOT VALID` で出すか、外部キーと別のファイルに出すべき
+- 対象: internal/writer/postgres.go の WriteConstraints / writePostgresChecks
+- 指摘: PostgreSQL が拒む式や、PostgreSQL では満たさない行（大文字小文字を区別しない列の比較など）があると、`ALTER TABLE ... ADD CONSTRAINT` が失敗して `90-constraints.sql` が途中で止まり、後ろの外部キーも張られない。
+- 却下の理由: 確定した仕様（B-148）そのもの。「`NOT VALID` は使わない。黙って通さない」「`<db>.90-constraints.sql` に出す」と決めている。MySQL と違う結果になりうる式は `may differ` の警告で知らせ、PostgreSQL が拒む形は許可リストで出さない。制約を検証しないまま通すと、MySQL では拒む行を PostgreSQL が受け入れて、復元結果が黙って食い違う。
+- 初出: B-148
+- 再出: 0
+
+## R-297 CHECK の `ALTER TABLE` が、外部キーのように `qualified()` で表名を書いていない
+- 対象: internal/writer/postgres.go の writePostgresChecks（表名の書き方）
+- 指摘: 外部キーは `qualified(d.DB, t.Name)` を使うのに、CHECK は `QuotePGIdent(pgShortName(table))` で、`search_path` と二重の規則に頼る。
+- 却下の理由: 失敗のシナリオを示せない。CHECK は自分の DB の表（`own`）だけを書き、`qualified` も自分の DB なら同じ `QuotePGIdent(pgShortName(table))` を返す。ファイルの先頭で `SET search_path` している（外部キーの自分側の表も同じ）。他の DB の表を書くことがないので、スキーマ名の修飾は要らない。
+- 初出: B-148
+- 再出: 0
+
+## R-299 PostgreSQL 向けの CHECK で、boolean 列と並ぶ演算子の反対側が括弧・関数・`AND` の式のとき拒否できない
+- 対象: internal/writer/postgresview.go の checkBool（boolean 列の隣のトークンの判定）
+- 指摘: `abs(qty) = flag` や `(a + b) = flag`、`qty AND flag` のように、boolean 列の隣が単純な数値・列でない形は拒否されず、PostgreSQL が復元で拒む。
+- 却下の理由: ビューと同じ確定した方針（R-195）で、式の形だけで判定し、型を解決しないと分からない形は PostgreSQL の統合テストに任せる。README の PostgreSQL の節に、見えない型の食い違いは復元時に PostgreSQL が拒むと書いた。式の型を推論する変更は別の規模で、B-148 の範囲（ビューの判定の使い回し）を超える。
+- 初出: B-148
+- 再出: 0
+
+## R-298 `convertCheck` に `pgDialect` と `env == nil` を渡すと nil 参照になる
+- 対象: internal/writer/sqlitecheck.go の convertCheck（`env`）
+- 指摘: `env` が PostgreSQL のときだけ必要という決まりが慣習でしかなく、取り違えると panic する。
+- 却下の理由: 現に呼ぶのは `writePostgresChecks`（`pgCheckContext` が必ず `env` を返す）と SQLite のライタだけで、取り違える呼び出しはない。ビューの `convertView` も同じ作り（`env` は PostgreSQL のときだけ）。呼び出しが 2 か所しかない内部関数に、使われない検査を足す変更は好みの問題。
+- 初出: B-148
+- 再出: 0

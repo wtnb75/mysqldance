@@ -28,22 +28,6 @@
   - [ ] 付けない実行では、標準出力に何も出ない
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
-## B-148 [ready|P3] `--target postgres` で CHECK 制約を出力する
-- 依存: B-147
-- 概要: 今は CHECK 制約を出さず、制約ごとに警告している。ビューの許可リスト（`--target postgres` の節）と同じ方式で式を検査し、通る式の制約を `<db>.90-constraints.sql` に `ALTER TABLE ... ADD CONSTRAINT 名 CHECK (式)` で出す（データの後に張るので、既存の行が制約に合わないと失敗する）。通らない式は今の警告のままにする。`TINYINT(1)` を数値として使う式など、PostgreSQL が拒む形は出さない。
-- 仕様:
-  - 決定: 式の読み出し（`CHECK_CLAUSE`、`ENFORCED`、`TableDef.Checks` の形）と、列・テーブルを全部テーブルの制約として出す規則は B-147 のとおり。この項目は B-147 の読み出しを使い、PostgreSQL 向けの変換と書き出しだけを足す。`NOT ENFORCED` の制約は出さず警告する。
-  - 決定: 式の変換は、ビューの許可リストの PostgreSQL 向け（`internal/writer/sqliteview.go` の `convertView` と `pgViewEnv`）を使い回す。`TINYINT(1)` の列を数値として扱う式（`pgViewEnv` が boolean と整数の混在として拒む形）は、ビューと同じ判定で出さず、理由つきで警告する。
-  - 決定: 制約は `ALTER TABLE ... ADD CONSTRAINT 名 CHECK (式)` で、データの後（`<db>.90-constraints.sql`）に出す。既存の行が制約に合わないと復元は失敗する（`NOT VALID` は使わない。黙って通さない）。同じ表の制約名の衝突はエラー。PostgreSQL では制約名が表ごとに一意なので、名前の長さと短縮は外部キーの規則（`internal/writer/postgres.go` の外部キー名の短縮）に揃える。
-  - 前提: 書く場所は `internal/writer/postgres.go` の `for _, c := range def.Checks`（今は警告だけ）と、制約ファイルを組む所（`ConstraintWriter` の `WriteConstraints`）。制約ファイルを出す条件（今は外部キーがあるとき）に、CHECK だけの DB も含める。`--rows-per-file` や `--jobs` でファイルが変わらないこと。
-  - 前提: 確認は `task test:integration:postgres`（14〜18）。出力を復元し、制約に反する `INSERT` が失敗することと、`pg_constraint` に制約があることを確かめる。MySQL 8.0 / 8.4 と MariaDB の両方で作った DB を入れる。
-- 受け入れ条件:
-  - [ ] 許可リストを通る式の CHECK 制約が `90-constraints.sql` に出る
-  - [ ] 許可リストを通らない式と、PostgreSQL が拒む形は出さず、理由を警告に書く
-  - [ ] 制約名が 63 バイトを超えるときは外部キーと同じ規則で短くし、名前の衝突はエラーにする
-  - [ ] `task test:integration:postgres`（14〜18）で、出力を読み込み、制約に反する行の挿入が失敗することを確かめる
-  - [ ] README の PostgreSQL の節（出力しないものの一覧を含む）を更新する
-
 ## B-149 [ready|P3] TiDB を読み出し元にできるようにする（`--jobs 1`）
 - 概要: B-070 の調査（設計書 11 節）で、TiDB v8.5.7 は `dialect` を足せば `--target mysql` で読めることが分かった。`tidb` の方言を足し、`pingcap/tidb:v8.5.7` で統合テストを通す。`FLUSH TABLES WITH READ LOCK` が使えないので `--jobs 2` 以上は対象外にし、`@@tidb_snapshot` を使う対応は別項目にする。
 - 仕様:
@@ -645,6 +629,7 @@
 ## B-145 [done|P3] 読み出しの失敗後に `rows.Close()` が残りを読み捨てる時間とロックの保持を測る
 ## B-146 [done|P3] コメントの言い過ぎと、台帳の根拠が弱い項目を直す
 ## B-147 [done|P3] `--target sqlite` で CHECK 制約を出力する
+## B-148 [done|P3] `--target postgres` で CHECK 制約を出力する
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる
 ## B-152 [done|P2] MariaDB で DB 名つきで作ったトリガーの出力から DB 名を取り除く
 ## B-153 [done|P2] MariaDB の統合テストの前提を MariaDB に合わせて直す

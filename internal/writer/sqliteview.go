@@ -55,7 +55,7 @@ var sqliteDialect = &viewDialect{
 // the same on every run.
 var cautionOrder = []string{"a string literal", "a division", "a remainder (%)", "LIKE", "GROUP BY",
 	"ORDER BY", "DISTINCT", "UNION", "AVG()", "SUM()", "ROUND()", "UPPER()", "LOWER()", "SUBSTR()",
-	cautionNumericText, cautionCaseText}
+	cautionNumericText, cautionCaseText, cautionCaseTextPG}
 
 func setOf(ss ...string) map[string]bool {
 	m := make(map[string]bool, len(ss))
@@ -340,8 +340,11 @@ func decodeMySQLString(s string, i int) (val string, end int, ok bool) {
 // viewConv converts tokens to the text of the dialect d. reason is set on the first token
 // that cannot be carried over; after that, convert returns early.
 type viewConv struct {
-	d       *viewDialect
-	env     *pgViewEnv
+	d   *viewDialect
+	env *pgViewEnv
+	// bare is set for a CHECK constraint, where a column is written without its
+	// table (a view always writes `alias`.`column`).
+	bare    bool
 	caution map[string]bool
 	reason  string
 	prev    string   // the last word or operator that was converted, lower case

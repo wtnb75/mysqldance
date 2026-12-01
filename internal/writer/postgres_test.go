@@ -30,8 +30,8 @@ func TestPostgresNeedsDefs(t *testing.T) {
 }
 
 // pgSchema is relationalSchema with a view that converts and one that does not,
-// and a CHECK constraint, which the PostgreSQL writer does not output, plus a
-// foreign key to a non-unique column.
+// and CHECK constraints (some of which are output), plus a foreign key to a
+// non-unique column.
 func pgSchema() Schema {
 	s := relationalSchema()
 	s.Views = []schemafile.View{
@@ -84,7 +84,6 @@ func TestPostgresSchema(t *testing.T) {
 		"view `w` is not output: DATE_FORMAT() cannot be converted to PostgreSQL", "generated column `twice` is not output",
 		"ON UPDATE of column `created` is not output", "index `ft_note` (FULLTEXT) is not output",
 		"index `fn` has an expression key part", "index `idx_note` covers a column prefix",
-		"CHECK constraint `ck_qty` is not output",
 	} {
 		if !containsAny(warns, want) {
 			t.Errorf("no warning contains %q; got %q", want, warns)
@@ -135,7 +134,10 @@ func TestPostgresConstraints(t *testing.T) {
 	}
 	want := wantSettings + "SET search_path = \"d\";\n" +
 		"ALTER TABLE \"child\" ADD CONSTRAINT \"fk_parent\" FOREIGN KEY (\"parent_id\", \"code\") " +
-		"REFERENCES \"parent\" (\"id\", \"code\") ON DELETE CASCADE ON UPDATE RESTRICT;\n"
+		"REFERENCES \"parent\" (\"id\", \"code\") ON DELETE CASCADE ON UPDATE RESTRICT;\n" +
+		"ALTER TABLE \"child\" ADD CONSTRAINT \"ck_code\" CHECK (\"code\" <> 'bad');\n" +
+		"ALTER TABLE \"child\" ADD CONSTRAINT \"ck_id\" CHECK (\"id\" > 0);\n" +
+		"ALTER TABLE \"child\" ADD CONSTRAINT \"ck_qty\" CHECK (\"qty\" >= 0);\n"
 	if b.String() != want {
 		t.Errorf("constraints differ\n got:\n%s\nwant:\n%s", b.String(), want)
 	}

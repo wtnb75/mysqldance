@@ -15,8 +15,11 @@ import (
 // If it cannot, reason says why and expr is empty. caution lists what in the
 // converted expression may give a result that differs from MySQL.
 // cols holds the columns that the target table has, by name in lower case
-// (column names do not depend on case in MySQL, MariaDB or SQLite).
-func convertCheck(d *viewDialect, clause string, cols map[string]source.ColumnDef) (expr string, caution []string, reason string) {
+// (column names do not depend on case in MySQL, MariaDB, SQLite or PostgreSQL).
+// env is set for PostgreSQL only (see pgCheckContext): it holds the boolean
+// columns of this table, which the allow list of the views refuses to use as
+// numbers.
+func convertCheck(d *viewDialect, env *pgViewEnv, clause string, cols map[string]source.ColumnDef) (expr string, caution []string, reason string) {
 	toks, reason := lexView(strings.TrimSpace(clause), d.target)
 	if reason != "" {
 		return "", nil, reason
@@ -32,7 +35,9 @@ func convertCheck(d *viewDialect, clause string, cols map[string]source.ColumnDe
 		// TRUE and FALSE are keywords of SQLite 3.23 and later. Older versions read
 		// them as column names, which CREATE TABLE refuses, and 3.7.16 is the oldest
 		// version that is supported. The views pass them, as a view is not checked
-		// until it is queried.
+		// until it is queried. In PostgreSQL they are boolean, and a comparison with
+		// an integer column (qty <> false) is an error that nothing here can see
+		// without the type of the other operand.
 		if t.kind == tokWord && (strings.EqualFold(t.text, "true") || strings.EqualFold(t.text, "false")) {
 			return "", nil, strings.ToUpper(t.text) + " cannot be converted to " + d.target
 		}
@@ -50,13 +55,23 @@ func convertCheck(d *viewDialect, clause string, cols map[string]source.ColumnDe
 		// SQLite gives a DECIMAL column TEXT affinity and compares it with a number
 		// as text ('10.00' < '5'); a binary column is a BLOB, which is never equal to
 		// a text literal. Either way the constraint would refuse rows MySQL accepts.
-		if typ, _ := sqliteType(col); isNumericText(col) || typ == "BLOB" {
+		if d.postgresql {
+			// A binary column is bytea, which a text literal does not mean the same
+			// for as in MySQL.
+			typ, _, err := pgColumnType(col)
+			if err != nil {
+				return "", nil, "it uses the column " + sqlvalue.QuoteIdent(name) + ": " + err.Error()
+			}
+			if typ == "bytea" {
+				return "", nil, "it uses the column " + sqlvalue.QuoteIdent(name) + ", which PostgreSQL holds as bytea"
+			}
+		} else if typ, _ := sqliteType(col); isNumericText(col) || typ == "BLOB" {
 			return "", nil, "it uses the column " + sqlvalue.QuoteIdent(name) + ", which " + d.target + " holds as " + typ
 		}
 		used = append(used, col)
 	}
 
-	c := &viewConv{d: d, caution: map[string]bool{}}
+	c := &viewConv{d: d, env: env, bare: true, caution: map[string]bool{}}
 	out := strings.TrimSpace(c.convert(toks))
 	if c.reason != "" {
 		return "", nil, c.reason
@@ -68,7 +83,11 @@ func convertCheck(d *viewDialect, clause string, cols map[string]source.ColumnDe
 		out = strings.TrimSpace(out[1 : len(out)-1])
 	}
 	if slices.ContainsFunc(used, isCaseInsensitiveText) && comparesValues(sig) {
-		c.caution[cautionCaseText] = true
+		if d.postgresql {
+			c.caution[cautionCaseTextPG] = true
+		} else {
+			c.caution[cautionCaseText] = true
+		}
 	}
 	for _, k := range cautionOrder {
 		if c.caution[k] {
