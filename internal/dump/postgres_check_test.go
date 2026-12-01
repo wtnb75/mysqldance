@@ -2,10 +2,13 @@ package dump
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/naming"
@@ -103,9 +106,13 @@ func TestPostgresChecks(t *testing.T) {
 		"INSERT INTO ck VALUES (3, 1, 'x', -1.00, true)",
 		"INSERT INTO ck VALUES (3, 1000, 'x', 1.00, true)",
 	} {
+		// SQLSTATE 23514 is check_violation on both servers; the message differs
+		// ("violates check constraint" on PostgreSQL, "failed to satisfy CHECK
+		// constraint" on CockroachDB).
 		_, err := conn.Exec(context.Background(), bad)
-		if err == nil || !strings.Contains(err.Error(), "violates check constraint") {
-			t.Errorf("%s: err = %v, want a CHECK constraint violation", bad, err)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Errorf("%s: err = %v, want a CHECK constraint violation (SQLSTATE 23514)", bad, err)
 		}
 	}
 	if _, err := conn.Exec(context.Background(), "INSERT INTO ck VALUES (3, 1, 'fine', 1.00, true)"); err != nil {

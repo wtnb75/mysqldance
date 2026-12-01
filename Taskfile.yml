@@ -398,6 +398,24 @@ tasks:
           PG_IMAGE: "postgres:{{.ITEM}}"
           TESTFLAGS: "{{.TESTFLAGS}}"
 
+  # CockroachDB is not part of test:integration: run it when the PostgreSQL
+  # writer changes. It is the restore target of --target postgres (MySQL 8.4
+  # is the source), single node and insecure, as in compat:up NAME=cockroach.
+  # Only the tests of --target postgres run; the ones that check what is
+  # PostgreSQL's own read the difference through isCockroach (B-150).
+  test:integration:cockroach:
+    desc: Run the --target postgres tests restoring into CockroachDB (MySQL 8.4 as the source) started via Docker
+    vars:
+      TESTFLAGS: '{{.TESTFLAGS | default "-run Postgres"}}'
+    cmds:
+      - task: test:integration:one
+        vars:
+          VERSION: "8.4"
+          PG_COCKROACH: "1"
+          PG_IMAGE: "{{.COMPAT_COCKROACH_IMAGE}}"
+          PG_ARGS: "start-single-node --insecure"
+          TESTFLAGS: "{{.TESTFLAGS}}"
+
   # MariaDB is not part of test:integration: run it when the dialect, the
   # session settings or the catalog queries change. The whole suite runs; the
   # tests written in MySQL's SHOW CREATE or JSON text skip themselves.
@@ -529,7 +547,16 @@ tasks:
       PORT: '{{.PORT | default "33061"}}'
       PG_PORT: '{{.PG_PORT | default "33062"}}'
       PG_IMAGE: '{{.PG_IMAGE | default "postgres:17"}}'
+      # CockroachDB stands in for PostgreSQL when PG_COCKROACH is set: it listens
+      # on 26257 with no password, starts with PG_ARGS, and answers a SQL shell
+      # instead of pg_isready.
+      PG_CPORT: '{{if .PG_COCKROACH}}26257{{else}}5432{{end}}'
+      PG_ENV_FLAG: '{{if .PG_COCKROACH}}{{else}}-e POSTGRES_PASSWORD=pg{{end}}'
+      PG_ARGS: '{{.PG_ARGS | default ""}}'
+      PG_READY: '{{if .PG_COCKROACH}}./cockroach sql --insecure -e "select 1"{{else}}pg_isready -h 127.0.0.1 -U postgres --quiet{{end}}'
+      # HOST first: a variable that names another must come after it.
       HOST: '{{.HOST | default .MYSQLDANCE_TEST_HOST | default "127.0.0.1"}}'
+      PG_DSN: '{{if .PG_COCKROACH}}postgres://root@{{.HOST}}:{{.PG_PORT}}/defaultdb?sslmode=disable{{else}}postgres://postgres:pg@{{.HOST}}:{{.PG_PORT}}/postgres?sslmode=disable{{end}}'
       NAME: '{{.NAME | default "mysqldance-test"}}'
       TIMEOUT: '{{.TIMEOUT | default "180"}}'
       # The container whose mysql client restores a dump (TestMySQLRestoreWithClient).
@@ -542,7 +569,7 @@ tasks:
       - defer: docker rm -fv {{.NAME}} {{.NAME}}-pg {{.NAME}}-restore >/dev/null 2>&1 || true
       - docker rm -fv {{.NAME}} {{.NAME}}-pg {{.NAME}}-restore >/dev/null 2>&1 || true
       - docker run -d {{.PLATFORM_FLAG}} --name {{.NAME}} {{.ROOT_ENV_FLAG}} -p 127.0.0.1:{{.PORT}}:{{.CPORT}} {{.IMAGE}} {{.SERVER_ARGS}}
-      - docker run -d --name {{.NAME}}-pg -e POSTGRES_PASSWORD=pg -p 127.0.0.1:{{.PG_PORT}}:5432 {{.PG_IMAGE}}
+      - docker run -d --name {{.NAME}}-pg {{.PG_ENV_FLAG}} -p 127.0.0.1:{{.PG_PORT}}:{{.PG_CPORT}} {{.PG_IMAGE}} {{.PG_ARGS}}
       - |
         if [ -n "{{.RESTORE_IMAGE}}" ]; then
           docker run -d --name {{.NAME}}-restore -e {{.RESTORE_ROOT_ENV}}=root -p 127.0.0.1:{{.RESTORE_PORT}}:3306 {{.RESTORE_IMAGE}}
@@ -575,7 +602,7 @@ tasks:
       - |
         echo "waiting for PostgreSQL ({{.PG_IMAGE}})..."
         i=0
-        until docker exec {{.NAME}}-pg pg_isready -h 127.0.0.1 -U postgres --quiet >/dev/null 2>&1; do
+        until docker exec {{.NAME}}-pg {{.PG_READY}} >/dev/null 2>&1; do
           i=$((i + 1))
           if [ "$i" -ge {{.TIMEOUT}} ]; then
             echo "PostgreSQL did not become ready within {{.TIMEOUT}}s" >&2
@@ -605,4 +632,4 @@ tasks:
         fi
         # -p 1: packages share one server, and FLUSH TABLES WITH READ LOCK in one
         # package stalls the writers of another.
-        env {{.GODEBUG_ENV}} MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='postgres://postgres:pg@{{.HOST}}:{{.PG_PORT}}/postgres?sslmode=disable' go test -p 1 -count=1 {{.TESTFLAGS}} ./...
+        env {{.GODEBUG_ENV}} MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...
