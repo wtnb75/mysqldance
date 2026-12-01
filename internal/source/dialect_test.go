@@ -131,6 +131,90 @@ func TestDialectForMySQL57(t *testing.T) {
 	}
 }
 
+// TestDialectForTiDB covers TiDB (v8.5.7 was checked). Its VERSION() reads as
+// MySQL 8.0.11 with the name in it, so it must be told apart before the major
+// version is looked at (B-149).
+func TestDialectForTiDB(t *testing.T) {
+	for _, v := range []string{"8.0.11-TiDB-v8.5.7", "8.0.11-tidb-v7.5.1", "5.7.25-TiDB-v3.0.0"} {
+		d, err := dialectFor(v)
+		if err != nil {
+			t.Errorf("dialectFor(%q): %v", v, err)
+			continue
+		}
+		if d.name != "tidb" {
+			t.Errorf("dialectFor(%q).name = %q, want tidb", v, d.name)
+		}
+		// TiDB has no show_create_table_verbosity (error 1193 at once), so the
+		// statement is not sent at all, not even tolerated.
+		for _, stmt := range d.session {
+			if strings.Contains(stmt, "show_create_table_verbosity") {
+				t.Errorf("dialectFor(%q).session has %q, which TiDB does not know", v, stmt)
+			}
+		}
+		if len(d.tolerate) != 0 {
+			t.Errorf("dialectFor(%q).tolerate = %v, want none", v, d.tolerate)
+		}
+		for _, want := range []string{"SET SESSION sql_mode = ''", "SET SESSION sql_quote_show_create = 1", "SET NAMES utf8mb4"} {
+			if !slices.Contains(d.session, want) {
+				t.Errorf("dialectFor(%q).session = %q, want %q", v, d.session, want)
+			}
+		}
+		if reflect.ValueOf(d.viewDeps).Pointer() != reflect.ValueOf(viewDefinitions).Pointer() {
+			t.Errorf("dialectFor(%q).viewDeps is not viewDefinitions", v)
+		}
+		if reflect.ValueOf(d.columnDefault).Pointer() != reflect.ValueOf(mysql57ColumnDefault).Pointer() {
+			t.Errorf("dialectFor(%q).columnDefault is not the 5.7 reader", v)
+		}
+		if !d.noGlobalLock {
+			t.Errorf("dialectFor(%q).noGlobalLock is false, want true", v)
+		}
+		// TABLE_CONSTRAINTS of TiDB has no ENFORCED column (error 1054), and its
+		// CHECK_CONSTRAINTS has no table name: the query must not name either.
+		if strings.Contains(strings.ToLower(d.defChecks), "enforced") || strings.Contains(strings.ToLower(d.defChecks), "check_constraints") {
+			t.Errorf("dialectFor(%q).defChecks = %q, want one TiDB can run", v, d.defChecks)
+		}
+	}
+	// Servers that do have FLUSH TABLES WITH READ LOCK keep it.
+	for _, v := range []string{"8.4.13", "10.11.19-MariaDB", "5.7.44", "5.6.51"} {
+		d, err := dialectFor(v)
+		if err != nil {
+			t.Fatalf("dialectFor(%q): %v", v, err)
+		}
+		if d.noGlobalLock {
+			t.Errorf("dialectFor(%q).noGlobalLock is true, want false", v)
+		}
+	}
+}
+
+// TestCheckParallelSupported checks that --jobs above 1 is refused where the
+// global read lock cannot be taken, and that the message says why and what the
+// alternative is.
+func TestCheckParallelSupported(t *testing.T) {
+	tidb, err := dialectFor("8.0.11-TiDB-v8.5.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = checkParallelSupported(tidb, 2)
+	if err == nil {
+		t.Fatal("checkParallelSupported(tidb, 2) succeeded, want an error")
+	}
+	for _, want := range []string{"TiDB", "FLUSH TABLES WITH READ LOCK", "@@tidb_snapshot", "--jobs 1"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to mention %q", err, want)
+		}
+	}
+	if err := checkParallelSupported(tidb, 1); err != nil {
+		t.Errorf("checkParallelSupported(tidb, 1) = %v, want nil", err)
+	}
+	mysql8, err := dialectFor("8.4.13")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkParallelSupported(mysql8, 8); err != nil {
+		t.Errorf("checkParallelSupported(mysql8, 8) = %v, want nil", err)
+	}
+}
+
 // TestSessionTolerance checks that only the error 1193 of the statement that
 // the dialect names is ignored; every other error stays a failure (B-141).
 func TestSessionTolerance(t *testing.T) {

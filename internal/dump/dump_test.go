@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -82,7 +83,40 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	cfg, mc := testConfig(t)
-	return openEnv(t, cfg, mc)
+	e := openEnv(t, cfg, mc)
+	e.skipOnTiDB(t)
+	return e
+}
+
+// tidbSkips lists the tests that check what TiDB (v8.5.7) lacks or does
+// differently, by the pattern of the top-level test name and the reason (B-149).
+// They skip only on TiDB: everywhere else the same tests run. A pattern without
+// `$` is a prefix: a new test whose name starts with it is skipped on TiDB too,
+// so name it differently when it should run there.
+var tidbSkips = []struct {
+	name   *regexp.Regexp
+	reason string
+}{
+	{regexp.MustCompile(`^(TestConnectionLog|TestNoLockWarns|TestBadDatabaseTouchesNothing|TestJobs|TestMaskDump|TestProgressLog|TestRunSummaryOfFirstAndLaterRuns)`),
+		"TiDB has no FLUSH TABLES WITH READ LOCK, turns MyISAM into InnoDB, and --jobs above 1 is refused"},
+	{regexp.MustCompile(`^Test(SQLite|Postgres)Checks$`), "TiDB drops CHECK constraints (tidb_enable_check_constraint is OFF)"},
+	{regexp.MustCompile(`^(TestPostgresRoundTrip|TestPostgresViews)$`), "TiDB prints CREATE VIEW with a column list, so its views are not output (out of scope of B-149)"},
+	{regexp.MustCompile(`^TestPostgresFloatNegativeZeroDefault$`), "TiDB does not keep a -0 in FLOAT and DOUBLE columns"},
+	{regexp.MustCompile(`^TestWarningsCarryTable$`), "TiDB drops FULLTEXT indexes"},
+	{regexp.MustCompile(`^TestSQLiteRoundTrip$`), "TiDB prints CREATE VIEW with a column list, so its views are not output (out of scope of B-149); it also drops CHECK"},
+	{regexp.MustCompile(`^TestSQLiteFloatDoubleRoundTrip$`), "TiDB does not keep a -0 in FLOAT and DOUBLE columns"},
+	{regexp.MustCompile(`^TestLatin1AsUTF8WritesUTF8$`), "TiDB does not convert a latin1 column to mojibake, so the column that is not named does not differ"},
+}
+
+// skipOnTiDB skips the test when it is in tidbSkips and the test server is TiDB.
+func (e *env) skipOnTiDB(t *testing.T) {
+	t.Helper()
+	top, _, _ := strings.Cut(t.Name(), "/")
+	for _, s := range tidbSkips {
+		if s.name.MatchString(top) && e.isTiDB(t) {
+			t.Skip(s.reason)
+		}
+	}
 }
 
 // newRestoreEnv is newEnv for the second server of MYSQLDANCE_TEST_RESTORE_DSN
@@ -140,7 +174,43 @@ func (e *env) exec(t *testing.T, stmts ...string) {
 	t.Helper()
 	for _, s := range stmts {
 		if _, err := e.admin.ExecContext(context.Background(), s); err != nil {
+			e.skipIfTiDBRejects(t, s, err)
 			t.Fatalf("%s: %v", s, err)
+		}
+	}
+}
+
+// isTiDB reports whether the test server is TiDB (v8.5.7 was checked). Tests use
+// it only to skip checks of what TiDB lacks (triggers, routines, events,
+// INVISIBLE columns, GEOMETRY, FLUSH TABLES WITH READ LOCK, --jobs above 1);
+// production code never asks. Each test package has its own copy on purpose
+// (R-072 in docs/review-decisions.md).
+func (e *env) isTiDB(t *testing.T) bool {
+	t.Helper()
+	return strings.Contains(strings.ToLower(e.serverVersion(t)), "tidb")
+}
+
+// skipIfTiDBRejects skips the test when the test server is TiDB and it refused
+// stmt, a statement of the fixture, as unsupported (a syntax error, an unknown
+// character set or collation, or "unsupported"). The test needs something TiDB
+// lacks; any other failure, and any failure on another server, stays a failure.
+func (e *env) skipIfTiDBRejects(t *testing.T, stmt string, err error) {
+	t.Helper()
+	// The tests of TiDB itself never skip: their fixtures are made for TiDB.
+	if strings.HasPrefix(t.Name(), "TestTiDB") {
+		return
+	}
+	var me *mysql.MySQLError
+	if !errors.As(err, &me) {
+		return
+	}
+	// Only the errors seen for the fixtures of this suite on v8.5.7: a syntax
+	// error, an unknown character set, an unsupported collation, and an
+	// unsupported statement (a stored procedure).
+	switch me.Number {
+	case 1064, 1115, 1273, 8108:
+		if e.isTiDB(t) {
+			t.Skipf("TiDB does not support this fixture: %s: %v", stmt, err)
 		}
 	}
 }

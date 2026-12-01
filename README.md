@@ -32,7 +32,8 @@ The source is the server `mysqldance` reads. The cells say whether the output wa
 | MySQL 5.6.51 ([notes](#mysql-56)) | Tested | Unverified | Unverified: a zero date, common in 5.6, stops it |
 | MySQL 5.5 and earlier | Unverified: refused (support is tracked as B-080) | Unverified | Unverified |
 | StarRocks 4.1.7 and Apache Doris 4.1.5 | Fails: the session setup stops at `SET SESSION max_sort_length` (unknown variable). Even past it, neither server gives a consistent snapshot: `START TRANSACTION WITH CONSISTENT SNAPSHOT` is accepted but rows added by another connection become visible, and `FLUSH TABLES WITH READ LOCK` is a syntax error (design document, section 11, B-074) | Fails: the same session setup stops it before the writer is chosen | Fails: the same |
-| MySQL 9.x and other MySQL-compatible servers (TiDB and so on) | Unverified | Unverified | Unverified |
+| TiDB v8.5.7 ([notes](#tidb)) | Tested (`--jobs 1` only; by `task test:integration:tidb`, which `task test:integration` does not run) | Conditional: made and compared by hand (design document, section 11, B-070); views are not output; no automated test | Conditional: the same |
+| MySQL 9.x and other MySQL-compatible servers (TiDB other than v8.5.7 and so on) | Unverified | Unverified | Unverified |
 
 Notes:
 
@@ -52,6 +53,7 @@ Notes:
 | MySQL 5.6.51 | Unverified | Unverified | Conditional: zero dates and zero-date defaults restore only because of the `SET SQL_MODE` in each file's header; 8.0 was not tried | Tested (10.11; 11.4 not tried) |
 | MariaDB 10.11 | Unverified | Unverified | Unverified | Tested into the same version; 11.4 not tried |
 | MariaDB 11.4 | Unverified | Unverified | Fails: `utf8mb4_uca1400_ai_ci` does not exist in MySQL | Tested into the same version; 10.11 not tried |
+| TiDB v8.5.7 | Unverified | Unverified | Tested (every row compared; also back into TiDB) | Unverified |
 
 MariaDB and MySQL outputs are not converted for each other (see [MariaDB](#mariadb)).
 
@@ -380,6 +382,17 @@ A server whose version starts with `5.6.` is read as MySQL 5.7 is: the same cata
 - 5.6 has no generated columns, `JSON`, `INVISIBLE` columns, expression keys or `CHECK` constraints, ignores `DESC` in an index, and allows one trigger for each event of a table.
 - 5.6 does not have `show_create_table_verbosity`: the `SET` is sent as for 5.7, fails with `Unknown system variable`, and the error is ignored.
 
+### TiDB
+
+A server whose `VERSION()` contains `TiDB` (`8.0.11-TiDB-v8.5.7`) is read as TiDB. **Only v8.5.7 was tested**, as a single node (`pingcap/tidb:v8.5.7`, the `task test:integration:tidb` task); `pingcap/tidb:latest` is v7.5.1, an older release. [Compatibility](#compatibility) shows which combinations of source, output and restore destination were tried.
+
+- **Only `--jobs 1` works.** TiDB rejects `FLUSH TABLES WITH READ LOCK`, which the connections of `--jobs 2` or more need to start their snapshots at one point in time, so the run stops, right after connecting and before any file is written, with an error that says so. Reading at one time with `@@tidb_snapshot` is not supported yet. With `--jobs 1` no global read lock is taken: the dump reads inside `START TRANSACTION WITH CONSISTENT SNAPSHOT` only, and every table is InnoDB for TiDB (it turns `ENGINE=MyISAM` into InnoDB).
+- **The output is TiDB's own.** `CREATE TABLE` is written as TiDB's `SHOW CREATE` prints it: the primary key carries `/*T![clustered_index] CLUSTERED */` (an ordinary comment to MySQL) and the default collation is `utf8mb4_bin`. No conversion is made. The default `--target mysql` output restores into MySQL 8.4 and back into TiDB, and every row compared equal.
+- **What TiDB drops is not in the output.** TiDB accepts `CHECK` constraints, descending keys and `ENGINE=MyISAM` and silently drops them (`tidb_enable_check_constraint` is `OFF` by default, and even when it is `ON` the catalog does not give the table of a `CHECK`, so none is read), and it refuses `INVISIBLE` columns. So the output has no `CHECK` (nor the `CHECK` of `--target sqlite` and `--target postgres`) and no descending key; it was gone before `mysqldance` read it.
+- **Views are not usable.** TiDB prints `CREATE VIEW` with a list of column names, which `--target sqlite` and `--target postgres` do not understand (the view is not output, with a warning), and the view body names the database, so a view restored under another database name breaks. Both are out of scope for now. Views are ordered by their dependencies, which are read from `information_schema.VIEWS`.
+- **Defaults** are read as for [MySQL 5.7](#mysql-57): `CURRENT_TIMESTAMP[(n)]` of a `TIMESTAMP` or `DATETIME` column is an expression.
+- **`mysqldance check` does not run on TiDB yet**: TiDB rejects `START TRANSACTION READ ONLY` (error 1235) unless `tidb_enable_noop_functions` is on.
+
 ### Splitting large tables
 
 With `--rows-per-file N`, the rows of a table (already in the order described under "Determinism and ordering") are cut into several data files, so that one huge file does not have to be reviewed or stored as a whole. By default (`0`) nothing is split.
@@ -582,7 +595,7 @@ The checks so far:
 
 | ID | What it checks |
 | --- | --- |
-| `C01` | The server version and the dialect the dump would use for it (`mysql8`, `mysql57` for 5.6 and 5.7, `mariadb`). A version the dump refuses is an `error` with the dump's own message. A version that [Compatibility](#compatibility) does not list as tested (any 9.x, 8.1 to 8.3, 5.7 other than 5.7.44, 5.6 other than 5.6.51, MariaDB other than 10.11 and 11.4) is `info`, as are the notes of the 5.x and MariaDB dialects |
+| `C01` | The server version and the dialect the dump would use for it (`mysql8`, `mysql57` for 5.6 and 5.7, `mariadb`, `tidb`). A version the dump refuses is an `error` with the dump's own message. A version that [Compatibility](#compatibility) does not list as tested (any 9.x, 8.1 to 8.3, 5.7 other than 5.7.44, 5.6 other than 5.6.51, MariaDB other than 10.11 and 11.4, TiDB other than v8.5.7) is `info`, as are the notes of the 5.x, MariaDB and TiDB dialects |
 | `C02` | Whether this connection is encrypted (the session's `Ssl_version`). With `--ssl-mode preferred` over TCP, a connection that fell back to clear text is a `warn` that recommends `--ssl-mode required`; over a Unix socket `preferred` never uses TLS and that is `info`. A connection that fails in the TLS handshake or in the check of the certificate is an `error`, never retried in clear text; the recommendation `--ssl-mode disabled` is clear text and sends the password and every row unencrypted |
 | `C14` | Each database named: a system database, or one that does not exist, is an `error` (one per name, where the dump stops at the first), and one that exists is `ok`. A name given twice is checked once |
 

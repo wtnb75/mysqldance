@@ -1542,6 +1542,21 @@
   - [x] README の PostgreSQL の節（出力しないものの一覧を含む）を更新する
 - 結果: PostgreSQL 14〜18（MySQL 8.4）と MariaDB 10.11 / 11.4（PostgreSQL 17）で、出力を復元して制約に反する行の挿入が失敗することを確かめた。式の型の食い違いのうち形で見えないものは、復元時に PostgreSQL が拒む（README に記載）。
 
+## B-149 [done|P3] TiDB を読み出し元にできるようにする（`--jobs 1`）
+- 概要: B-070 の調査（設計書 11 節）で、TiDB v8.5.7 は `dialect` を足せば `--target mysql` で読めることが分かった。`tidb` の方言を足し、`pingcap/tidb:v8.5.7` で統合テストを通す。`FLUSH TABLES WITH READ LOCK` が使えないので `--jobs 2` 以上は対象外にし、`@@tidb_snapshot` を使う対応は別項目にする。
+- 仕様:
+  - 決定: 設計書 11 節の B-070 の「方針（案）」(1)〜(7) のとおりに実装する。要点: `internal/source/dialect.go` の `dialectFor` が `VERSION()` に `TiDB` を含む版（`8.0.11-TiDB-v8.5.7`）を `tidb` にする（`mysql8` より先に判定）。セッション設定から `show_create_table_verbosity` を外す。ビュー依存は `viewDefinitions`、既定値の式の判定は 5.7 の方式。ロックは取らず `START TRANSACTION WITH CONSISTENT SNAPSHOT` だけにする。`--jobs` 2 以上は、`FLUSH TABLES WITH READ LOCK` が使えない理由と `@@tidb_snapshot` が未対応であることを書いたエラーで拒否する。出力の書式の差（`/*T![clustered_index] CLUSTERED */`、`utf8mb4_bin`）はそのまま出す。
+  - 決定: ビューの `CREATE VIEW` の解析（列名のリストを持つ TiDB の書式）と、`--target sqlite` / `postgres` でビューが出ない件は、この項目の範囲外（README に、TiDB ではビューが出ない旨を書く）。TiDB が黙って捨てる CHECK・降順・`INVISIBLE` の注意も README に書く。
+  - 前提: テストの確認は `pingcap/tidb:v8.5.7` だけ（タグを固定）。`task compat:up NAME=tidb` の仕組み（`Taskfile.yml` の `COMPAT_TIDB_IMAGE`、ポート `33081`）を、`task test:integration:one` に渡す形のタスク `test:integration:tidb` に使う。`test:integration` の既定には含めない。`root` は空パスワード。`task test:integration:mysql57` の定義（`IMAGE` / `VERSION` / `PLATFORM` / `TIMEOUT` / `RESTORE_IMAGE`）に倣い、復元先は `mysql:8.4`。
+  - 前提: 統合テストのうち TiDB で意味のないもの（`FLUSH TABLES WITH READ LOCK` を前提にするロックのテスト、`--jobs` 2 以上、CHECK・降順・`INVISIBLE`・`MyISAM` を前提にするテスト）は、`isTiDB` のような判定で理由つきで skip する（`isMySQL57` と同じ形）。
+  - 前提: README の Compatibility の表の TiDB の行（今は「MySQL 9.x and other MySQL-compatible servers (TiDB and so on)」に含まれて Unverified）を、テストの結果に合わせて分ける。通ったものだけを「Tested」にする。
+- 受け入れ条件:
+  - [x] `dialectFor` が TiDB を判定し、セッション設定・ビュー依存・既定値の式（`CURRENT_TIMESTAMP`）の読み方を設計書の方針どおりにする
+  - [x] `--jobs 2` 以上と、ロックが必要な場合のエラーが、TiDB では理由が分かるメッセージになる
+  - [x] 専用の統合テストのタスク（`task test:integration:tidb`。`test:integration` の既定には含めない）で、ダンプと、MySQL 8.4 への復元・データの一致が通る
+  - [x] README の Compatibility の表と、CHECK・降順・`INVISIBLE` の注意を更新する
+- 結果: TiDB v8.5.7 を読み出し元にできるようにした（--jobs 1 のみ）。task test:integration:tidb で、ダンプと MySQL 8.4 への復元・データの一致を確認。check の対応は B-254。
+
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる
 - 概要: B-144 の検証で、`task test:integration:mariadb` が 10.11 と 11.4 の両方で `TestTriggersRoundTrip`（`internal/dump`）、`TestLockTimeout`、`TestParallelSnapshotAlignedByGlobalLock`、`TestParallelSnapshotLockWaitsForRunningStatement`、`TestRoutinesKeepSQLMode`、`TestTriggers`（`internal/source`）で失敗した。10.11 では、B-144 の変更を外しても同じ 6 件が失敗した。README の Compatibility の MariaDB の「Tested」と食い違うので、原因を調べ、テストの側かコードの側かを分けて記録する。コードは変えず、直す項目は結果を見てから別に積む。
 - 仕様:

@@ -75,6 +75,11 @@ type dialect struct {
 	// escapedCheckClause: CHECK_CLAUSE comes back escaped once more (MySQL 8.0
 	// and 8.4: \' for a quote, \\ for a backslash), see unescapeCheckClause.
 	escapedCheckClause bool
+	// noGlobalLock is set for a server that rejects FLUSH TABLES WITH READ LOCK
+	// (TiDB). It is never taken: a dump reads inside START TRANSACTION WITH
+	// CONSISTENT SNAPSHOT only, and --jobs above 1 is refused (see
+	// checkParallelSupported).
+	noGlobalLock bool
 }
 
 // errUnknownSystemVariable is MySQL error 1193 (ER_UNKNOWN_SYSTEM_VARIABLE).
@@ -204,13 +209,57 @@ var mysql57 = func() dialect {
 	return d
 }()
 
+// tidb is TiDB (checked on v8.5.7, which reports 8.0.11-TiDB-v8.5.7). Its
+// catalog queries work as mysql8's do; what differs is the lack of
+// show_create_table_verbosity (error 1193), the view references (read from
+// VIEW_DEFINITION as for 5.7 and MariaDB, the choice of design doc section 11,
+// B-070; VIEW_TABLE_USAGE was not tried), DEFAULT_GENERATED in EXTRA (defaults
+// are read as 5.7 does), and FLUSH TABLES WITH READ LOCK. SHOW CREATE output keeps TiDB's own form (/*T![clustered_index]
+// CLUSTERED */, utf8mb4_bin): a dump of TiDB is for restoring into MySQL 8.x.
+// TiDB drops CHECK, descending keys and INVISIBLE columns before this tool sees
+// them, so nothing can be output for them.
+var tidb = func() dialect {
+	d := mysql8
+	d.name = "tidb"
+	d.session = sessionNoVerbosity
+	d.viewDeps = viewDefinitions
+	d.columnDefault = mysql57ColumnDefault
+	d.noGlobalLock = true
+	// TiDB parses a CHECK and drops it unless tidb_enable_check_constraint is ON
+	// (OFF by default). Even then TABLE_CONSTRAINTS lists no CHECK and has no
+	// ENFORCED, and CHECK_CONSTRAINTS has no table name, so, as for 5.7, the query
+	// keeps the shape of the others and returns no row. The condition 1 = 0 makes
+	// that certain: a row would come with an empty clause (v8.5.7 checked, B-149).
+	d.defChecks = "SELECT TABLE_NAME, CONSTRAINT_NAME, '', 'YES' FROM information_schema.TABLE_CONSTRAINTS" +
+		" WHERE CONSTRAINT_SCHEMA = ? AND CONSTRAINT_TYPE = 'CHECK' AND 1 = 0"
+	d.escapedCheckClause = false
+	return d
+}()
+
+// checkParallelSupported refuses jobs above 1 for a server without FLUSH TABLES
+// WITH READ LOCK: the connections could not start their snapshots at one point
+// in time (design doc, section 6.1).
+func checkParallelSupported(d dialect, jobs int) error {
+	if jobs > 1 && d.noGlobalLock {
+		return fmt.Errorf("--jobs %d is not supported on TiDB: the connections need FLUSH TABLES WITH READ LOCK to start their "+
+			"snapshots at one point in time, and TiDB rejects it; reading at one time with @@tidb_snapshot is not "+
+			"supported yet. Run with --jobs 1", jobs)
+	}
+	return nil
+}
+
 // dialectFor picks the dialect for a server reporting SELECT VERSION().
 // MySQL 5.6 (5.6.51 was checked), MySQL 5.7 (5.7.44 was checked), MySQL 8.0 and
-// later, and MariaDB are supported; MariaDB is not rejected by version (10.11
-// and 11.4 were checked).
+// later, MariaDB (10.11 and 11.4 were checked) and TiDB (v8.5.7 was checked) are
+// supported; MariaDB and TiDB are not rejected by version.
 func dialectFor(version string) (dialect, error) {
-	if strings.Contains(strings.ToLower(version), "mariadb") {
+	lower := strings.ToLower(version)
+	if strings.Contains(lower, "mariadb") {
 		return mariadb, nil
+	}
+	// "8.0.11-TiDB-v8.5.7" reads as MySQL 8.0, so this comes before the major version.
+	if strings.Contains(lower, "tidb") {
+		return tidb, nil
 	}
 	// "8.0.46-0ubuntu0.22.04.1" and "5.7.44-log" read as 8 and 5.7.
 	var major, minor int
