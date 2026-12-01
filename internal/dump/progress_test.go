@@ -15,7 +15,10 @@ import (
 
 // fakeClock starts at t0 and ticks only when the test sends on ticks. The
 // channel is unbuffered, so a send returns after the goroutine took the tick,
-// and the previous record is logged by the time a second send returns.
+// not after it handled it: a test that changes the totals between two ticks
+// must wait for the record of the first one (see recordWriter). A test that
+// ticks once and then calls stop needs no wait, because stop waits for the
+// goroutine.
 type fakeClock struct {
 	t0    time.Time
 	ticks chan time.Time
@@ -33,6 +36,42 @@ func (f *fakeClock) clock() clock {
 }
 
 func (f *fakeClock) tick(after time.Duration) { f.ticks <- f.t0.Add(after) }
+
+// recordWriter is a log destination that tells when a record has been written.
+// A record is written only after the tick has read the totals, so once it is
+// written the test may change them for the next tick.
+type recordWriter struct {
+	buf   *bytes.Buffer
+	wrote chan struct{}
+}
+
+func newRecordWriter(buf *bytes.Buffer) *recordWriter {
+	return &recordWriter{buf: buf, wrote: make(chan struct{}, 16)}
+}
+
+func (w *recordWriter) Write(b []byte) (int, error) {
+	n, err := w.buf.Write(b)
+	if bytes.Contains(b, []byte(`msg="dump progress"`)) {
+		// Never block the progress goroutine: a full channel only means that
+		// the test did not wait for the records, and stop must still return.
+		select {
+		case w.wrote <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+// wait blocks until the next record is written. It fails the test after a
+// timeout that only a hang reaches.
+func (w *recordWriter) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-w.wrote:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no progress record after a tick")
+	}
+}
 
 func tables(approx ...int64) []source.TableInfo {
 	ts := make([]source.TableInfo, len(approx))
@@ -62,14 +101,17 @@ func progressLines(out string) []string {
 func TestProgressRecordEveryInterval(t *testing.T) {
 	var buf bytes.Buffer
 	fc := newFakeClock()
-	p := startProgress(context.Background(), testLogger(&buf), 10*time.Second, fc.clock())
+	rw := newRecordWriter(&buf)
+	p := startProgress(context.Background(), testLogger(rw), 10*time.Second, fc.clock())
 	p.addTables(tables(1000, 3000))
 	p.begin("d", "b")
 	p.begin("d", "a")
 	addRows(p, 500)
 	p.bytes.Add(4096)
 	fc.tick(10 * time.Second)
-	// The second tick is taken only after the first record is logged.
+	// The send returns when the goroutine took the tick, not when it logged the
+	// record: the totals change only after the record.
+	rw.wait(t)
 	p.end("d", "a", true)
 	addRows(p, 500)
 	fc.tick(20 * time.Second)

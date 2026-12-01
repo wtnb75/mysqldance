@@ -2221,3 +2221,15 @@
   - [x] `jobs_determinism_test.go` が通り、`table dumped` の順序は変わらない
   - [x] README の「Parallel reads」を更新する
 - 結果: 書き出しの警告は、DB の全表を書き終えた後に表の順で出す（`tableResult.warnings`）。失敗した実行（表の失敗、ファイル名の衝突）では出さない。
+
+## B-250 [done|P2] `TestProgressRecordEveryInterval` が不安定なのを直す
+- 概要: `internal/dump/progress_test.go` の `TestProgressRecordEveryInterval` は、`go test ./internal/dump -run TestProgressRecordEveryInterval -count=2000 -cpu 1,2 -race` で、`origin/main` でも落ちる（B-244 の PR の CI でも落ちた）。偽の時計の tick を送った後、`startProgress` のゴルーチンが記録を出すのを待たずに `p.end` と `addRows` が進むため、記録の行数や `running` が期待とずれる、または記録が欠けるとみられる。テストの側で、tick が処理されたことを待ってから次に進むようにする。
+- 仕様:
+  - 原因: `fakeClock.ticks` はバッファのないチャネルで、`fakeClock.tick` が返るのは、ゴルーチンが tick を受け取った時点。`report` が走っている間に、テスト側の `p.end` / `addRows` が進む。
+  - 決定: 直すのはテストの同期だけ。`progress.go` は変えない。tick の処理の完了は `progress.go` の外から見えないので、記録を書いた合図（`recordWriter`）を待つ。
+  - 決定: 同じ `fakeClock` を使う他のテストは、tick を 1 回送って `stop` するだけで、`stop` がゴルーチンを待つので、変えない（`fakeClock` のコメントにその理由を書く）。tick の間にテスト側が合計を変えるのは、このテストだけ。
+- 受け入れ条件:
+  - [x] `go test ./internal/dump -run 'TestProgress' -count=2000 -cpu 1,2 -race` が安定して通る
+  - [x] `progress.go` は変わらない
+  - [x] `task check` が通る
+- 結果: テストの同期だけで直した（recordWriter で最初の記録を待つ）。-count=2000 -cpu 1,2 -race で通ることを確認。progress.go は変更なし。
