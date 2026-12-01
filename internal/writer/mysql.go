@@ -1,8 +1,11 @@
 package writer
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/schemafile"
@@ -97,6 +100,7 @@ func (m *MySQL) WriteViews(w io.Writer, s Schema) error {
 // with SQL SECURITY DEFINER then runs with that user's privileges.
 func (m *MySQL) WriteRoutines(w io.Writer, s Schema) error {
 	routines := make([]schemafile.Routine, len(s.Routines))
+	refs := make([]bodyRef, len(s.Routines))
 	for i, r := range s.Routines {
 		r.Create = m.definer(r.Create)
 		if m.sqlSecurityInvoker {
@@ -107,7 +111,9 @@ func (m *MySQL) WriteRoutines(w io.Writer, s Schema) error {
 			r.Create = create
 		}
 		routines[i] = r
+		refs[i] = bodyRef{strings.ToLower(r.Type), r.Name, r.Create, r.SQLMode}
 	}
+	warnDBInBodies(s, refs)
 	return schemafile.WriteRoutines(w, s.DB, routines)
 }
 
@@ -115,10 +121,13 @@ func (m *MySQL) WriteRoutines(w io.Writer, s Schema) error {
 // views, triggers and routines, so the events belong to the restoring user.
 func (m *MySQL) WriteEvents(w io.Writer, s Schema) error {
 	events := make([]schemafile.Event, len(s.Events))
+	refs := make([]bodyRef, len(s.Events))
 	for i, e := range s.Events {
 		e.Create = m.definer(e.Create)
 		events[i] = e
+		refs[i] = bodyRef{"event", e.Name, e.Create, e.SQLMode}
 	}
+	warnDBInBodies(s, refs)
 	return schemafile.WriteEvents(w, s.DB, events)
 }
 
@@ -129,6 +138,7 @@ func (m *MySQL) WriteEvents(w io.Writer, s Schema) error {
 // dump restores under another database name.
 func (m *MySQL) WriteTriggers(w io.Writer, s Schema) error {
 	triggers := make([]schemafile.Trigger, len(s.Triggers))
+	refs := make([]bodyRef, len(s.Triggers))
 	for i, t := range s.Triggers {
 		create, err := schemafile.StripTriggerDB(m.definer(t.Create), s.DB)
 		if err != nil {
@@ -136,8 +146,42 @@ func (m *MySQL) WriteTriggers(w io.Writer, s Schema) error {
 		}
 		t.Create = create
 		triggers[i] = t
+		// The heading is already stripped, so only a name in the body counts.
+		refs[i] = bodyRef{"trigger", t.Name, t.Create, t.SQLMode}
 	}
+	warnDBInBodies(s, refs)
 	return schemafile.WriteTriggers(w, s.DB, triggers)
+}
+
+// bodyRef is a trigger, routine or event as it is written: its kind (trigger,
+// function, procedure, event), name, CREATE statement and the sql_mode it was
+// created under.
+type bodyRef struct{ kind, name, create, sqlMode string }
+
+// warnDBInBodies warns, once per object, about each of refs whose statement
+// names the dumped database s.DB (B-154). Only the heading of a trigger is
+// rewritten (StripTriggerDB), so such a name in a body stays and keeps pointing
+// at the original database when the dump is restored under another name. Views
+// are left out: SHOW CREATE VIEW qualifies every table with its database, so
+// every view would warn. The warnings come in the order kind, then name,
+// whatever the order the objects are written in.
+func warnDBInBodies(s Schema, refs []bodyRef) {
+	if s.Warn == nil {
+		return
+	}
+	var hits []bodyRef
+	for _, r := range refs {
+		if schemafile.MentionsDB(r.create, s.DB, r.sqlMode, s.FoldCase) {
+			hits = append(hits, r)
+		}
+	}
+	slices.SortFunc(hits, func(a, b bodyRef) int {
+		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.name, b.name))
+	})
+	for _, h := range hits {
+		s.Warn(Warning{Message: fmt.Sprintf("%s %s may refer to database %s by name in its body: restored under another database name, it keeps pointing at the original database",
+			h.kind, sqlvalue.QuoteIdent(h.name), sqlvalue.QuoteIdent(s.DB))})
+	}
 }
 
 // NewRowWriter implements Writer. Each value is rendered as a MySQL literal

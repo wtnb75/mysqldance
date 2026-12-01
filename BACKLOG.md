@@ -28,21 +28,6 @@
   - [ ] 付けない実行では、標準出力に何も出ない
   - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
 
-## B-154 [ready|P3] トリガー・ルーチン・イベントの本体にある DB 名の修飾を警告する
-- 依存: B-152
-- 概要: B-152 はトリガーの見出しの DB 名だけを取り除く。本体の `INSERT INTO db.log ...` や `db.fn()` は書かれたまま出るので、別の DB 名に復元すると、元の DB を指し続ける。トリガー・ルーチン・イベントの本体に、ダンプ中の DB 名の修飾があれば警告する。書き換えはしない。
-- 仕様:
-  - 決定: 警告だけ出す。本体は変えない（任意の SQL なので、書き換えは語句解析が要り誤りやすい）。`WARN` を、オブジェクトごとに 1 件（DB・種類（trigger / procedure / function / event）・名前を示し、本体の文は含めない）。別の DB 名で復元する場合に、元の DB を指し続けることをメッセージに書く。
-  - 決定: ビューは対象外。`SHOW CREATE VIEW` が、同じ DB の表にも DB 名の修飾を常に付けるので、全ビューに警告が出てしまう。ビューは別の判断が要る（必要が出てから別項目にする）。README にそのことを書く。
-  - 前提: 語句の判定は、文字列・コメント・引用符つきの識別子の中を読み飛ばす字句解析で行う。`` `db`.x ``、`db.x`、`` `db`.`x` `` の形で、`db` がダンプ中の DB 名（`lower_case_table_names` が 0 でないときは大文字小文字を区別しない）のものを数える。誤検出（変数名やラベルが DB 名と同じ、など）は、警告の文言に「may」を使い、本体を変えないので害は警告だけ。字句解析は `internal/schemafile`（`triggers.go` の `StripTriggerDB` の近く）に置き、`internal/writer` のビューの `lexView` とは共有しない（別のパッケージで、対象の文法が違う）。
-  - 前提: 警告は `internal/schemafile` の `WriteTriggers` / `WriteRoutines` / `WriteEvents` が返せる形にして、`internal/dump` で `logWarning` に載せる（`--jobs` によらず順序が決まること。DB 名、種類、名前の順）。`--target sqlite` / `postgres` はトリガー等を出さない（出力しないものの警告が既にある）ので、`--target mysql` のときだけ。
-  - 前提: 5.7 / MariaDB でも同じ字句解析が通ることを、既存の `task test:integration:mariadb` / `mysql57` で確かめる。
-- 受け入れ条件:
-  - [ ] 本体にダンプ中の DB 名の修飾があるトリガー・プロシージャ・関数・イベントが、DB・種類・名前を示す `WARN` を 1 件出し、本体は出力で変わらない
-  - [ ] 文字列・コメントの中の `db.x` と、別の DB の修飾は警告しない（単体テスト）
-  - [ ] 警告の順序が `--jobs` と DB の指定順によらず決まる
-  - [ ] README の該当節（トリガー等と別の DB 名での復元）を更新し、ビューが対象外であることを書く
-
 ## B-155 [todo|P3] DuckDB 向けの出力（`--target duckdb`）を実装する
 - 依存: B-075
 - 概要: B-072 の調査（設計書 11 節）で、`--target postgres` の出力は DuckDB 2.0.0 に通らず、`bytea`（`'\x00FF41'`）が黙って別のバイト列になる。`--target sqlite` も 4 点で通らない。PostgreSQL 向けの writer を基に、DuckDB 向けの writer を足すかを、B-075（CSV / Parquet）の結果を見て決める。足す場合の変更点は設計書の方針（案）の (a)〜(d)。
@@ -468,6 +453,12 @@
   - [ ] 仕様を確定する（`refine-backlog`）。TiDB での読み取り専用の開始の扱いを決める
   - [ ] TiDB v8.5.7 で `mysqldance check` が C01 を含む結果を返し、`TestInspect*` の TiDB 向け skip を外す
 
+## B-255 [todo|P3] ルーチンとイベントの見出しの DB 名の修飾が、MariaDB / 5.7 で返るかを確かめる
+- 概要: B-152 はトリガーの見出しの DB 名を取り除く（MariaDB / 5.7 は `SHOW CREATE TRIGGER` を書かれたまま返すため）。ルーチンとイベントの見出し（`CREATE PROCEDURE db.p` など）は書き換えておらず、同じなら別の DB 名で復元したとき元の DB に作られる。B-154 のレビューで出た範囲外の指摘。確かめた結果は設計書 11 節に書く。
+- 受け入れ条件:
+  - [ ] MariaDB 10.11 / 11.4 と MySQL 5.7 で、DB 名つきで作った procedure / function / event の `SHOW CREATE` が修飾を返すかを確かめ、設計書 11 節に記録する
+  - [ ] 返すサーバーがあれば、見出しの修飾を取り除く実装を別の項目として積む（返さなければ、そう記録して終わる）
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
@@ -609,6 +600,7 @@
 ## B-151 [done|P2] MariaDB 10.11 / 11.4 の統合テストで失敗する 6 件の原因を調べる
 ## B-152 [done|P2] MariaDB で DB 名つきで作ったトリガーの出力から DB 名を取り除く
 ## B-153 [done|P2] MariaDB の統合テストの前提を MariaDB に合わせて直す
+## B-154 [done|P3] トリガー・ルーチン・イベントの本体にある DB 名の修飾を警告する
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 ## B-166 [done|P2] マスク: 読んだ行を書き出す前に変換する仕組みと、固定値・NULL 化の変換
 ## B-167 [done|P2] マスク: 長さと文字種を保つ決定的な変換（`hash_keep_shape`）

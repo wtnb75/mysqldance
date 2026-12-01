@@ -1617,6 +1617,22 @@
   - [x] `TestRoutinesKeepSQLMode` が、MariaDB で作れる準備（本体のリテラルを単引用符にする）で `SQL_MODE` を確かめる
   - [x] `task test:integration:mariadb` が 10.11 と 11.4 の両方で通り、`task test:integration` も通る
 
+## B-154 [done|P3] トリガー・ルーチン・イベントの本体にある DB 名の修飾を警告する
+- 依存: B-152
+- 概要: B-152 はトリガーの見出しの DB 名だけを取り除く。本体の `INSERT INTO db.log ...` や `db.fn()` は書かれたまま出るので、別の DB 名に復元すると、元の DB を指し続ける。トリガー・ルーチン・イベントの本体に、ダンプ中の DB 名の修飾があれば警告する。書き換えはしない。
+- 仕様:
+  - 決定: 警告だけ出す。本体は変えない（任意の SQL なので、書き換えは語句解析が要り誤りやすい）。`WARN` を、オブジェクトごとに 1 件（DB・種類（trigger / procedure / function / event）・名前を示し、本体の文は含めない）。別の DB 名で復元する場合に、元の DB を指し続けることをメッセージに書く。
+  - 決定: ビューは対象外。`SHOW CREATE VIEW` が、同じ DB の表にも DB 名の修飾を常に付けるので、全ビューに警告が出てしまう。ビューは別の判断が要る（必要が出てから別項目にする）。README にそのことを書く。
+  - 前提: 語句の判定は、文字列・コメント・引用符つきの識別子の中を読み飛ばす字句解析で行う。`` `db`.x ``、`db.x`、`` `db`.`x` `` の形で、`db` がダンプ中の DB 名（`lower_case_table_names` が 0 でないときは大文字小文字を区別しない）のものを数える。誤検出（変数名やラベルが DB 名と同じ、など）は、警告の文言に「may」を使い、本体を変えないので害は警告だけ。字句解析は `internal/schemafile`（`triggers.go` の `StripTriggerDB` の近く）に置き、`internal/writer` のビューの `lexView` とは共有しない（別のパッケージで、対象の文法が違う）。
+  - 前提: 警告は `internal/schemafile` の `WriteTriggers` / `WriteRoutines` / `WriteEvents` が返せる形にして、`internal/dump` で `logWarning` に載せる（`--jobs` によらず順序が決まること。DB 名、種類、名前の順）。`--target sqlite` / `postgres` はトリガー等を出さない（出力しないものの警告が既にある）ので、`--target mysql` のときだけ。
+  - 前提: 5.7 / MariaDB でも同じ字句解析が通ることを、既存の `task test:integration:mariadb` / `mysql57` で確かめる。
+- 受け入れ条件:
+  - [x] 本体にダンプ中の DB 名の修飾があるトリガー・プロシージャ・関数・イベントが、DB・種類・名前を示す `WARN` を 1 件出し、本体は出力で変わらない
+  - [x] 文字列・コメントの中の `db.x` と、別の DB の修飾は警告しない（単体テスト）
+  - [x] 警告の順序が `--jobs` と DB の指定順によらず決まる
+  - [x] README の該当節（トリガー等と別の DB 名での復元）を更新し、ビューが対象外であることを書く
+- 結果: Warns once per trigger, routine or event whose statement names the dumped database (MentionsDB in internal/schemafile, MySQL writer). Views are not checked.
+
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 - 概要: 本番データを性能試験・再現試験用に持ち出すため、`DB.TABLE.COLUMN` ごとに変換を宣言する YAML のルールファイルを `--mask-rules` で受け取る。salt は環境変数か `--salt-file` から読み（コマンドラインのフラグでは受け取らない。ファイルの権限が緩ければエラー）、出力にもログにも出さない。salt が未設定・空・短い（16 バイト未満）ならエラーにし、既定の salt は持たない。存在しない表・列、型に合わない変換、重複したルールはダンプの前にエラーにする（`--exclude-table` と同じ検証の流儀）。変換そのものは B-166 以降。書式は関数呼び出しの文字列でなく、`use:` と名前付きの引数を持つ構造化した形にする。変換は入れ子にできる（JSON のパスごとに変換を持つ）。全変換に共通するキー（`domain`、`when`、`on_null`、`on_collision`）を許す。知らない変換名・引数名はエラーにする。ファイルに `version` を持たせる。
 - 仕様:

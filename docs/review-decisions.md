@@ -2124,3 +2124,10 @@
 - 却下の理由: TiDB は `FLUSH TABLES WITH READ LOCK` を拒否するので、`firstNonInnoDB` で見つけてもロックは取れない。非 InnoDB の表が現れても黙ってはいない: `catalog.go` の `Tables` が、`--no-lock` なしで未ロックの非 InnoDB の表を見つけるとエラーにし、`--no-lock` のときは警告する（`TestTiDB` 系ではなく既存の `TestNonInnoDBTableWithoutLock` / `TestWarningsNonInnoDB` と同じ経路）。TiDB が `ENGINE=MyISAM` を InnoDB にすることは設計書 11 節の B-070 で確認済み。ロックを省く仕様は B-149 の【決定】。
 - 初出: B-149
 - 再出: 0
+
+## R-300 `MentionsDB` が `NEW` / `OLD` や変数名・ラベルを DB 名と取り違えて誤検出する
+- 対象: internal/schemafile/qualifier.go の MentionsDB
+- 指摘: DB 名が `new` / `old` だと、トリガーの `NEW.col` / `OLD.col` ごとに警告が出る。変数名やラベルが DB 名と同じときも同じ。
+- 却下の理由: B-154 の確定した仕様が、誤検出（変数名やラベルが DB 名と同じ、など）を許し、警告の文言に「may」を使い、本体を変えないので害は警告だけ、と決めている。`NEW` / `OLD` だけを除くと、DB 名が `new` でトリガー本体が実際に `new.log` を書く場合の警告を落とす（`NEW.x` と `new.x` はサーバーも同じ綴りで読む）。README の「Database names in bodies」に誤検出の例として書いた。
+- 初出: B-154
+- 再出: 0
