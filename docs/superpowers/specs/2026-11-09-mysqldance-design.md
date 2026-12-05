@@ -974,7 +974,7 @@ FROM b081.t WHERE s <> CONVERT(s USING ascii)
 
 - 照合順序は、ファイルの並びには関係しない（`ORDER BY` はバイト順）。ただし**復元後の一意キーの一致の規則は変わる**。`latin1_swedish_ci` が文字化けの文字（`ã` など）に対して決めていた一致が、本物の文字に対する `utf8mb4_general_ci` の一致に変わるので、元で別の値だったものが同じ値になり、復元が重複エラーで止まることがある。止まるのであって、静かには壊れない。
 - 長さの上限: `VARCHAR(n)` は、`latin1` では n が 65535 バイト以内、`utf8mb4` では 4n が 65535 バイト以内（n は 16383 文字まで）。`latin1` の `VARCHAR(20000)` は復元でエラーになる。インデックスの長さの上限（古い行形式の 767 バイトなど）も 4 倍になる。**どちらもエラーで止まる**（静かには壊れない）。
-- SHOW CREATE の書式: 8.4 では、テーブルの既定と同じ文字セットの列にも `CHARACTER SET latin1 COLLATE latin1_swedish_ci` が書かれた。5.7 などでテーブルの既定と同じ列の句が省かれる場合は、句を足す書き換えになる（未確認。14.8）。
+- SHOW CREATE の書式: 8.0 / 8.4 では、テーブルの既定と同じ文字セットの列に `CHARACTER SET latin1 COLLATE latin1_swedish_ci` が書かれるのは、列に明示して宣言した場合だけで、引き継いだ列では句が省かれる（14.8 の 2026-12-05 の確認）。書き換えは、句を足す場合を含む。5.7 などの書式は未確認。
 
 ### 14.6 決定性と差分の局所性
 
@@ -1003,6 +1003,14 @@ FROM b081.t WHERE s <> CONVERT(s USING ascii)
 - `--latin1-as-utf8` の読みと値の書き（B-126、14.7 の 2）は、MySQL 8.0 / 8.4 と、PostgreSQL 14〜18（MySQL 8.4 を読み元にして復元）の統合テストで確かめた（2026-12-01）。5.7.44、5.6.51、MariaDB 10.11 は `task test:integration:mariadb` / `mysql57` / `mysql56` の全スイートを流し、latin1 のテスト（`Latin1`）は落ちなかった。ただし、どのタスクも別の既存テストが落ちて（MariaDB は `TestMaskDumpJSONPaths` など、5.7 は `TestSQLiteRoundTrip` など、5.6 は `TestStrictColumns` など。このフラグを使わないテスト）終了コードは 0 でなく、MariaDB 11.4 は 10.11 の失敗で実行されていない。そのため、これらの版は「Tested」にしない（README の「Compatibility」は変えていない）。`--target mysql` との組み合わせは、B-127 まではエラーにしている。
 - `--latin1-as-utf8` のスキーマの書き換え（14.7 の 3）の実装（コードは変えていない）。上の「【決定】」は案の決定であり、実装で変えうる。
 - 識別子（表と列の名前）に UTF-8 のバイトが入っている場合。
+
+**スキーマの書き換えの前提の実機確認（B-127、2026-12-05。MySQL 8.0.46 と 8.4.13 で同じ結果）**
+
+- `SHOW CREATE TABLE` の `latin1` の列の行は 3 つの形になる。(1) 句なし: 列に何も書かず引き継ぎ、表の照合順序が `latin1` の既定。(2) `COLLATE x` だけ: 列に何も書かず引き継ぎ、表の照合順序が既定でない。(3) `CHARACTER SET latin1 COLLATE x`: 列に文字セットを明示した（表の既定と同じでも出る）か、照合順序が表と違う。`ALTER TABLE ... ADD` で足した列も引き継ぐ。
+- 試した型（`VARCHAR`、`CHAR`（`INVISIBLE` を含む）、`TINYTEXT`、`TEXT`、`MEDIUMTEXT`、`LONGTEXT`、`ENUM`、`SET`）では、句は型の直後に書かれ、`NOT NULL`、`DEFAULT`、`/*!80023 INVISIBLE */` はその後ろに来た。`ENUM` / `SET`（メンバーに `,`、`''`、`\\`、`)`、`CHARACTER SET latin1` を含む）の型の文字列は、`information_schema.COLUMNS.COLUMN_TYPE` と一致した。
+- `information_schema.COLUMNS` の `CHARACTER_SET_NAME` と `COLLATION_NAME` は、引き継いだ列でも値が返った。
+- **`latin1` の生成列が、`utf8mb4` に書き換えた列を参照すると、復元で値が静かに変わる。** `s` に UTF-8 の `あ` を入れた `latin1` の表の `g AS (concat(s,'!')) STORED` は、元は `E3818221`。`s` だけを `utf8mb4` にした表にファイルのヘッダー（非厳格の `sql_mode`）で `'あ'` を入れると、警告 1366 だけで `3F21` になった。`char_length(s)` の整数の生成列は 3 から 1 になった。`SHOW CREATE TABLE` の生成列の式には `_latin1'!'` の導入子が残る。
+- **外部キーの片側の列だけを `utf8mb4` にすると、復元が `ERROR 3780` で止まる。** `FOREIGN_KEY_CHECKS=0` でも、親と子のどちらを先に作っても同じ。
 
 ### 14.9 `latin1` の列に入った UTF-8 以外の文字コード（B-105）
 
