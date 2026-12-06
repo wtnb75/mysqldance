@@ -1347,6 +1347,25 @@
   - [x] 初回（出力ディレクトリが無い・空）は全部が `added` になり、`--rows-per-file` で部品の数だけが変わったテーブルは、`changed`（追加 0・削除 0、前後のファイル数が違う）になる（設計書 15.2 の単位の考え方）
 - 結果: 結果は Options.Summary のコールバックで返す。比較は commit の前に読み取りだけで行い、コールバックは commit と removeStale の後（進捗バーを止めた後）に呼ぶ。部品は 1 つずつ開く（chainReader）。
 
+## B-132 [done|P3] `--summary` と `--summary-format` を足す
+- 依存: B-131
+- 概要: 設計書 15.7 の 4。`--summary`（既定は出さない）で、人が読む表を標準出力に出す。`--summary-format json` で JSON Lines にする（15.3、15.5）。終了コードは変えない。
+- 仕様:
+  - 決定: 形式は設計書 15.3 のとおり。表は先頭に合計の 1 行（変更がなくても必ず出す）と、変更のある単位の行。`exact` が偽の数は `>=` を前に付ける。`(N -> M files)` はファイル数が変わった単位だけ。JSON Lines は単位ごとに 1 行と最後に合計 1 行で、時刻や所要時間を入れない。
+  - 決定: `--summary-format` だけを渡す、`table` と `json` 以外の値、は使い方のエラー。`--summary` は `check` には付けない。
+  - 決定: 終了コードは変えない（差があっても 0）。標準出力に書けなかったとき（パイプの相手が死んだ）は、ダンプの失敗にはせず、標準エラー出力にエラー（出力ディレクトリは新しい状態であることを含める）を出して終了コード 1 にする（設計書 15.6）。
+  - 前提: 結果は `internal/dump` の `Options.Summary func(Summary)`（B-131）で受ける。コールバックは `Run` の commit と古いファイルの削除が成功した後に呼ばれ、エラーを返せない。書き込みのエラーは `main.go` の側でクロージャに持っておき、`Run` が返った後に終了コードへ反映する。`--summary` なしでは `Options.Summary` を `nil` にする（比較の経路に入らない）。
+  - 前提: `UnitSummary` の欄（`DB`、`Kind`、`Table`、`Status`、`Added`、`Removed`、`Exact`、`FilesBefore`、`FilesAfter`）は `internal/dump/summary.go`。`Kind` を JSON の `unit`（`data` など）に、データの単位を `unit_of: rows`、それ以外を `lines` に写す。表のテーブル名は `Table` の綴り（エスケープ・短縮後）のまま出す。
+  - 前提: フラグの説明は `cmd/mysqldance/main.go` の手書きの usage に足す（`help_test.go` が全フラグがヘルプにあることを確かめる）。
+- 受け入れ条件:
+  - [x] `--summary` で 15.3 の表が標準出力に出て、`--summary-format json` で JSON Lines になる。`--summary-format` だけの指定と、不正な値は使い方のエラー
+  - [x] 変更のない実行でも合計の行が出る。`exact` が偽の数に `>=` が付く
+  - [x] 失敗した実行（commit の前の失敗を含む）では要約が出ない
+  - [x] 付けない実行では、標準出力に何も出ない
+  - [x] 標準出力への書き込みの失敗は、標準エラー出力にエラーを出して終了コード 1 にし、出力ディレクトリは新しい状態のまま（単体テスト）
+  - [x] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
+- 結果: `--summary` と `--summary-format` を `cmd/mysqldance` に足した。表と JSON Lines の整形は `cmd/mysqldance/summary.go`。標準出力に書けなかったときは `summary not written` を標準エラー出力に出して終了コード 1。
+
 ## B-133 [done|P3] `--defaults-file` で接続情報を読めるようにする
 - 概要: 設計書 7 節は「接続情報の受け渡しは mysqldump に倣う」とするが、今は `--password-file` と `MYSQL_PWD` だけで、`~/.my.cnf` を使う運用に合わない。`--defaults-file FILE` を足し、`[client]` と `[mysqldance]` の節の `host` / `port` / `user` / `password` / `socket` を読む。コマンドラインのフラグが優先する。指定しないときに `~/.my.cnf` を自動で読むことはしない（実行する環境で出力が変わらないようにする）。
 - 仕様:

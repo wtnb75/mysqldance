@@ -138,8 +138,10 @@ type Options struct {
 	// the commit, as any other. The callback is called only after the commit and
 	// the removal of the stale files succeeded, so a summary means the directory
 	// is in its new state. With nil nothing is compared and no earlier file is
-	// opened. The callback must not panic or block: it runs before the final
-	// log record, the --strict-rules verdict and the git generation. The comparison reads the earlier files and the staged ones once
+	// opened. The callback must not panic. It runs before the final log record,
+	// the --strict-rules verdict and the git generation, and the run waits for
+	// it, so a callback that blocks (a write to a reader that has stalled) holds
+	// those back. The comparison reads the earlier files and the staged ones once
 	// more (and twice for a changed unit) between the last table and the commit,
 	// with no progress record, so a large dump takes that much longer.
 	Summary func(Summary)

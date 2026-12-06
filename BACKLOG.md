@@ -9,24 +9,6 @@
   - [ ] `--no-scan`（B-248）があれば、それに従って省かれる。無ければ常に実行する
   - [ ] README の `check` の節を更新する
 
-## B-132 [ready|P3] `--summary` と `--summary-format` を足す
-- 依存: B-131
-- 概要: 設計書 15.7 の 4。`--summary`（既定は出さない）で、人が読む表を標準出力に出す。`--summary-format json` で JSON Lines にする（15.3、15.5）。終了コードは変えない。
-- 仕様:
-  - 決定: 形式は設計書 15.3 のとおり。表は先頭に合計の 1 行（変更がなくても必ず出す）と、変更のある単位の行。`exact` が偽の数は `>=` を前に付ける。`(N -> M files)` はファイル数が変わった単位だけ。JSON Lines は単位ごとに 1 行と最後に合計 1 行で、時刻や所要時間を入れない。
-  - 決定: `--summary-format` だけを渡す、`table` と `json` 以外の値、は使い方のエラー。`--summary` は `check` には付けない。
-  - 決定: 終了コードは変えない（差があっても 0）。標準出力に書けなかったとき（パイプの相手が死んだ）は、ダンプの失敗にはせず、標準エラー出力にエラー（出力ディレクトリは新しい状態であることを含める）を出して終了コード 1 にする（設計書 15.6）。
-  - 前提: 結果は `internal/dump` の `Options.Summary func(Summary)`（B-131）で受ける。コールバックは `Run` の commit と古いファイルの削除が成功した後に呼ばれ、エラーを返せない。書き込みのエラーは `main.go` の側でクロージャに持っておき、`Run` が返った後に終了コードへ反映する。`--summary` なしでは `Options.Summary` を `nil` にする（比較の経路に入らない）。
-  - 前提: `UnitSummary` の欄（`DB`、`Kind`、`Table`、`Status`、`Added`、`Removed`、`Exact`、`FilesBefore`、`FilesAfter`）は `internal/dump/summary.go`。`Kind` を JSON の `unit`（`data` など）に、データの単位を `unit_of: rows`、それ以外を `lines` に写す。表のテーブル名は `Table` の綴り（エスケープ・短縮後）のまま出す。
-  - 前提: フラグの説明は `cmd/mysqldance/main.go` の手書きの usage に足す（`help_test.go` が全フラグがヘルプにあることを確かめる）。
-- 受け入れ条件:
-  - [ ] `--summary` で 15.3 の表が標準出力に出て、`--summary-format json` で JSON Lines になる。`--summary-format` だけの指定と、不正な値は使い方のエラー
-  - [ ] 変更のない実行でも合計の行が出る。`exact` が偽の数に `>=` が付く
-  - [ ] 失敗した実行（commit の前の失敗を含む）では要約が出ない
-  - [ ] 付けない実行では、標準出力に何も出ない
-  - [ ] 標準出力への書き込みの失敗は、標準エラー出力にエラーを出して終了コード 1 にし、出力ディレクトリは新しい状態のまま（単体テスト）
-  - [ ] README の使い方と「Failure handling」を更新し、`--version` 以外で標準出力を使うことを書く
-
 ## B-155 [todo|P3] DuckDB 向けの出力（`--target duckdb`）を実装する
 - 依存: B-075, B-256
 - 概要: B-072 の調査（設計書 11 節）で、`--target postgres` の出力は DuckDB 2.0.0 に通らず、`bytea`（`'\x00FF41'`）が黙って別のバイト列になる。`--target sqlite` も 4 点で通らない。PostgreSQL 向けの writer を基に、DuckDB 向けの writer を足すかを、B-075（CSV / Parquet）の結果を見て決める。足す場合の変更点は設計書の方針（案）の (a)〜(d)。
@@ -705,6 +687,7 @@
 ## B-129 [done|P3] 差分の要約のための、行の比較の部品を作る
 ## B-130 [done|P3] 差分の要約のために、前回のファイルを単位に振り分ける
 ## B-131 [done|P3] 差分の要約を `dump.Run` に組み込む
+## B-132 [done|P3] `--summary` と `--summary-format` を足す
 ## B-133 [done|P3] `--defaults-file` で接続情報を読めるようにする
 ## B-134 [done|P3] フラグを DB 名の後ろにも書けるようにする
 ## B-135 [done|P3] MySQL 9.x の 8.4 との差異を調べる
