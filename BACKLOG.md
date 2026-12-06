@@ -569,6 +569,15 @@
   - [ ] `sample_main` に加え、100,000 バイトに近い `INSERT`、複数の `INSERT` に分かれる表、循環した外部キーを流し、全行が `sqlite3` の復元と一致する
   - [ ] README の Compatibility の表の D1 の行を、確かめた範囲で更新する
 
+## B-260 [todo|P3] `--latin1-as SPEC=ENC` で、`latin1` の列に入った `cp932` / `EUC-JP` を UTF-8 として出力する
+- 依存: B-127
+- 概要: 設計書 14.9.4 の案。`--latin1-as-utf8 SPEC` を `--latin1-as SPEC=ENC`（`ENC` は `utf8`、`cp932`、`eucjp`）に一般化し、`--latin1-as-utf8 SPEC` は `SPEC=utf8` の別名として残す。読みは `CAST(col AS BINARY)` と `golang.org/x/text` の復号で、復号できない値（`U+FFFD`、`U+0080`〜`U+009F`、`cp932` の外字）は表・列・行のキーを示してエラーにする。スキーマの書き換えは B-127 と同じ。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。名前に `.` や `=` を含む指定の形、`golang.org/x/text` を直接の依存にすること、1 PR に収まる分け方を決める
+  - [ ] `SPEC=ENC` の解析（同じ列に別の `ENC` が重なったらエラー）と、`cp932` / `EUC-JP` の復号を、単体テストと MySQL 8.4 の統合テストで確かめる（`sqlite` / `postgres` / `mysql` の各 `--target`）
+  - [ ] `--latin1-as-utf8` だけを指定した実行の出力は変わらない
+  - [ ] `README.md` に `--latin1-as` と、`EUC-JP` の表がサーバーの `ujis` と違う点（14.9.2）を書く
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
