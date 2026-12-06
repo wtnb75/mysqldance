@@ -204,21 +204,20 @@ func TestParseArgsLatin1AsUTF8UsageErrors(t *testing.T) {
 	}
 }
 
-// --target mysql would write the values as UTF-8 and leave the column latin1, which
-// restores as "?" (design 14). B-127 rewrites the schema and lifts this; until
-// then the combination is a usage error, the default target included.
-func TestParseArgsLatin1AsUTF8WithMySQLTargetIsAUsageError(t *testing.T) {
+// --target mysql, the default, takes the flag: the schema of the columns is
+// rewritten (B-127) and Run refuses a server that is not MySQL 8.0 or 8.4. The
+// arguments alone are no usage error.
+func TestParseArgsLatin1AsUTF8WithMySQLTargetIsAccepted(t *testing.T) {
 	for _, extra := range [][]string{nil, {"--target", "mysql"}} {
 		var stderr bytes.Buffer
 		args := append([]string{"--latin1-as-utf8", "db1.t.a", "-o", "out", "db1"}, extra...)
-		_, err := parseArgsTo(args, noEnv, &stderr)
-		if !errors.Is(err, errUsage) {
-			t.Errorf("%q: err = %v, want errUsage", extra, err)
+		opt, err := parseArgsTo(args, noEnv, &stderr)
+		if err != nil {
+			t.Errorf("%q: err = %v\n%s", extra, err, stderr.String())
+			continue
 		}
-		for _, want := range []string{"--latin1-as-utf8", "--target mysql", "not implemented"} {
-			if !strings.Contains(stderr.String(), want) {
-				t.Errorf("%q: stderr lacks %q:\n%s", extra, want, stderr.String())
-			}
+		if len(opt.Latin1AsUTF8) != 1 {
+			t.Errorf("%q: Latin1AsUTF8 = %v", extra, opt.Latin1AsUTF8)
 		}
 	}
 }

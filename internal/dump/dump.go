@@ -25,6 +25,7 @@ import (
 	"mysqldance/internal/latin1"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/naming"
+	"mysqldance/internal/schemafile"
 	"mysqldance/internal/source"
 	"mysqldance/internal/sqlvalue"
 	"mysqldance/internal/writer"
@@ -115,8 +116,11 @@ type Options struct {
 	// the specs against the databases before it touches OutDir: one that matches no
 	// column, or that names a column that is not latin1, is an error. The values of
 	// the columns are read as their bytes and written as the UTF-8 they are (B-126);
-	// a value that is not valid UTF-8 is an error. Only a target other than MySQL
-	// takes it for now: MySQL needs the schema rewrite of B-127, and Run refuses it.
+	// a value that is not valid UTF-8 is an error. For the MySQL writer the
+	// declaration of each column is also rewritten to utf8mb4 (B-127), which Run
+	// does only for MySQL 8.0 and 8.4 and refuses elsewhere, and it refuses a
+	// column whose rewrite would change the restored data, all before it touches
+	// OutDir. The other writers build their own definitions.
 	Latin1AsUTF8 []string
 
 	// Git, when set, records the finished dump as a generation of a git
@@ -144,6 +148,25 @@ type Options struct {
 	prog     *progress              // set by Run; nil without progress records
 	maskPlan *mask.Plan             // set by Run from Mask; nil without rules
 	latin1   map[latin1.Column]bool // set by Run from Latin1AsUTF8; nil without specs
+	// latin1Rewrite, set by Run for the MySQL writer, holds the columns whose
+	// declaration is rewritten, by database and table (B-127).
+	latin1Rewrite map[string]map[string][]schemafile.ColumnRewrite
+}
+
+// latin1Rewrites groups rw by database and table, in the order given. It returns
+// nil for none.
+func latin1Rewrites(rw []latin1.Rewrite) map[string]map[string][]schemafile.ColumnRewrite {
+	if len(rw) == 0 {
+		return nil
+	}
+	out := map[string]map[string][]schemafile.ColumnRewrite{}
+	for _, r := range rw {
+		if out[r.DB] == nil {
+			out[r.DB] = map[string][]schemafile.ColumnRewrite{}
+		}
+		out[r.DB][r.Table] = append(out[r.DB][r.Table], schemafile.ColumnRewrite{Column: r.Column.Column, Type: r.Type, From: r.From, To: r.To})
+	}
+	return out
 }
 
 // latin1Set returns the columns as a set, or nil for none.
@@ -172,6 +195,21 @@ func utf8Catalog(cat mask.Catalog, set map[latin1.Column]bool) {
 			}
 		}
 	}
+}
+
+// checkLatin1Rewrite decides how the declarations of cols change for the MySQL
+// writer and checks that the change is safe (B-127), with cat as the catalog
+// before the columns are made utf8mb4.
+func checkLatin1Rewrite(ctx context.Context, snap *source.Snapshot, dbs []string, cols []latin1.Column, cat mask.Catalog) (map[string]map[string][]schemafile.ColumnRewrite, error) {
+	details, err := snap.Latin1Details(ctx, dbs)
+	if err != nil {
+		return nil, err
+	}
+	rw, err := latin1.CheckRewrite(cols, cat, details)
+	if err != nil {
+		return nil, err
+	}
+	return latin1Rewrites(rw), nil
 }
 
 // markLatin1 returns cols with Latin1AsUTF8 set on the columns of table in set. The
@@ -245,10 +283,9 @@ func Run(ctx context.Context, opt Options) (err error) {
 		return errors.New("Options.Data, Options.KeepDefiner and Options.SQLSecurityInvoker configure the default writer and cannot be combined with Options.Writer")
 	}
 	// A value read as UTF-8 under a column that stays latin1 turns into "?" on
-	// restore (design 14), so MySQL output waits for the schema rewrite (B-127).
-	if _, mysql := opt.Writer.(*writer.MySQL); mysql && len(latin1Specs) > 0 {
-		return errors.New("--latin1-as-utf8 with --target mysql needs the schema rewrite, which is not implemented yet")
-	}
+	// restore (design 14), so the MySQL writer rewrites the declarations (B-127).
+	_, rewriteSchema := opt.Writer.(*writer.MySQL)
+	rewriteSchema = rewriteSchema && len(latin1Specs) > 0
 	// The git settings are checked before anything connects or touches OutDir: a
 	// directory that cannot hold generations is a usage error, not a dump that
 	// is written and then cannot be recorded.
@@ -281,6 +318,12 @@ func Run(ctx context.Context, opt Options) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, snap.Close()) }()
+	// The rewrite is known to read the column lines of SHOW CREATE TABLE right only
+	// on MySQL 8.0 and 8.4 (design 14.8), so another server is refused here, before
+	// the output directory is touched.
+	if rewriteSchema && !snap.Latin1RewriteSupported() {
+		return errors.New("--latin1-as-utf8 with --target mysql rewrites the schema, which is supported only for MySQL 8.0 and 8.4 (not 5.7, 5.6, MariaDB, TiDB, 8.1 to 8.3 or 9.x); use --target sqlite or postgres, or another server")
+	}
 	// The rules and the latin1 specs are checked against the databases before the
 	// output directory is touched, so a wrong one leaves it as it was.
 	if opt.Mask != nil || len(latin1Specs) > 0 {
@@ -294,6 +337,11 @@ func Run(ctx context.Context, opt Options) (err error) {
 				return fmt.Errorf("--latin1-as-utf8: %w", err)
 			}
 			opt.latin1 = latin1Set(cols)
+			if rewriteSchema {
+				if opt.latin1Rewrite, err = checkLatin1Rewrite(ctx, snap, opt.DBs, cols, cat); err != nil {
+					return fmt.Errorf("--latin1-as-utf8: %w", err)
+				}
+			}
 			utf8Catalog(cat, opt.latin1)
 		}
 		if opt.Mask != nil {
@@ -677,7 +725,8 @@ func readSchema(ctx context.Context, opt Options, snap *source.Snapshot, db stri
 	}
 	return writer.Schema{
 		DB: db, CreateDatabase: createDB, Tables: tables, Views: views, ViewDeps: deps, Triggers: triggers, Routines: routines, Events: events, Defs: defs, FoldCase: foldCase,
-		Warn: func(w writer.Warning) { logWarning(opt.Log, db, w) },
+		Latin1Columns: opt.latin1Rewrite[db],
+		Warn:          func(w writer.Warning) { logWarning(opt.Log, db, w) },
 	}, nil
 }
 

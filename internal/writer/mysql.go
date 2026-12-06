@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -54,8 +55,23 @@ func (m *MySQL) NeedsDefs() bool { return false }
 // WriteSchema implements Writer.
 func (m *MySQL) WriteSchema(w io.Writer, s Schema) error {
 	tables := make([]schemafile.Table, len(s.Tables))
+	applied := map[string]bool{}
 	for i, t := range s.Tables {
-		tables[i] = schemafile.Table{Name: t.Name, Create: schemafile.StripAutoIncrement(t.Create)}
+		create := schemafile.StripAutoIncrement(t.Create)
+		if cols := s.Latin1Columns[t.Name]; len(cols) > 0 {
+			var err error
+			if create, err = schemafile.RewriteLatin1Columns(create, cols); err != nil {
+				return fmt.Errorf("table %s: %w", sqlvalue.QuoteIdent(t.Name), err)
+			}
+			applied[t.Name] = true
+		}
+		tables[i] = schemafile.Table{Name: t.Name, Create: create}
+	}
+	// A rewrite for a table that is not written would be lost without a word.
+	for _, name := range slices.Sorted(maps.Keys(s.Latin1Columns)) {
+		if !applied[name] && len(s.Latin1Columns[name]) > 0 {
+			return fmt.Errorf("table %s has columns to rewrite to utf8mb4, but it is not in the schema", sqlvalue.QuoteIdent(name))
+		}
 	}
 	return schemafile.Write(w, s.DB, s.CreateDatabase, tables)
 }
