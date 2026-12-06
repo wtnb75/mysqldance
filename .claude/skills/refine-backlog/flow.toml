@@ -26,6 +26,11 @@ label = "by_list"
 when = "条件の指定、または指定なしで、選んだ一覧をユーザーに見せる必要がある"
 goto = "confirm_list"
 
+[[states.decide_target.choices]]
+label = "none"
+when = "対象になる項目が無い（todo が 1 件も無い、指定した項目が全て `done`、または `ready` で確定し直しの指示が無い）"
+goto = "report"
+
 [states.confirm_list]
 prompt = "選んだ一覧（ID とタイトル）をユーザーに見せ、了承を得てから調べ始める。外す項目・足す項目があれば、その場で直してもらう。"
 gate = true
@@ -71,5 +76,6 @@ goto = "report"
 
 [states.report]
 prompt = """報告する。`ready` にした項目と、確定した仕様・置いた前提を日本語で要約する。`ready` にしなかった項目は、その理由を伝える。
+対象が無かった場合は、その旨と理由だけを伝える。
 別のセッションや worktree の `impl-backlog` が `ready` を見られるのは、`origin/main` に入ってからなので、そのことを伝える。"""
 end = true
