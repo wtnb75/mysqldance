@@ -1,36 +1,32 @@
 package dump
 
 import (
-	"context"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
-	"mysqldance/internal/datafile"
 	"mysqldance/internal/latin1"
 	"mysqldance/internal/mask"
+	"mysqldance/internal/schemafile"
 	"mysqldance/internal/sqlvalue"
-	"mysqldance/internal/writer"
 )
 
-// --latin1-as-utf8 with --target mysql is refused until B-127 rewrites the schema
-// (B-126): the values alone would turn into "?" on restore. The check comes before
-// anything connects or touches the output directory, so it needs no server.
-func TestLatin1AsUTF8WithMySQLTargetIsRefused(t *testing.T) {
-	for name, w := range map[string]writer.Writer{
-		"default writer": nil,
-		"explicit mysql": writer.NewMySQL(datafile.Options{}),
-		"mysql, definer": writer.NewMySQL(datafile.Options{}).WithKeepDefiner(true),
-	} {
-		dir := filepath.Join(t.TempDir(), "out")
-		err := Run(context.Background(), Options{DBs: []string{"d"}, OutDir: dir, Writer: w, Latin1AsUTF8: []string{"d.t.a"}})
-		if err == nil || !strings.Contains(err.Error(), "--latin1-as-utf8") || !strings.Contains(err.Error(), "--target mysql") {
-			t.Errorf("%s: err = %v, want one saying --latin1-as-utf8 does not work with --target mysql", name, err)
-		}
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Errorf("%s: the output directory was touched (stat err = %v)", name, err)
-		}
+// The rewrites of the MySQL writer are grouped by database and table (B-127), in
+// the order Resolve gives them, and carry what RewriteLatin1Columns reads.
+func TestLatin1RewritesByTable(t *testing.T) {
+	rw := []latin1.Rewrite{
+		{Column: latin1.Column{DB: "d", Table: "t", Column: "a"}, Type: "varchar(5)", From: "latin1_bin", To: "utf8mb4_bin"},
+		{Column: latin1.Column{DB: "d", Table: "t", Column: "b"}, Type: "text", From: "latin1_swedish_ci", To: "utf8mb4_general_ci"},
+		{Column: latin1.Column{DB: "e", Table: "u", Column: "c"}, Type: "char(1)", From: "latin1_general_ci", To: "utf8mb4_general_ci"},
+	}
+	got := latin1Rewrites(rw)
+	if len(got) != 2 || len(got["d"]) != 1 || len(got["e"]) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	dt := got["d"]["t"]
+	if len(dt) != 2 || dt[0] != (schemafile.ColumnRewrite{Column: "a", Type: "varchar(5)", From: "latin1_bin", To: "utf8mb4_bin"}) || dt[1].Column != "b" {
+		t.Errorf("d.t = %+v", dt)
+	}
+	if latin1Rewrites(nil) != nil {
+		t.Error("no rewrites: want nil")
 	}
 }
 

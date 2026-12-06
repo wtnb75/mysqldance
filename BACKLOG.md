@@ -1,32 +1,5 @@
 # Backlog
 
-## B-127 [ready|P3] `--latin1-as-utf8` で `--target mysql` のスキーマを `utf8mb4` に書き換える
-- 依存: B-126
-- 概要: 設計書 14.7 の 3。値を UTF-8 として書くなら、列の宣言も `utf8mb4` にしないと復元で `?` に化ける（14 節の結果）。指定した列の文字セットと照合順序を 14.5 の対応表で書き換える。
-- 仕様:
-  - 決定: 書き換えに対応するのは MySQL 8.0 / 8.4 だけ。ほかの版（5.7 / 5.6 / MariaDB / TiDB、8.1〜8.3、9.x）で `--latin1-as-utf8` と `--target mysql` を組むとエラーにする（`SHOW CREATE TABLE` の列の書式を確かめていない版を黙って通さない。設計書 14.8）。ほかの版への対応は、必要が出てから別項目にする。エラーは出力先に触る前に出す。
-  - 決定: 対応表は設計書 14.5 のとおり。`latin1_swedish_ci` と `latin1_general_ci` は `utf8mb4_general_ci`、`latin1_bin` は `utf8mb4_bin`、それ以外の `latin1` の照合順序はエラー（表・列・照合順序を示す）。テーブルの `DEFAULT CHARSET=latin1` は変えない。
-  - 決定: 指定した列の `DEFAULT` / `COMMENT` / `ENUM`・`SET` のメンバーに非 ASCII があればエラー（`information_schema.COLUMNS` の `COLUMN_DEFAULT` / `COLUMN_COMMENT` / `COLUMN_TYPE` で検出。表・列を示し、値は含めない）。付け替える実装は積まない。
-  - 決定: `SHOW CREATE TABLE` の列の行に句がなくても（引き継いだ列）、`information_schema.COLUMNS` の `COLLATION_NAME` を根拠に `utf8mb4` の句を足す。列の行は `` `列名` `` + 空白 + `COLUMN_TYPE` で始まるものとし、その直後が `CHARACTER SET latin1 COLLATE x`、`COLLATE x`、どちらでもない（句なし）のどれでも、`CHARACTER SET utf8mb4 COLLATE <対応する照合順序>` にする（`COLLATE` は常に書く。8.0 以降の `utf8mb4` の既定は `utf8mb4_0900_ai_ci`）。先頭が一致しない、行の `x` が `COLLATION_NAME` と違う、ほかの形の文字セット・照合順序の句がある場合は、エラーにする。型の後ろ（`DEFAULT`、`COMMENT` など）の文字列は書き換えない。
-  - 決定: 書き換える列を、直接または別の生成列を通して参照する `latin1` の生成列があれば、出力先に触る前にエラーにする（復元で値が警告だけで変わる。設計書 14.8）。参照は `information_schema.COLUMNS.GENERATION_EXPRESSION` の中の `` `列名` `` の検索で判定する（誤検出はエラーになるだけ）。
-  - 決定: 外部キーの対応する列の組のうち、片側だけが書き換わるものがあれば、出力先に触る前にエラーにする（制約名と両側の列を示す）。子の列を書き換えるのに参照先の表がダンプに含まれない（別の DB、除外した表）場合もエラー。子の表を除外した場合は、その外部キーは出力されないので対象外。`--no-data` の表の列は指定の対象でないので、その表と外部キーでつながる列は書き換えられない。
-  - 前提: 拒否は 2 か所にある。`cmd/mysqldance/main.go` のフラグ検査（「`--latin1-as-utf8` with `--target mysql` needs the schema rewrite」）と `internal/dump/dump.go` の `Run`（同じ文言）。前者は版を知らないので外し、版の判定は `Run` の中、`source.Open` の後で `prepareOutDir` の前に置く。`internal/source/dialect.go` の `dialectFor` は 8 以上の全部を `mysql8` にするので、8.0 / 8.4 の判定は版の番号まで見る。サーバーの種類と版の分岐は `internal/source` に置き、`Snapshot` のメソッドで公開する。それぞれのテスト（`TestParseArgsLatin1AsUTF8WithMySQLTargetIsAUsageError`、`TestLatin1AsUTF8WithMySQLTargetIsRefused`）と、`dump.go` の `Latin1AsUTF8` のコメント、`main.go` のヘルプも直す。
-  - 前提: 指定の解決は `internal/dump/dump.go` の `latin1.Resolve(latin1Specs, cat)` が返す `[]latin1.Column`。列の書き換えは `internal/schemafile` に置き、`internal/writer/mysql.go` の `WriteSchema` から呼ぶ。渡すのは `writer.Schema` の専用のフィールドにする（`TableInfo.Columns` に印を付けると `--target sqlite` / `postgres` のスキーマが変わりうる。この 2 つは変えない）。
-  - 前提: 照合順序、非 ASCII、生成列、外部キーの検査は、`MaskCatalog` のカタログ（`CatalogColumn.Collation` / `Generated`、`CatalogTable.ForeignKeys`）を使い、`Run` の `prepareOutDir` の前に行う。`COLUMN_COMMENT` と `GENERATION_EXPRESSION` は今のクエリにないので、`dialect.defColumns` を広げず、専用のクエリを足す。
-  - 前提: 書き換えは列の定義と指定だけで決まり、データに依存しない（設計書 14.6）。指定のないとき、出力は 1 バイトも変わらない。
-  - 前提: 統合テストは `task test:integration`（8.0 / 8.4）。`internal/dump/latin1_test.go` の `latin1UTF8Fixture` の値（設計書 14.2 の表から、UTF-8 として不正な id 4、6、7 を除いたもの）を、句なし・`COLLATE` だけ・句ありの 3 つの形の列に入れる。復元先は `MYSQLDANCE_TEST_RESTORE_DSN` があればそのサーバー、なければ読み元と同じサーバー。`Taskfile.yml` の `test:integration` の 8.0 の実行に `RESTORE_IMAGE: "mysql:8.4"` を足して、8.0 のダンプを 8.4 に復元する。
-  - 前提: 方言を変えるので、`task test:integration:mariadb` / `mysql57` / `mysql56` も流す。このフラグと関係ない既存の失敗（設計書 14.8）は、そのまま報告する。
-- 受け入れ条件:
-  - [ ] 8.0 / 8.4 で、指定した列の宣言が、3 つの形（句なし、`COLLATE` だけ、`CHARACTER SET latin1 COLLATE x`）のどれでも、14.5 の対応表のとおりに書き換わる。対応表にない `latin1` の照合順序はエラー
-  - [ ] `DEFAULT` / `COMMENT` / `ENUM` / `SET` に非 ASCII がある列は、エラーになる（出力先は変わらない）
-  - [ ] 書き換える列を直接または別の生成列を通して参照する `latin1` の生成列があると、エラーになる（出力先は変わらない）
-  - [ ] 片側の列だけが書き換わる外部キーと、書き換える子の列の参照先がダンプに含まれない外部キーは、エラーになる（出力先は変わらない）。両側を指定すると、ダンプして復元できる
-  - [ ] 8.0 / 8.4 以外（5.7 / 5.6 / MariaDB / TiDB、8.1〜8.3、9.x）で、このフラグと `--target mysql` の組み合わせは、出力先に触る前にエラーになる（単体テスト）
-  - [ ] 8.0 / 8.4 の統合テストで、ダンプして 8.4 に復元した指定の列の値（`HEX`）と照合順序（`information_schema`）が正しく、指定していない `latin1` の列はバイト単位で元のまま
-  - [ ] 指定のないとき、出力は 1 バイトも変わらない。`--target sqlite` / `postgres` のスキーマも変わらない
-  - [ ] B-126 が入れた「`--target mysql` との組み合わせはエラー」を、`main.go` と `Run` の両方で外す（版の判定に置き換える）
-  - [ ] README（「The output」の節と `--latin1-as-utf8` の行。照合順序の対応、一意キーの一致の規則と `VARCHAR` の長さの上限が変わりうること、生成列と外部キーのエラー、対応する版）と設計書 14.5 / 14.8 を更新する
-
 ## B-128 [todo|P3] `mysqldance check` に `latin1` の列の UTF-8 の検出（C12）を足す
 - 依存: B-245, B-126
 - 概要: 設計書 13.9 の 5、14.7 の 4。`latin1` の列で非 ASCII を含むものを、14.4 の集計問い合わせで 4 つに分類して報告し、`--latin1-as-utf8` を推奨する。
@@ -728,6 +701,7 @@
 ## B-122 [done|P3] `mysqldance check` の骨組みを作る
 ## B-125 [done|P3] `--latin1-as-utf8` の指定の解析と検証を実装する
 ## B-126 [done|P3] `--latin1-as-utf8` で指定した列をバイト列のまま読んで書く
+## B-127 [done|P3] `--latin1-as-utf8` で `--target mysql` のスキーマを `utf8mb4` に書き換える
 ## B-129 [done|P3] 差分の要約のための、行の比較の部品を作る
 ## B-130 [done|P3] 差分の要約のために、前回のファイルを単位に振り分ける
 ## B-131 [done|P3] 差分の要約を `dump.Run` に組み込む

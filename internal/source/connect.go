@@ -317,6 +317,7 @@ func (s *Snapshot) detectDialect(ctx context.Context) error {
 	if err := s.conn.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
 		return err
 	}
+	s.version = version
 	var err error
 	s.dialect, err = dialectFor(version)
 	return err

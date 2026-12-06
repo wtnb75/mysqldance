@@ -384,8 +384,10 @@ tasks:
   test:integration:
     desc: Run tests against MySQL 8.0 and 8.4 (and PostgreSQL 17) started via Docker
     cmds:
+      # The 8.0 run restores into 8.4 (RESTORE_IMAGE): the tests of --latin1-as-utf8
+      # with --target mysql (B-127) check that a dump of 8.0 restores on 8.4.
       - task: test:integration:one
-        vars: { VERSION: "8.0" }
+        vars: { VERSION: "8.0", RESTORE_IMAGE: "mysql:8.4" }
       - task: test:integration:one
         vars: { VERSION: "8.4" }
 

@@ -63,6 +63,8 @@ type Snapshot struct {
 	conn    *sql.Conn
 	name    string
 	dialect dialect
+	// version is the SELECT VERSION() of the server.
+	version string
 	// locked is true while the global read lock is held; noLock is the NoLock
 	// option. A non-InnoDB table read with neither is an error.
 	locked, noLock bool

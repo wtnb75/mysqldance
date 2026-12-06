@@ -43,6 +43,12 @@ type Schema struct {
 	// put a foreign key between two databases in the file that runs last.
 	ConstraintsFile string
 	Peers           []Schema
+	// Latin1Columns (B-127), by table name, are the columns whose declaration the
+	// MySQL writer makes utf8mb4 (--latin1-as-utf8: their values are written as
+	// UTF-8). Only the MySQL writer reads it; the SQLite and PostgreSQL writers
+	// build their definitions from Defs and need no rewrite. A table or column
+	// that is not in the schema is an error.
+	Latin1Columns map[string][]schemafile.ColumnRewrite
 	// FoldCase is true when the server compares database and table names without
 	// regard to case (lower_case_table_names is not 0).
 	FoldCase bool
