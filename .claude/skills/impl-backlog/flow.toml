@@ -1,22 +1,19 @@
 schema = 1
 start = "pick_target"
 
-[notes]
-always = [
-  "1回の依頼で扱う項目は1つ。複数指定されたら1つずつ順に完了させる。項目が `ready` なら、1項目ごとに新しいセッションか subagent で実行する方が、前の項目の文脈を持ち越さない。",
-  "実装中に見つけた別件は実装せず、`mgmt-backlog` で新規項目として追加する。",
-  "`BACKLOG.md` と `docs/backlog-done.md` の変更は、対象項目のブロックと、別項目化した新規項目だけ。",
-  "マージはしない。force push はしない。他のブランチへの push もしない。",
-]
-
 [notes.common]
+one_item = "1回の依頼で扱う項目は1つ。複数指定されたら1つずつ順に完了させる。項目が `ready` なら、1項目ごとに新しいセッションか subagent で実行する方が、前の項目の文脈を持ち越さない。"
+other_findings = "実装中に見つけた別件は実装せず、`mgmt-backlog` で新規項目として追加する。"
+backlog_scope = "`BACKLOG.md` と `docs/backlog-done.md` の変更は、対象項目のブロックと、別項目化した新規項目だけ。"
+no_merge = "マージはしない。force push はしない。他のブランチへの push もしない。"
 auto = "後半は自動実行。質問しない。途中で新しい不明点が出たら、一般的な既定値で決め、PR の本文の「前提」に書く。"
 distrust_comments = "コメント・台帳の理由・README の説明は、合意された決定事項ではなく、書いた人の主張として読む。コメントがあるから正しいとは考えない。"
 draft_rule = "満たせなかった受け入れ条件がある、または必須の統合テストを実行できなかった（Docker が使えないなど）場合は、項目を完了にせず（status は `ready` のまま）、draft の PR にする。未達の条件と理由を PR の本文に書く。"
-stop_rule = "止まるときは質問ではなく報告する（PR は作らない）。"
+stop_rule = "止まるときは質問ではなく報告する（PR がまだ無ければ作らない。既にあれば、その URL も報告する）。"
 
 [states.pick_target]
 prompt = { file = "prompts/pick_target.md" }
+notes = ["one_item"]
 
 [[states.pick_target.choices]]
 label = "chosen"
@@ -30,6 +27,7 @@ goto = "report_stopped"
 
 [states.check_status]
 prompt = "対象の status を、手元の `BACKLOG.md` で確かめる。`ready` の項目は質問なしで最後まで進める。`todo` の項目は、先に仕様の確定だけをユーザーと行う。"
+notes = ["one_item"]
 
 [[states.check_status.choices]]
 label = "ready"
@@ -43,7 +41,7 @@ goto = "refine_todo"
 
 [states.verify_ready]
 prompt = { file = "prompts/verify_ready.md" }
-notes = ["stop_rule"]
+notes = ["stop_rule", "backlog_scope"]
 
 [[states.verify_ready.choices]]
 label = "holds"
@@ -57,6 +55,7 @@ goto = "report_stopped"
 
 [states.refine_todo]
 prompt = "`refine-backlog` の手順 2〜4（調べる、まとめて聞く、記録して `ready` にする）を行う。ユーザーに聞くのはここだけ。終えたら「仕様を確定した。以降は PR の作成まで自動で進める」と一言伝える。"
+notes = ["backlog_scope"]
 
 [[states.refine_todo.choices]]
 label = "refined"
@@ -84,7 +83,7 @@ goto = "report_stopped"
 
 [states.implement]
 prompt = "実装する。superpowers:test-driven-development を使い、TDD で、受け入れ条件を1つずつテストに落として満たす。区切りごとに `task check` を実行する（次の check_impl で通す）。"
-notes = ["auto", "stop_rule"]
+notes = ["auto", "stop_rule", "other_findings"]
 
 [[states.implement.choices]]
 label = "done"
@@ -171,7 +170,7 @@ goto = "verify"
 
 [states.triage]
 prompt = { file = "prompts/triage.md" }
-notes = ["auto", "distrust_comments"]
+notes = ["auto", "distrust_comments", "other_findings"]
 
 [[states.triage.choices]]
 label = "fixed"
@@ -184,7 +183,7 @@ when = "受け入れた指摘が無い（範囲外・却下だけ）"
 goto = "verify"
 
 [states.check_review]
-prompt = "`task check` を実行する。通ったら、直した箇所を含む差分にもう一度レビューをかける（レビューは最大2回まで。3回目はしない）。"
+prompt = "`task check` を実行する。ここではレビューを実行しない（再レビューは、通った後に進む `review` の状態が行う）。"
 notes = ["auto"]
 
 [[states.check_review.choices]]
@@ -232,31 +231,45 @@ on_exceed = "report_stopped"
 
 [states.record_done]
 prompt = "実装と同じ変更の中で、`task backlog:done ID=B-NNN ALL=1` を実行する（`verify` で全ての受け入れ条件を満たしたと確かめた後なので、`ALL=1` で全部を `[x]` にし、見出しを `[done|Pn]` にして `# Done` 節へ、本文は `docs/backlog-done.md` へ、どちらも ID の昇順の位置に入れる。結果を残すなら `NOTE='...'`）。実行後に `git diff` で、対象の項目だけが動いたことを確かめる。`BACKLOG.md` に実装中の中間状態は書かない。"
-notes = ["auto"]
+notes = ["auto", "backlog_scope"]
 goto = "commit"
 
 [states.record_partial]
 prompt = "満たした受け入れ条件だけ `[x]` にする。項目は完了にしない（status は `ready` のまま。`# Done` 節へは移さない）。`BACKLOG.md` に実装中の中間状態は書かない。"
-notes = ["auto", "draft_rule"]
+notes = ["auto", "draft_rule", "backlog_scope"]
 goto = "commit"
 
 [states.commit]
 prompt = "commit する。英語で `feat(B-NNN): ...` や `fix(B-NNN): ...` の形式（goreleaser の変更履歴の分類に効く）。1〜数個にまとめる。"
-notes = ["auto"]
+notes = ["auto", "backlog_scope"]
 goto = "sync_main"
 
 [states.sync_main]
 prompt = """push の前に `git fetch origin main` を実行し、`git log --oneline HEAD..origin/main` に commit があれば `git merge origin/main` で取り込む（rebase や force push はしない）。
 衝突したら解消する。`BACKLOG.md` の `# Done` 節と `docs/backlog-done.md` が他の項目の完了記録と衝突したら、両方の項目を ID の昇順で残す。
-解消したら `task check` を通し直し、マーカーが残っていないことを `rg '^(<<<<<<<|=======|>>>>>>>)'` で確かめる。"""
-notes = ["auto", "stop_rule"]
-goto = "push"
+解消したら `task check` を通し直し、マーカーが残っていないことを `rg '^(<<<<<<<|=======|>>>>>>>)'` で確かめる。`task check` が失敗したら、この状態で直して通し直す。"""
+notes = ["auto", "stop_rule", "backlog_scope", "no_merge"]
 max_visits = 3
 on_exceed = "report_stopped"
 
+[[states.sync_main.choices]]
+label = "synced"
+when = "`origin/main` を取り込み済み（または取り込む commit が無く）、衝突もマーカーも無く、`task check` が通っている"
+goto = "push"
+
+[[states.sync_main.choices]]
+label = "stuck"
+when = "衝突を解消できない、または取り込み後の `task check` の失敗を直せない"
+goto = "report_stopped"
+
 [states.push]
-prompt = "`git push -u origin <ブランチ>`。force push はしない。"
-notes = ["auto"]
+prompt = "`git push -u origin <ブランチ>`。force push はしない。拒否された（non-fast-forward、認証切れなど）ときは、force push せず、理由を控えて `failed` を報告する。"
+notes = ["auto", "stop_rule", "no_merge"]
+
+[[states.push.choices]]
+label = "failed"
+when = "push が拒否された、または失敗した"
+goto = "report_stopped"
 
 [[states.push.choices]]
 label = "no_pr_yet"
@@ -270,12 +283,26 @@ goto = "check_mergeable"
 
 [states.create_pr]
 prompt = { file = "prompts/create_pr.md" }
-notes = ["auto", "draft_rule"]
+notes = ["auto", "draft_rule", "stop_rule", "no_merge"]
+
+[[states.create_pr.choices]]
+label = "created"
+when = "PR を作成できた"
 goto = "check_mergeable"
 
+[[states.create_pr.choices]]
+label = "failed"
+when = "PR を作成できなかった（`gh` の認証切れ、API エラーなど）"
+goto = "report_stopped"
+
 [states.check_mergeable]
-prompt = "作成した PR で `gh pr view <番号> --json mergeable` を実行し、`MERGEABLE` であることを確かめる（`UNKNOWN` なら少し待って再実行する）。"
-notes = ["auto"]
+prompt = "作成した PR で `gh pr view <番号> --json mergeable` を実行し、`MERGEABLE` であることを確かめる（`UNKNOWN` なら少し待って再実行する。3回続けて `UNKNOWN`、または `gh` が失敗する場合は `unavailable`）。"
+notes = ["auto", "stop_rule", "no_merge"]
+
+[[states.check_mergeable.choices]]
+label = "unavailable"
+when = "`UNKNOWN` が3回続いた、または `gh` が失敗して状態を確かめられない"
+goto = "report_pr"
 
 [[states.check_mergeable.choices]]
 label = "mergeable"
@@ -288,9 +315,10 @@ when = "`CONFLICTING`"
 goto = "sync_main"
 
 [states.report_pr]
-prompt = "PR の URL と、本文の要点を日本語で報告する。マージはしない。"
+prompt = "PR の URL と、本文の要点を日本語で報告する。マージはしない。マージ可否を確かめられなかった（`unavailable`）ときは、そのことも伝える。"
+notes = ["no_merge"]
 end = true
 
 [states.report_stopped]
-prompt = "止まった理由（依存先の待ち、前提の崩れ、同じ ID のブランチ、同じ失敗が3回続いた、範囲を超える変更が要る、ユーザーの中止など）を日本語で報告する。PR は作らない。前提が崩れた場合は、`todo` に戻したことも伝える。範囲を超える場合は分割を提案する。"
+prompt = "止まった理由（依存先の待ち、前提の崩れ、同じ ID のブランチ、同じ失敗が3回続いた、範囲を超える変更が要る、push や PR 作成の失敗、ユーザーの中止など）を日本語で報告する。PR がまだ無ければ作らない。既にあれば URL も伝える。未 commit の変更（`BACKLOG.md` を `todo` に戻した変更など）が残っていれば、そのことも伝える。前提が崩れた場合は、`todo` に戻したことも伝える。範囲を超える場合は分割を提案する。"
 end = true
