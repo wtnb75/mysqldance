@@ -1680,6 +1680,20 @@
   - [x] README の該当節（トリガー等と別の DB 名での復元）を更新し、ビューが対象外であることを書く
 - 結果: Warns once per trigger, routine or event whose statement names the dumped database (MentionsDB in internal/schemafile, MySQL writer). Views are not checked.
 
+## B-157 [done|P3] Cloudflare D1 に復元できる出力（`--target d1`）を設計する
+- 依存: B-076
+- 概要: B-076 の調査（設計書 11 節）で、`--target sqlite` の出力は libSQL にはそのまま通ったが、ローカルの `wrangler` の D1 には、`BEGIN` / `COMMIT` の拒否と、外部キーの常時検査（`PRAGMA foreign_keys=OFF` が効かない）で、そのままでは通らなかった。スキーマとデータを 1 つのファイルにつなぎ、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` を除き、先頭に `PRAGMA defer_foreign_keys=on` を足せば、全行が一致した。これを出力の形として持つかを決める。決める前に、実サービスの D1 の制限（1 文の長さの上限、`wrangler d1 execute --file` の大きさの上限）を確かめる。
+- 仕様:
+  - 決定: 出力の形は `--target d1` を `--target sqlite` とは別に足す案にする（`sqlite` のオプションにはしない）。`sqlite` の writer を基に、スキーマとデータを 1 つのファイルにつなぎ、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` を除き、先頭に `PRAGMA defer_foreign_keys=on` を足す。
+  - 決定: `INSERT` は 1 文を 100,000 バイト未満で区切る。区切りは行の内容だけで決める（差分の局所性。件数や位置で決めない）。1 行だけで 1 文の上限を超える行（`BLOB` など）は、黙って落とさずエラーにする（1 行の上限は 2,000,000 バイト）。
+  - 前提: 上限は Cloudflare のドキュメント（`https://developers.cloudflare.com/d1/platform/limits/`、2026-12-01 に確認）で、1 文 100,000 バイト、1 文字列・`BLOB`・1 行 2,000,000 バイト、`wrangler d1 execute --file` は 5 GiB、1 問い合わせ 30 秒。実サービス（`--remote`）では試さない。これらを設計書に書く。
+  - 前提: コードは変えない。記録は設計書の新しい節（末尾）。11 節の B-076 の記録（`wrangler` のローカルの D1 の結果）を参照する。実装は、案を見てから別項目にする。
+- 受け入れ条件:
+  - [x] 1 文の長さ・ファイルの大きさ・1 行の大きさの上限を、ドキュメントの出典と確認日つきで設計書に記録する
+  - [x] `--target d1` の出力の形（ファイル名、1 ファイルへのつなぎ方、`PRAGMA`、`INSERT` の区切りの規則、上限を超える行のエラー）と、`sqlite` との差を設計書に書く
+  - [x] 実装を別項目に分ける案（writer、`--rows-per-file` との関係、README、`wrangler` での確認）を設計書に書く
+- 結果: 設計書 24 節に D1 の制限（出典・確認日つき）、`--target d1` の出力の形、実装を分ける案を記録した。コードは変えていない。
+
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 - 概要: 本番データを性能試験・再現試験用に持ち出すため、`DB.TABLE.COLUMN` ごとに変換を宣言する YAML のルールファイルを `--mask-rules` で受け取る。salt は環境変数か `--salt-file` から読み（コマンドラインのフラグでは受け取らない。ファイルの権限が緩ければエラー）、出力にもログにも出さない。salt が未設定・空・短い（16 バイト未満）ならエラーにし、既定の salt は持たない。存在しない表・列、型に合わない変換、重複したルールはダンプの前にエラーにする（`--exclude-table` と同じ検証の流儀）。変換そのものは B-166 以降。書式は関数呼び出しの文字列でなく、`use:` と名前付きの引数を持つ構造化した形にする。変換は入れ子にできる（JSON のパスごとに変換を持つ）。全変換に共通するキー（`domain`、`when`、`on_null`、`on_collision`）を許す。知らない変換名・引数名はエラーにする。ファイルに `version` を持たせる。
 - 仕様:
