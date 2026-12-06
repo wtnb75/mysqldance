@@ -420,7 +420,7 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
     - 読み取れること: 速さを決めるのは、1 つの `INSERT` に何行入れるか。**本ツールの既定（約 1000 行で 1 文）なら、10 万行は 1 秒未満（`async_insert=0`）から 7 秒（既定）で取り込める。1 文 1 行（`--rows-per-insert 1`）は約 10 分かかるので、ClickHouse 向けには案内しない。** 既定の `async_insert=1` は、文の数だけ遅くなる（上の 7.3 秒と 0.76 秒の差）。この版の既定は `async_insert=1`、`wait_for_async_insert=1`、`async_insert_busy_timeout_max_ms=200` で、文ごとにバッファの書き出しを待つためと考えられるが、確かめていない（1 文 1 行が遅い理由も調べていない）。これはサーバーの設定なので、ClickHouse 向けの案内を書くなら、復元の注意として書く。
   - 方針（案）: **専用の writer（`--target clickhouse`）を足せる。足す価値があるかは、使う人がいるかによる**。PostgreSQL 向けの writer を基にして、(a) 型を上の表にする（`TINYINT(1)` を `Bool` にせず、`UNSIGNED` を幅を上げずに `UInt` にし、`JSON` と `ENUM` と `CHAR` を `String`、`BIT` を整数にする）、(b) `CREATE TABLE` に `ENGINE = MergeTree ORDER BY ...` を付ける（主キー、またはなければ `tuple()`）、(c) リテラルを ClickHouse の書き方にする（バイナリは `unhex('..')`、`BIT` は整数、文字列は `\Z` を使わず `\x1A` か `char(26)`）、(d) ゼロ日付など入らない値はエラー、`FOREIGN KEY`・`UNIQUE`・二次索引・生成列は出さず警告する、の 4 点。ヘッダーは、`SET` を出さず、`USE` も出さない（`--database` で指定する前提にして、README に書く）。**ClickHouse は分析用で、MySQL の外部キーや一意性を持たないので、「MySQL の DB を丸ごと復元する」用途より、「分析用に取り込む」用途になる**。その用途なら、B-075（CSV / Parquet）の方が、取り込みも速く、型の問題も小さいと考えられるので、B-075 の結果を見てから、実装するかを決める。実装は別項目にする（B-156）。
   - 確認していないこと: ClickHouse 26.10 以外（LTS を含む）、`clickhouse-server` を `amd64` で動かしたとき、複数ノード・`Replicated*` のエンジン、`ENGINE` を `MergeTree` 以外にしたとき（`ReplacingMergeTree` など。重複排除の挙動）、HTTP インターフェース・ドライバ経由の取り込み（`clickhouse-client` だけ）、`--rows-per-file` で分けたファイル、複数の DB を持つ出力、`TIMESTAMP` の範囲の端（`2038-01-19` より後）、`DATETIME(6)` の `DateTime64(6)`、`SMALLINT` / `MEDIUMINT` を実際の表の列として（幅だけ確認）、`DEFAULT` の式と `ON UPDATE`、`FULLTEXT` / `SPATIAL` 索引、ビューの変換、`CHECK` 制約の式の変換、文字コードが `utf8mb4` 以外の列、`NUL` を含む `ENUM` / `SET`、並列の取り込み（複数ファイルを同時に流したときの速さ）、`clickhouse-client` を使わずに `INSERT` を流したときの速さ（HTTP の `async_insert`）。
-- 【差異あり】StarRocks / Apache Doris と MySQL の差異（B-074。確認日: 2026-11-16。StarRocks は `starrocks/allin1-ubuntu:latest`（ダイジェスト `sha256:7f6041f6d537162a2627668565630e3204756f5e85b60944de3acc2d3abd96f8`。`VERSION()` は `8.0.33`、`@@version_comment` は `4.1.7-b81ff9c`）、Doris は `apache/doris:all-in-one-4.1.5`（`VERSION()` は `5.7.99`、`@@version_comment` は `doris version doris-4.1.5-release-917b20be838`）。どちらも FE と BE が 1 コンテナの単体構成で、既定の設定のまま。比較用は `mysql:8.4`（8.4.13）。3 つとも `linux/arm64`、Docker 29.8.2（OrbStack））。コードは変えていない。結論: **現在のバイナリは、どちらにもつないだだけで失敗する（`SET SESSION max_sort_length`）。MySQL 8.4 の出力は、どちらにも 1 つの表も復元できない（`ENGINE=InnoDB` と `DEFAULT CHARSET` が構文エラー）。読み出し元にするにも、どちらも `START TRANSACTION WITH CONSISTENT SNAPSHOT` を受け付けるのにスナップショットにならず（別の接続が足した行が見える）、`FLUSH TABLES WITH READ LOCK` も無いので、一貫性を保てない。Doris は、列の長さを超えた文字列を、エラーにせず切り詰める**。
+- 【差異あり】StarRocks / Apache Doris と MySQL の差異（B-074。確認日: 2026-11-16。StarRocks は `starrocks/allin1-ubuntu:latest`（ダイジェスト `sha256:7f6041f6d537162a2627668565630e3204756f5e85b60944de3acc2d3abd96f8`。`VERSION()` は `8.0.33`、`@@version_comment` は `4.1.7-b81ff9c`）、Doris は `apache/doris:all-in-one-4.1.5`（`VERSION()` は `5.7.99`、`@@version_comment` は `doris version doris-4.1.5-release-917b20be838`）。どちらも FE と BE が 1 コンテナの単体構成で、既定の設定のまま。比較用は `mysql:8.4`（8.4.13）。3 つとも `linux/arm64`、Docker 29.8.2（OrbStack））。コードは変えていない。結論: **現在のバイナリは、どちらにもつないだだけで失敗する（`SET SESSION max_sort_length`）。MySQL 8.4 の出力は、どちらにも 1 つの表も復元できない（`ENGINE=InnoDB` と `DEFAULT CHARSET` が構文エラー）。読み出し元にするにも、どちらも `START TRANSACTION WITH CONSISTENT SNAPSHOT` を受け付けるのにスナップショットにならず（別の接続が足した行が見える）、`FLUSH TABLES WITH READ LOCK` も無いので、一貫性を保てない。Doris は、列の長さを超えた文字列を、エラーにせず切り詰める**。**判断（2026-12-06）: StarRocks と Doris には対応しない**。一貫したスナップショットが取れず（読み出し元にできない）、MySQL の出力も復元できない（復元先にできない）ので、実装の項目は積まない。README の Compatibility の表と対応外の一覧に書いた。
   - 方法: B-070 と同じ流れ。`mysql:8.4` に、生成列・`CHECK`・外部キー・降順と接頭辞のインデックス・`MyISAM`・`BIT` / `BLOB` / `JSON` / `ENUM` / `SET` / `YEAR` / `DATETIME(3)` / `DECIMAL(20,6)`・2 段のビューを持つ DB を作り（`probe`。3 表と 2 ビュー、5 行）、StarRocks と Doris には、同じ意味の DB を、それぞれの書き方で作った（`DUPLICATE KEY` と `UNIQUE KEY`、`DISTRIBUTED BY HASH(id) BUCKETS 1`、`replication_num = 1`。2 表と 2 ビュー、4 行）。`dialect` の全クエリは、`mysql` クライアントで同じ文を 3 つに流して比べた。3 つは同じ Docker のネットワークに置き、`mysql:8.4` のコンテナに `mysqldance` と `mysql` クライアントを入れて、そこからつないだ。`dialectFor` を変えた一時的なバイナリ（`go build -overlay`。リポジトリには入れていない）で、通らない文を 1 つずつ外して、次に何が失敗するかを確かめた。復元は、`mysql --force` で、ファイル名順に 1 ファイルずつ流した（`--force` なしでの挙動は確かめていない）。調べるためのスクリプトは、リポジトリに入れていない。
   - 現状の挙動（確認済み。`--ssl-mode disabled`）: 認証と接続は通る。StarRocks は主版 8 なので `mysql8`、Doris は `5.7.99` なので `mysql57` に振られ、どちらも拒否されない。そのあとのセッション設定の最初の `SET SESSION max_sort_length = 8388608` が、StarRocks は `Error 1193: Unknown system variable`、Doris は `Error 1105: ... Unknown system variable` で失敗して終わる。`sql_mode`、`sql_quote_show_create`、`time_zone`、`NAMES`、`TRANSACTION ISOLATION LEVEL REPEATABLE READ` は、どちらも通る（値が実際に効くかは見ていない）。StarRocks は `show_create_table_verbosity` も未知（`mysql8` の場合だけ使う）。
   - 失敗の連鎖（その文を外した一時的なバイナリで確認済み。どちらも `--no-lock` が必要）: (1) 表のエンジンが `StarRocks` / `Doris` で InnoDB ではないので、`--no-lock` なしでは `FLUSH TABLES WITH READ LOCK` の経路に入り、その前の `SET SESSION lock_wait_timeout` が未知の変数で失敗する。`--no-lock` では「its data is not covered by the consistent snapshot」の警告が表ごとに出る。(2) **StarRocks だけ**: `START TRANSACTION WITH CONSISTENT SNAPSHOT` のあとの最初の問い合わせが `Error 5305 (25P01): Explicit transaction only support begin/commit/rollback/insert/update/delete/set/select/show statements` で失敗する。`mysql` クライアントで、トランザクションの中の `EXECUTE`（プリペアドステートメント）が同じエラーになることを確かめた（`SELECT` / `SHOW` は通る）ので、本ツールの `?` つきの問い合わせ（Go のドライバがプリペアドステートメントで送る）が原因と考えられるが、ドライバの送信までは見ていない。(3) **StarRocks だけ**: トランザクションを張らない一時的なバイナリでは、`information_schema.VIEW_TABLE_USAGE` が無く（`Error 5502: Unknown table`）、`mysql8` の `viewDeps` が失敗する。`viewDefinitions` に替えると通る。(4) Doris は、`max_sort_length` を外し `--no-lock` を付ければ、そのまま最後まで通る（`mysql57` の `viewDefinitions` と `mysql57ColumnDefault` で）。StarRocks も、(2)(3) を外せば最後まで通った。
@@ -1069,7 +1069,7 @@ FROM b081.t WHERE s <> CONVERT(s USING ascii)
 
 #### 14.9.4 指定の形（`SPEC` の拡張）
 
-**【案】指定に文字コードを付ける。** 14.3 の `--latin1-as-utf8 SPEC` を、`--latin1-as SPEC=ENC` に一般化する。`ENC` は `utf8`、`cp932`、`eucjp`。`--latin1-as-utf8 SPEC` は `--latin1-as SPEC=utf8` の別名として残す（B-081 の案を変えない）。
+**【案。実装は B-260 に積んだ】指定に文字コードを付ける。** 14.3 の `--latin1-as-utf8 SPEC` を、`--latin1-as SPEC=ENC` に一般化する。`ENC` は `utf8`、`cp932`、`eucjp`。`--latin1-as-utf8 SPEC` は `--latin1-as SPEC=utf8` の別名として残す（B-081 の案を変えない）。
 
 - `SPEC` の形（`DB.TABLE.COLUMN`、各部分に `*`、繰り返し可）と、一致なし・`latin1` 以外の列へのエラーは、14.3 と同じ。同じ列に別の `ENC` が重なって指定されたら、エラーにする。`ENC` は最後の `=` で分ける。表や列の名前に `.` や `=` が入るときの指定の形は、14.3 と同じく**未決**（実装の項目で決める）。
 - 読みは `CAST(col AS BINARY)` と、`ENC` に応じた Go の復号。復号できない値は、表、列、行のキーを示してエラーにする。`U+FFFD` と `U+0080`〜`U+009F` が出た場合に加えて、`cp932` の外字（14.9.2）もエラーにする。値ごとに「だめならそのまま」とはしない（14.3）。
@@ -2085,3 +2085,68 @@ InnoDB の表 `inno` と MyISAM の表 `myi` を作り、同じ列の主キー�
 - 各条件 1 回の測定のため、ばらつきは見ていない（10% の失敗で `--jobs 2`、InnoDB だけの 8.14 s と、`--jobs 1`、MyISAM ありの 9.46 s の差には意味がないかもしれない）。
 - 23.4 の B と C の時間。取り消された接続での `Snapshot.Close` の挙動。
 - 実機の確認に使ったテスト（`dump.Run` を呼び、`Options.Writer` を包む）はリポジトリに入れていない（コードを変えない項目のため）。再現は、`b145.big` を `INSERT ... SELECT` で 3,000 万行にし、`Options.Writer` を包んで `big` の N 行目の `Write` で失敗を返し、`Run` が戻るまでと、別接続の `INSERT` が終わるまでを測る。
+
+## 24. Cloudflare D1 向けの出力（`--target d1`）の設計案（B-157）
+
+確認日: 2026-12-06。コードは変えていない。11 節の B-076 の記録で、`--target sqlite` の出力は、ローカルの `wrangler` の D1 には、`BEGIN` / `COMMIT` の拒否と外部キーの常時検査でそのままでは通らず、1 つのファイルにつなぎ、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` を除き、先頭に `PRAGMA defer_foreign_keys=on` を足せば全行が一致した。これを出力の形として持つ案をここで決める。**決めた形は `--target d1` を `sqlite` とは別に足す**（24.2）。実装は 24.4 の別項目に分ける。
+
+### 24.1 D1 の制限（出典と確認日）
+
+Cloudflare のドキュメントによる。確認日は 2026-12-01 と 2026-12-06（値は同じ）。**実サービス（`--remote`）では試していない**。
+
+| 制限 | 値 | 出典 |
+| --- | --- | --- |
+| 1 文の長さ | 100,000 バイト | `https://developers.cloudflare.com/d1/platform/limits/` |
+| 1 つの文字列・`BLOB`・1 行の大きさ | 2,000,000 バイト | 同上 |
+| `wrangler d1 execute --file` のファイルの大きさ | 5 GB（限界の表）、5 GiB（取り込みのページ。R2 のアップロード上限と同じ。超えるときは分ける） | 同上、`https://developers.cloudflare.com/d1/best-practices/import-export-data/` |
+| 1 問い合わせの時間 | 30 秒（バッチ全体にかかる） | 限界の表 |
+| 1 つのデータベースの大きさ | 10 GB（Workers Paid。増やせない）、500 MB（Free） | 同上 |
+| 1 問い合わせの束縛パラメータ | 100 | 同上（出力はリテラルを使うので関係しない） |
+
+- トランザクション: `https://developers.cloudflare.com/d1/sql-api/sql-statements/` は、Worker とその REST API で `BEGIN`、`COMMIT` などを拒否すると書く。`wrangler d1 execute --file` が拒否するかはこのページに無い（B-076 の実測では、ローカルの `wrangler` が拒否した）。
+- 外部キー: 同ページは `PRAGMA foreign_keys` を使えるとし、外部キーのページ（`https://developers.cloudflare.com/d1/sql-api/foreign-keys/`）は、既定で検査され、問い合わせや移行の中では変えられないと書く。**2 つの記述は食い違う**（B-076 の実測は後者と合う）。`PRAGMA defer_foreign_keys` は、現在のトランザクションの終わりまで検査を遅らせ、終わりまでに直らなければ `FOREIGN KEY constraint failed` になる。
+- ドキュメントの本文はモデルによる要約を通して読んだ。実装の項目で、原文を見直す。
+
+### 24.2 出力の形
+
+| 項目 | `--target sqlite` | `--target d1`（案） |
+| --- | --- | --- |
+| ファイル | `<db>.00-schema.sql`、`<db>.10-data.<table>.sql` | データベースごとに `<db>.d1.sql` の 1 つ |
+| 内容の順 | ファイル名の順に流す | 先頭に `PRAGMA defer_foreign_keys=on;`、スキーマ（`sqlite` と同じ `CREATE TABLE` / `CREATE INDEX` / `CREATE VIEW`）、表ごとの `INSERT`（表名の順） |
+| `PRAGMA foreign_keys=OFF;` | 各ファイルの先頭 | 出さない |
+| `BEGIN;` / `COMMIT;` | データファイルごと | 出さない |
+| `INSERT` の区切り | 行の内容のハッシュ、`--rows-per-insert`、`--max-insert-bytes`（既定 1,048,576。1 文が上限に達した行の後で切る） | ハッシュ、`--rows-per-insert` は同じ。**1 文を 100,000 バイト未満にする**（下記） |
+| 1 つの表を複数ファイルに分ける（`--rows-per-file`） | 分ける | **使えない（usage エラー）**。1 ファイル 1 回の実行に収めるため（下記） |
+
+- **ファイルは 1 つ**。B-076 で通ったのは、全体を 1 回で流す形だけだった。ファイルを 1 つずつ流すと、遅延させた外部キーの検査が実行をまたいで残り、`internal error` になった（理由は確かめていない）。1 つにすると、循環した外部キーも入る。名前は、サフィックスで `sqlite` の出力と区別する。`<db>.00-schema.sql` / `<db>.10-data.*.sql` と同じディレクトリに置いても名前が衝突しないが、前回の出力に別の `--target` のファイルが残るときの古いファイルの削除は、実装で `README.md` の「Failure handling」と合わせて確かめる。
+- **`INSERT` は 1 文を 100,000 バイト未満にする**。今の区切りは、1 文が `MaxInsertBytes` に達した行の**後**で切るので、1 文は上限を最大 1 行ぶん超える。D1 では、**超えそうな行の前**で切る（この文の長さ = `INSERT INTO ... VALUES\n` + 行の本文 + 区切りの `,\n` / `;\n`。1 行足すと 99,999 バイトを超えるときは、その行から新しい文にする）。切る位置は、行の内容と、前の切れ目からのバイト数だけで決まる（位置や件数では決めない。今の `MaxInsertBytes` と同じ性質）。このため、1 つの行が変わると、次のハッシュによる切れ目まで、上限による切れ目の位置がずれうる。切れ目が変わるのは区切りの `,` / `;` の行だけなので、差分は今と同じ桁に収まると見るが、**測っていない**。
+- **1 行だけで 1 文の上限を超える行**（`INSERT` の頭と 1 行で 100,000 バイト以上。`BLOB` は 16 進にするので、元の約 2 倍になる）は、**黙って落とさずエラー**にする。メッセージは、表、列ではなく行のキー（`--replace-unmappable` のエラーと同じ。値のバイトは出さない）と、上限を書く。1 行 2,000,000 バイトの上限は、1 文の上限より大きいので、この行は 1 行だけの `INSERT` でも通らない。どうしても要るときは、`--no-data-table` や `--exclude-table` で表を外すか、マスクで列を変える。D1 の側では、`UPDATE` で値を継ぎ足す別の道があるが、この出力の範囲外。
+- **`--rows-per-file`** は、`--target d1` では usage エラーにする（無視はしない）。分けるとファイルごとに別の実行になり、遅延させた検査が通らない。1 ファイルが 5 GiB を超える（表の合計が大きい）ときは、実行の前にエラーにせず、**ログで警告する**（D1 の上限は 10 GB のデータベースの大きさのほうが先に効くので、5 GiB を超える出力は、そもそも復元できない可能性が高い）。
+- スキーマの変換（型、外部キー、`CHECK`、ビューの許可リスト、警告）は `sqlite` と同じ writer を使い、同じ警告を出す。D1 が `sqlite` と違う SQLite の版・機能を持つ点（`CHECK` の関数、`PRAGMA` の許可など）は、B-076 では 9 表・2 ビューでしか試していないので、**同じとは言えない**。
+- 復元: `wrangler d1 execute <DB> --file <db>.d1.sql`（`--local` で確かめる）。出力の決定性は、`sqlite` と同じく、同じデータなら全バイトが一致する（時刻・乱数・マップの順を混ぜない）。
+
+### 24.3 案の比較
+
+| 案 | 内容 | 採否 |
+| --- | --- | --- |
+| A: `--target d1` を足す | `sqlite` の writer を基に、24.2 の形にする | **採る**。`sqlite` の復元の保証（`sqlite3`、`modernc`）を変えない |
+| B: `sqlite` のオプション（`--sqlite-flavor d1` など） | 既存の出力の形を切り替える | 採らない。`sqlite` のファイル名・構成・`PRAGMA` が変わりうる。README の「Compatibility」の列も分けにくい |
+| C: 今の出力を、復元する側で直す（`cat` と `grep -v`） | 利用者が B-076 の手順をする | 採らない。上限を超える `INSERT` は後から直せない。手順を README に書くだけでは決定性・上限の検査を持てない |
+
+### 24.4 実装を分ける案
+
+実装は、案 A で次の 5 つに分ける。1〜4 は B-258（`--target d1` の実装。大きければ `refine-backlog` で分ける）、5 は B-259（B-258 に依存）に積んだ。
+
+1. **writer**: `--target d1` の writer（`SQLite` を基にし、`PRAGMA` / `BEGIN` / `COMMIT` を除く）。1 文を 100,000 バイト未満にする区切り（`datafile` の変更。`sqlite` と `mysql` の出力は 1 バイトも変えない）。1 行で上限を超える行のエラー。単体テストは、区切りの境界（99,999 / 100,000 バイト）、1 行で超える行、`--rows-per-file` のエラー、決定性。
+2. **1 ファイルへのつなぎ**: `dump` は今、データファイルごとに一時ファイルを書き、最後に差し替える。1 ファイルにするには、(a) 表ごとの一時ファイルを、コミットの前に表名の順につなぐ、(b) `--jobs` のときに表の順序を固定して直列に書く、のどちらかが要る。**(a) を勧める**（`--jobs` の並列を保てる）。つなぎ方、古いファイルの削除、失敗時のファイルの扱いは `README.md` の「Failure handling」と合わせる。
+3. **`--rows-per-file` との関係**: usage エラー、`--max-insert-bytes` が 100,000 より大きいときの扱い（小さいほうを採るか、エラーにするか。**案は小さいほう**）をテストと README に書く。
+4. **README**: 「D1 output」節（24.2 の形、制限、`wrangler` での復元）、`--target` の説明、Compatibility の表（D1 の行を `--target d1` に。**テストか設計書 11 節の記録の裏が取れたマスだけ「Tested」にする**）、「Failure handling」。
+5. **`wrangler` での確認**: `task test:integration:d1`（`wrangler` をローカルで動かす。Node.js 22.12 以上。リポジトリには依存を足さず、`pnpm dlx` を使う）。11 節の `sample_main` に加え、**100,000 バイトに近い `INSERT`、複数の `INSERT` に分かれる表、循環した外部キー**を流し、全行を `sqlite3` の復元と突き合わせる。実サービス（`--remote`）の確認は、アカウントが要るので、利用者の手元での確認とする。
+
+### 24.5 確認していないこと
+
+- **実サービスの D1**（`--remote`）。ローカルの `wrangler` は実装が別で、上限と拒否する文が同じとは限らない。ローカルの `wrangler` で 100,000 バイト近い `INSERT` を流したことはない。
+- `wrangler d1 execute --file` の 5 GB（5 GiB）と 30 秒の関係（大きい 1 ファイルを 1 回で流して、30 秒に収まるか。ドキュメントの「バッチ全体」の意味）。
+- `PRAGMA foreign_keys` についてのドキュメントの食い違い（24.1）。`defer_foreign_keys` が、**1 回の `wrangler d1 execute --file` を 1 つのトランザクションとして扱う**ことは、B-076 の結果（全行一致）から推測しているだけで、ドキュメントで確かめていない。
+- 上限による切れ目で、差分の局所性がどれだけ変わるか（24.2）。
+- 実機の確認に使うスクリプト（11 節の B-076 と同じく）はリポジトリに入れていない。

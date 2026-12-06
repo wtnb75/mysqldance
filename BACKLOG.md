@@ -17,19 +17,6 @@
 - 依存: B-075, B-256
 - 概要: B-073 の調査（設計書 11 節）で、`--target mysql` の出力は、型を直し、`0x...` を `unhex('...')` にすれば ClickHouse に入り、値も一致した。ただし ClickHouse は、範囲を超えた整数（`Int64` に `18446744073709551615` で `-1`）、`Bool` の `2`、ゼロ日付、`\Z` を、エラーにせず別の値にする。専用の writer を足すかを、B-075（CSV / Parquet）の結果を見て決める。足す場合の変更点は設計書の方針（案）の (a)〜(d)。
 
-## B-157 [ready|P3] Cloudflare D1 に復元できる出力（`--target d1`）を設計する
-- 依存: B-076
-- 概要: B-076 の調査（設計書 11 節）で、`--target sqlite` の出力は libSQL にはそのまま通ったが、ローカルの `wrangler` の D1 には、`BEGIN` / `COMMIT` の拒否と、外部キーの常時検査（`PRAGMA foreign_keys=OFF` が効かない）で、そのままでは通らなかった。スキーマとデータを 1 つのファイルにつなぎ、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` を除き、先頭に `PRAGMA defer_foreign_keys=on` を足せば、全行が一致した。これを出力の形として持つかを決める。決める前に、実サービスの D1 の制限（1 文の長さの上限、`wrangler d1 execute --file` の大きさの上限）を確かめる。
-- 仕様:
-  - 決定: 出力の形は `--target d1` を `--target sqlite` とは別に足す案にする（`sqlite` のオプションにはしない）。`sqlite` の writer を基に、スキーマとデータを 1 つのファイルにつなぎ、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` を除き、先頭に `PRAGMA defer_foreign_keys=on` を足す。
-  - 決定: `INSERT` は 1 文を 100,000 バイト未満で区切る。区切りは行の内容だけで決める（差分の局所性。件数や位置で決めない）。1 行だけで 1 文の上限を超える行（`BLOB` など）は、黙って落とさずエラーにする（1 行の上限は 2,000,000 バイト）。
-  - 前提: 上限は Cloudflare のドキュメント（`https://developers.cloudflare.com/d1/platform/limits/`、2026-12-01 に確認）で、1 文 100,000 バイト、1 文字列・`BLOB`・1 行 2,000,000 バイト、`wrangler d1 execute --file` は 5 GiB、1 問い合わせ 30 秒。実サービス（`--remote`）では試さない。これらを設計書に書く。
-  - 前提: コードは変えない。記録は設計書の新しい節（末尾）。11 節の B-076 の記録（`wrangler` のローカルの D1 の結果）を参照する。実装は、案を見てから別項目にする。
-- 受け入れ条件:
-  - [ ] 1 文の長さ・ファイルの大きさ・1 行の大きさの上限を、ドキュメントの出典と確認日つきで設計書に記録する
-  - [ ] `--target d1` の出力の形（ファイル名、1 ファイルへのつなぎ方、`PRAGMA`、`INSERT` の区切りの規則、上限を超える行のエラー）と、`sqlite` との差を設計書に書く
-  - [ ] 実装を別項目に分ける案（writer、`--rows-per-file` との関係、README、`wrangler` での確認）を設計書に書く
-
 ## B-158 [ready|P3] MySQL 5.5.3 以降に対応する
 - 依存: B-080
 - 概要: B-080 の調査結果（設計書 11 節）に基づき、`dialectFor` の拒否を 5.5 まで緩め、5.5 は 5.7 向けの `dialect`（`mysql57`）をそのまま使う（B-095 と同じ形）。`dialect` の中身は変えない。確認した版は 5.5.62 だけで、5.5.3 より前は `utf8mb4` がなく実機もないので、対応せず拒否のままにする。5.5.62 は TLS 1.0 までなので、暗号化してつなぐ手段は B-082 の結論による。
@@ -566,6 +553,31 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。`--format` と `--target` の関係、`schema.json` の形、型の欠落のない表し方（16.4）、1 PR に収まる分け方を決める
 
+## B-258 [todo|P3] Cloudflare D1 向けの出力（`--target d1`）を実装する
+- 依存: B-157
+- 概要: 設計書 24 節の案（24.2、24.4 の 1〜4）のとおり、`--target d1` を足す。`<db>.d1.sql` の 1 ファイル、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` なし、先頭に `PRAGMA defer_foreign_keys=on`、`INSERT` は 1 文 100,000 バイト未満（超えそうな行の前で切る）、1 行で超える行はエラー、`--rows-per-file` は usage エラー。`sqlite` と `mysql` の出力は 1 バイトも変えない。大きい場合は分ける。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。24.4 の 2（つなぎ方 (a) / (b)、古いファイルの削除、失敗時のファイル）と 3（`--max-insert-bytes` が 100,000 より大きいとき）、1 PR に収まる分け方を決める
+  - [ ] 区切りの境界（99,999 / 100,000 バイト）、1 行で超える行のエラー、`--rows-per-file` のエラー、決定性を単体テストで確かめる
+  - [ ] `README.md` に「D1 output」節を書き、`--target` の説明と「Failure handling」を合わせる
+
+## B-259 [todo|P3] Cloudflare D1 向けの出力を、ローカルの `wrangler` で復元して確かめる
+- 依存: B-258
+- 概要: 設計書 24.4 の 5。`task test:integration:d1` で、`--target d1` の出力をローカルの `wrangler` の D1 に流し、全行を `sqlite3` の復元と突き合わせる。通ったマスだけ、README の Compatibility の表を「Tested」にする。実サービス（`--remote`）は試さない。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。`wrangler` と Node.js の版、リポジトリに依存を足さない呼び出し方（`pnpm dlx`）、タスクの条件を決める
+  - [ ] `sample_main` に加え、100,000 バイトに近い `INSERT`、複数の `INSERT` に分かれる表、循環した外部キーを流し、全行が `sqlite3` の復元と一致する
+  - [ ] README の Compatibility の表の D1 の行を、確かめた範囲で更新する
+
+## B-260 [todo|P3] `--latin1-as SPEC=ENC` で、`latin1` の列に入った `cp932` / `EUC-JP` を UTF-8 として出力する
+- 依存: B-127
+- 概要: 設計書 14.9.4 の案。`--latin1-as-utf8 SPEC` を `--latin1-as SPEC=ENC`（`ENC` は `utf8`、`cp932`、`eucjp`）に一般化し、`--latin1-as-utf8 SPEC` は `SPEC=utf8` の別名として残す。読みは `CAST(col AS BINARY)` と `golang.org/x/text` の復号で、復号できない値（`U+FFFD`、`U+0080`〜`U+009F`、`cp932` の外字）は表・列・行のキーを示してエラーにする。スキーマの書き換えは B-127 と同じ。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。名前に `.` や `=` を含む指定の形、`golang.org/x/text` を直接の依存にすること、1 PR に収まる分け方を決める
+  - [ ] `SPEC=ENC` の解析（同じ列に別の `ENC` が重なったらエラー）と、`cp932` / `EUC-JP` の復号を、単体テストと MySQL 8.4 の統合テストで確かめる（`sqlite` / `postgres` / `mysql` の各 `--target`）
+  - [ ] `--latin1-as-utf8` だけを指定した実行の出力は変わらない
+  - [ ] `README.md` に `--latin1-as` と、`EUC-JP` の表がサーバーの `ujis` と違う点（14.9.2）を書く
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
@@ -710,6 +722,7 @@
 ## B-152 [done|P2] MariaDB で DB 名つきで作ったトリガーの出力から DB 名を取り除く
 ## B-153 [done|P2] MariaDB の統合テストの前提を MariaDB に合わせて直す
 ## B-154 [done|P3] トリガー・ルーチン・イベントの本体にある DB 名の修飾を警告する
+## B-157 [done|P3] Cloudflare D1 に復元できる出力（`--target d1`）を設計する
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 ## B-166 [done|P2] マスク: 読んだ行を書き出す前に変換する仕組みと、固定値・NULL 化の変換
 ## B-167 [done|P2] マスク: 長さと文字種を保つ決定的な変換（`hash_keep_shape`）
