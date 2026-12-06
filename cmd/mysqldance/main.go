@@ -94,7 +94,8 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	if len(args) > 0 && args[0] == subcommandCheck {
 		return runCheck(args[1:], getenv, stdout, stderr)
 	}
-	opt, err := parseArgsTo(args, getenv, stderr)
+	var sumCfg summaryConfig
+	opt, err := parseArgsInto(args, getenv, stderr, &sumCfg)
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
@@ -111,11 +112,33 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	ctx, stop := notifyContext(context.Background())
 	defer stop()
-	if err := dump.Run(ctx, opt); err != nil {
-		logRunError(opt.Log, err)
+	// Without --summary Options.Summary stays nil: nothing is compared and
+	// nothing is written to standard output.
+	var sumOut *summaryOut
+	if sumCfg.enabled {
+		sumOut = &summaryOut{w: stdout, format: sumCfg.format}
+		opt.Summary = sumOut.print
+	}
+	if sumOut != nil {
+		// A write to a pipe whose reader has gone would kill the process with
+		// SIGPIPE, before the dump is judged. Caught, it is an error of the write,
+		// which summaryOut keeps and finishRun reports. Notify, not Ignore: an
+		// ignored signal stays ignored in the git processes this run starts.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	}
+	return finishRun(opt.Log, dump.Run(ctx, opt), sumOut)
+}
+
+// finishRun logs the result of dump.Run and returns the exit code. A summary
+// that could not be written is reported on every path that called the callback,
+// including a Run that failed after it (--strict-rules, the git step).
+func finishRun(log *slog.Logger, runErr error, s *summaryOut) int {
+	if runErr != nil {
+		logRunError(log, runErr)
+		summaryExit(log, s)
 		return 1
 	}
-	return 0
+	return summaryExit(log, s)
 }
 
 // logRunError reports the error of dump.Run through the logger, so --log-format
@@ -155,7 +178,7 @@ func notifyContext(parent context.Context) (context.Context, context.CancelFunc)
 }
 
 // newLogger returns a logger that writes to w (standard error), so that
-// standard output stays free of anything but --version.
+// standard output stays free of anything but --version and --summary.
 func newLogger(w io.Writer, level, format string) (*slog.Logger, error) {
 	var lv slog.Level
 	switch level {
@@ -253,6 +276,12 @@ func parseArgs(args []string, getenv func(string) string) (dump.Options, error) 
 }
 
 func parseArgsTo(args []string, getenv func(string) string, stderr io.Writer) (dump.Options, error) {
+	return parseArgsInto(args, getenv, stderr, &summaryConfig{})
+}
+
+// parseArgsInto is parseArgsTo that also reports in sum whether --summary was
+// given. Options.Summary stays unset: run owns standard output and sets it.
+func parseArgsInto(args []string, getenv func(string) string, stderr io.Writer, sum *summaryConfig) (dump.Options, error) {
 	fs := flag.NewFlagSet("mysqldance", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
@@ -419,6 +448,15 @@ server would run into, without dumping). They count only as the first argument.
                              branches are sent with force and those deleted in
                              this run are deleted from the remote too. Needs
                              --git-commit
+      --summary              after the dump is in place, print on standard output
+                             how it differs from the files it replaced: one
+                             line of totals, then a line for each unit (schema,
+                             a table's data, ...) that changed. The earlier
+                             files are read, which costs time. The exit code
+                             does not depend on the differences
+      --summary-format FORMAT
+                             table (default) or json (JSON Lines: a line for each
+                             unit, then a total). Needs --summary
       --log-level LEVEL      debug, info, warn or error (default info). Logs go
                              to standard error
       --log-format FORMAT    text or json (default text)
@@ -446,6 +484,8 @@ server would run into, without dumping). They count only as the first argument.
 		connectTimeout, readTimeout                            time.Duration
 		progressInterval                                       time.Duration
 		progressMode                                           string
+		summaryOn                                              bool
+		summaryFormat                                          string
 	)
 	fs.StringVar(&host, "h", "127.0.0.1", "")
 	fs.StringVar(&host, "host", "127.0.0.1", "")
@@ -493,6 +533,8 @@ server would run into, without dumping). They count only as the first argument.
 	fs.StringVar(&logLevel, "log-level", "info", "")
 	fs.StringVar(&logFormat, "log-format", "text", "")
 	fs.BoolVar(&showVersion, "version", false, "")
+	fs.BoolVar(&summaryOn, "summary", false, "")
+	fs.StringVar(&summaryFormat, "summary-format", summaryTable, "")
 	fs.StringVar(&fileMode, "file-mode", "", "")
 	fs.StringVar(&dirMode, "dir-mode", "", "")
 	fs.StringVar(&sortMemory, "sort-memory", "", "")
@@ -520,10 +562,11 @@ server would run into, without dumping). They count only as the first argument.
 	}
 	// 0 is a value the user can give, and an invalid one, so "not given" is told
 	// from it by visiting the flags that were set.
-	keepDailyGiven, keepWeeklyGiven := false, false
+	keepDailyGiven, keepWeeklyGiven, summaryFormatGiven := false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		keepDailyGiven = keepDailyGiven || f.Name == "keep-daily"
 		keepWeeklyGiven = keepWeeklyGiven || f.Name == "keep-weekly"
+		summaryFormatGiven = summaryFormatGiven || f.Name == "summary-format"
 	})
 	usage := func(format string, a ...any) (dump.Options, error) {
 		_, _ = fmt.Fprintf(stderr, "mysqldance: "+format+"\n", a...)
@@ -566,6 +609,11 @@ server would run into, without dumping). They count only as the first argument.
 		return usage("--keep-weekly needs --git-commit")
 	case keepWeeklyGiven && keepWeekly < 1:
 		return usage("--keep-weekly must be 1 or more, not %d", keepWeekly)
+	case summaryFormatGiven && !summaryOn:
+		// Silently ignoring it would look like a summary that never came.
+		return usage("--summary-format needs --summary")
+	case summaryFormatGiven && summaryFormat != summaryTable && summaryFormat != summaryJSON:
+		return usage("--summary-format must be %s or %s, not %q", summaryTable, summaryJSON, summaryFormat)
 	case len(pgSchemas) > 0 && target != targetPostgres:
 		return usage("--pg-schema applies to --target %s only", targetPostgres)
 	case rowsPerInsert == 0 || rowsPerInsert > math.MaxUint32:
@@ -728,6 +776,9 @@ server would run into, without dumping). They count only as the first argument.
 			}
 			opt.MaskSalt = &salt
 		}
+	}
+	if summaryOn {
+		*sum = summaryConfig{enabled: true, format: summaryFormat}
 	}
 	opt.Source.Host, opt.Source.Port, opt.Source.Socket, opt.Source.User = host, port, socket, user
 	opt.Source.SSLMode, opt.Source.SSLCA = sslMode, sslCA
