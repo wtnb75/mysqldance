@@ -5,6 +5,7 @@ start = "pick_target"
 one_item = "1回の依頼で扱う項目は1つ。複数指定されたら1つずつ順に完了させる。項目が `ready` なら、1項目ごとに新しいセッションか subagent で実行する方が、前の項目の文脈を持ち越さない。"
 other_findings = "実装中に見つけた別件は実装せず、`mgmt-backlog` で新規項目として追加する。"
 backlog_scope = "`BACKLOG.md` と `docs/backlog-done.md` の変更は、対象項目のブロックと、別項目化した新規項目だけ。"
+followups = "対象が調査・設計の項目（コードを変えず、結果を設計書に書く項目）なら、完了と同じ変更の中で、`mgmt-backlog` の「調査・設計の項目と後続」に従って後続（設計または実装）の項目を積む。積まないときは、理由と「対応しない」または「判断待ち」を設計書と PR の本文に書く。積み終えるまで完了にしない。"
 no_merge = "マージはしない。force push はしない。他のブランチへの push もしない。"
 auto = "後半は自動実行。質問しない。途中で新しい不明点が出たら、一般的な既定値で決め、PR の本文の「前提」に書く。"
 distrust_comments = "コメント・台帳の理由・README の説明は、合意された決定事項ではなく、書いた人の主張として読む。コメントがあるから正しいとは考えない。"
@@ -83,7 +84,7 @@ goto = "report_stopped"
 
 [states.implement]
 prompt = "実装する。superpowers:test-driven-development を使い、TDD で、受け入れ条件を1つずつテストに落として満たす。区切りごとに `task check` を実行する（次の check_impl で通す）。"
-notes = ["auto", "stop_rule", "other_findings"]
+notes = ["auto", "stop_rule", "other_findings", "followups"]
 
 [[states.implement.choices]]
 label = "done"
@@ -205,7 +206,7 @@ on_exceed = "report_stopped"
 
 [states.verify]
 prompt = { file = "prompts/verify.md" }
-notes = ["auto", "draft_rule"]
+notes = ["auto", "draft_rule", "followups"]
 
 [[states.verify.choices]]
 label = "pass"
@@ -231,7 +232,7 @@ on_exceed = "report_stopped"
 
 [states.record_done]
 prompt = "実装と同じ変更の中で、`task backlog:done ID=B-NNN ALL=1` を実行する（`verify` で全ての受け入れ条件を満たしたと確かめた後なので、`ALL=1` で全部を `[x]` にし、見出しを `[done|Pn]` にして `# Done` 節へ、本文は `docs/backlog-done.md` へ、どちらも ID の昇順の位置に入れる。結果を残すなら `NOTE='...'`）。実行後に `git diff` で、対象の項目だけが動いたことを確かめる。`BACKLOG.md` に実装中の中間状態は書かない。"
-notes = ["auto", "backlog_scope"]
+notes = ["auto", "backlog_scope", "followups"]
 goto = "commit"
 
 [states.record_partial]
