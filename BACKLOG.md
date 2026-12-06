@@ -553,6 +553,22 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`）。`--format` と `--target` の関係、`schema.json` の形、型の欠落のない表し方（16.4）、1 PR に収まる分け方を決める
 
+## B-258 [todo|P3] Cloudflare D1 向けの出力（`--target d1`）を実装する
+- 依存: B-157
+- 概要: 設計書 24 節の案（24.2、24.4 の 1〜4）のとおり、`--target d1` を足す。`<db>.d1.sql` の 1 ファイル、`BEGIN` / `COMMIT` / `PRAGMA foreign_keys` なし、先頭に `PRAGMA defer_foreign_keys=on`、`INSERT` は 1 文 100,000 バイト未満（超えそうな行の前で切る）、1 行で超える行はエラー、`--rows-per-file` は usage エラー。`sqlite` と `mysql` の出力は 1 バイトも変えない。大きい場合は分ける。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。24.4 の 2（つなぎ方 (a) / (b)、古いファイルの削除、失敗時のファイル）と 3（`--max-insert-bytes` が 100,000 より大きいとき）、1 PR に収まる分け方を決める
+  - [ ] 区切りの境界（99,999 / 100,000 バイト）、1 行で超える行のエラー、`--rows-per-file` のエラー、決定性を単体テストで確かめる
+  - [ ] `README.md` に「D1 output」節を書き、`--target` の説明と「Failure handling」を合わせる
+
+## B-259 [todo|P3] Cloudflare D1 向けの出力を、ローカルの `wrangler` で復元して確かめる
+- 依存: B-258
+- 概要: 設計書 24.4 の 5。`task test:integration:d1` で、`--target d1` の出力をローカルの `wrangler` の D1 に流し、全行を `sqlite3` の復元と突き合わせる。通ったマスだけ、README の Compatibility の表を「Tested」にする。実サービス（`--remote`）は試さない。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`）。`wrangler` と Node.js の版、リポジトリに依存を足さない呼び出し方（`pnpm dlx`）、タスクの条件を決める
+  - [ ] `sample_main` に加え、100,000 バイトに近い `INSERT`、複数の `INSERT` に分かれる表、循環した外部キーを流し、全行が `sqlite3` の復元と一致する
+  - [ ] README の Compatibility の表の D1 の行を、確かめた範囲で更新する
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
