@@ -309,6 +309,12 @@ server would run into, without dumping). They count only as the first argument.
                              verify-identity (default preferred)
       --ssl-ca FILE          PEM file of CA certificates to verify the server
                              (with required, verify-ca or verify-identity)
+      --tls-min-version V    lowest TLS version: 1.0, 1.1, 1.2 or 1.3 (default
+                             1.2). 1.0 and 1.1 are deprecated; see the README.
+                             Only with a mode that uses TLS
+      --tls-legacy-ciphers   also offer the RSA key exchange cipher suites some
+                             old servers need (no forward secrecy; see the
+                             README). Only with a mode that uses TLS
   -o, --output DIR           output directory (required)
       --target DBMS          mysql, sqlite or postgres: the DBMS the files are
                              written for (default mysql). sqlite and postgres
@@ -468,6 +474,8 @@ server would run into, without dumping). They count only as the first argument.
 	var (
 		host, user, socket, passwordFile, defaultsFile, output string
 		sslMode, sslCA, target, definer                        string
+		tlsMinVersion                                          string
+		tlsLegacyCiphers                                       bool
 		sqlSecurity                                            string
 		maskRules, saltFile                                    string
 		logLevel, logFormat                                    string
@@ -498,6 +506,10 @@ server would run into, without dumping). They count only as the first argument.
 	fs.StringVar(&defaultsFile, "defaults-file", "", "")
 	fs.StringVar(&sslMode, "ssl-mode", source.SSLPreferred, "")
 	fs.StringVar(&sslCA, "ssl-ca", "", "")
+	// The default is empty, not 1.2, so that a value given with a mode that does
+	// not use TLS can be refused.
+	fs.StringVar(&tlsMinVersion, "tls-min-version", "", "")
+	fs.BoolVar(&tlsLegacyCiphers, "tls-legacy-ciphers", false, "")
 	fs.StringVar(&output, "o", "", "")
 	fs.StringVar(&output, "output", "", "")
 	fs.StringVar(&target, "target", targetMySQL, "")
@@ -642,7 +654,9 @@ server would run into, without dumping). They count only as the first argument.
 		return usage("--jobs above 1 cannot be combined with --no-lock: the lock is what makes " +
 			"the connections show the same point in time")
 	}
-	if err := (source.Config{Socket: socket, SSLMode: sslMode, SSLCA: sslCA}).ValidateSSL(); err != nil {
+	ssl := source.Config{Socket: socket, SSLMode: sslMode, SSLCA: sslCA,
+		TLSMinVersion: tlsMinVersion, TLSLegacyCiphers: tlsLegacyCiphers}
+	if err := ssl.ValidateSSL(); err != nil {
 		return usage("%v", err)
 	}
 
@@ -782,6 +796,7 @@ server would run into, without dumping). They count only as the first argument.
 	}
 	opt.Source.Host, opt.Source.Port, opt.Source.Socket, opt.Source.User = host, port, socket, user
 	opt.Source.SSLMode, opt.Source.SSLCA = sslMode, sslCA
+	opt.Source.TLSMinVersion, opt.Source.TLSLegacyCiphers = tlsMinVersion, tlsLegacyCiphers
 	opt.Source.NoLock = noLock
 	opt.Source.Jobs = jobs
 	opt.Source.LockTimeout = lockTimeout

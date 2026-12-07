@@ -13,7 +13,8 @@ import (
 // check) share: the connection, the tables left out, the lock and the log.
 type readFlags struct {
 	host, user, socket, passwordFile, defaultsFile string
-	sslMode, sslCA                                 string
+	sslMode, sslCA, tlsMinVersion                  string
+	tlsLegacyCiphers                               bool
 	logLevel, logFormat                            string
 	noLock                                         bool
 	port                                           int
@@ -42,6 +43,8 @@ func (f *readFlags) registerConn(fs *flag.FlagSet) {
 	fs.StringVar(&f.defaultsFile, "defaults-file", "", "")
 	fs.StringVar(&f.sslMode, "ssl-mode", source.SSLPreferred, "")
 	fs.StringVar(&f.sslCA, "ssl-ca", "", "")
+	fs.StringVar(&f.tlsMinVersion, "tls-min-version", "", "")
+	fs.BoolVar(&f.tlsLegacyCiphers, "tls-legacy-ciphers", false, "")
 	fs.StringVar(&f.logLevel, "log-level", "info", "")
 	fs.StringVar(&f.logFormat, "log-format", "text", "")
 }
@@ -59,6 +62,7 @@ func (f *readFlags) resolve(fs *flag.FlagSet, getenv func(string) string, stderr
 	cfg := source.Config{
 		Host: f.host, Port: f.port, Socket: f.socket, User: f.user,
 		SSLMode: f.sslMode, SSLCA: f.sslCA, NoLock: f.noLock, Jobs: 1,
+		TLSMinVersion: f.tlsMinVersion, TLSLegacyCiphers: f.tlsLegacyCiphers,
 		LockTimeout: source.DefaultLockTimeout, ConnectTimeout: source.DefaultConnectTimeout,
 	}
 	if err := cfg.ValidateSSL(); err != nil {

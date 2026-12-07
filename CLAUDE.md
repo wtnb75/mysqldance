@@ -22,6 +22,7 @@ task fmt                # go fmt と go fix
 | --- | --- |
 | PostgreSQL 向けのライタ | `task test:integration:postgres`（PostgreSQL 14〜18）、`task test:integration:cockroach`（CockroachDB v26.4.0） |
 | 方言、セッションの設定、カタログのクエリ | `task test:integration:mariadb`（10.11 / 11.4）、`task test:integration:mysql57`（5.7.44）、`task test:integration:mysql56`（5.6.51）、`task test:integration:mysql55`（5.5.62） |
+| TLS の設定（`internal/source/tls.go`、TLS のフラグ） | `task test:integration:tls`（5.5.62 / 5.7.21 / 5.7.44。`openssl` が要る） |
 
 ## 構成
 

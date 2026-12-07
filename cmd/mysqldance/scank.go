@@ -116,6 +116,9 @@ password of --defaults-file.
       --ssl-mode MODE        disabled, preferred, required, verify-ca or
                              verify-identity (default preferred)
       --ssl-ca FILE          PEM file of CA certificates to verify the server
+      --tls-min-version V    1.0, 1.1, 1.2 or 1.3 (default 1.2); see the README
+      --tls-legacy-ciphers   also offer RSA key exchange cipher suites. Both only
+                             with a mode that uses TLS
       --mask-rules FILE      the rule file (required); the columns with
                              "quasi: true" make up the quasi-identifier of
                              their table

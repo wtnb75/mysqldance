@@ -54,9 +54,11 @@ func configFromDSN(t *testing.T, name string) (source.Config, *mysql.Config) {
 	if err != nil {
 		t.Fatalf("parse %s: %v", name, err)
 	}
-	// MYSQLDANCE_TEST_SSL_MODE=disabled for a server that offers no TLS 1.2
-	// (MySQL 5.7.21).
-	cfg := source.Config{User: mc.User, Password: mc.Passwd, SSLMode: os.Getenv("MYSQLDANCE_TEST_SSL_MODE")}
+	// MYSQLDANCE_TEST_TLS_* are the TLS options an old server needs (MySQL 5.7);
+	// MYSQLDANCE_TEST_SSL_MODE=disabled is for a server that cannot use TLS.
+	cfg := source.Config{User: mc.User, Password: mc.Passwd, SSLMode: os.Getenv("MYSQLDANCE_TEST_SSL_MODE"),
+		TLSMinVersion:    os.Getenv("MYSQLDANCE_TEST_TLS_MIN_VERSION"),
+		TLSLegacyCiphers: os.Getenv("MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS") != ""}
 	if mc.Net == "unix" {
 		cfg.Socket = mc.Addr
 		return cfg, mc

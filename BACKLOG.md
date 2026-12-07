@@ -17,21 +17,6 @@
 - 依存: B-075, B-256
 - 概要: B-073 の調査（設計書 11 節）で、`--target mysql` の出力は、型を直し、`0x...` を `unhex('...')` にすれば ClickHouse に入り、値も一致した。ただし ClickHouse は、範囲を超えた整数（`Int64` に `18446744073709551615` で `-1`）、`Bool` の `2`、ゼロ日付、`\Z` を、エラーにせず別の値にする。専用の writer を足すかを、B-075（CSV / Parquet）の結果を見て決める。足す場合の変更点は設計書の方針（案）の (a)〜(d)。
 
-## B-159 [ready|P3] `--tls-min-version` と `--tls-legacy-ciphers` を足して、古いサーバーに TLS でつなげるようにする
-- 依存: B-082
-- 概要: 設計書 18 節（B-082）の案どおり、TLS の下限（既定 1.2）を下げる `--tls-min-version` と、RSA 鍵交換のスイートを足す `--tls-legacy-ciphers`（既定は偽）を足す。`GODEBUG` に頼らず、5.5.62 と 5.7.21 と 5.7.44 に TLS でつなげる。
-- 仕様:
-  - 決定: 設計書 18.4 のとおり、2 つの独立したフラグ。`--tls-min-version` は `1.0` / `1.1` / `1.2` / `1.3`（既定 `1.2`）、`--tls-legacy-ciphers` は真偽値（既定は偽。足すスイートは 18.4 の 5 つで、3DES と RC4 は足さない）。版を下げても暗号スイートは自動で足さない。失敗時に版やスイートを下げて再試行しない。
-  - 決定: 不正な版の値は使い方のエラー。`--ssl-mode disabled`、と、Unix ソケットでの `preferred`（TLS を使わない）との組み合わせは、起動時にエラー（`ValidateSSL` の流儀）。
-  - 前提: 反映先は `internal/source/tls.go` の `tlsConfig` の 4 か所の `MinVersion: tls.VersionTLS12`（`preferred`、`verify-identity`、`verify-ca` / CA 付き `required`、CA なし `required`）。`Config`（`ValidateSSL` の持ち主）に 2 つの欄を足す。
-  - 前提: 警告の文面は 18.4 の案を使い、`slog.Warn` を 1 回出す（どちらかが既定から変わったとき）。ハンドシェイクの失敗のヒントは、フラグを指定していないときの TLS の失敗に 1 行足す。対象のエラー（`unexpected EOF` など）は実装で実機の結果から決め、原因を断定せず両方の案を挙げる。
-  - 前提: 5.5.62 の実機確認は、B-158 の `task test:integration:mysql55` があればそれを使う。無ければ 5.5.62 は確かめず、5.7.21 と 5.7.44 だけを確かめて、5.5 は B-158 に回す（この項目の受け入れ条件の 5.5.62 は B-158 が先に入った場合のみ）。5.7.21 / 5.7.44 は `task test:integration:mysql57` を基にし、今の `GODEBUG=tlsrsakex=1` をフラグに置き換える。
-- 受け入れ条件:
-  - [ ] 2 つのフラグを `tls.go` の 4 か所に反映し、`--ssl-mode disabled` と、Unix ソケットの `preferred` との組み合わせを起動時に拒否する（単体テスト）
-  - [ ] 既定のままのときの挙動が今と変わらない（単体テスト）。どちらかが既定から変わったとき、`slog.Warn` を 1 回出す。ハンドシェイクの失敗のヒントを足す
-  - [ ] 5.7.21、5.7.44 の実機（B-158 が入っていれば 5.5.62 も）で、`GODEBUG` なしで TLS の上のダンプが通る（専用タスクの統合テスト。`verify-ca` も含める）
-  - [ ] README（フラグの表、TLS の節の警告、5.7 の `GODEBUG` の注意）と「Compatibility」の表を更新する
-
 ## B-160 [ready|P3] `--compress gzip` で各出力ファイルを `*.sql.gz` にする
 - 依存: B-085
 - 概要: 設計書 19 節（B-085）の案どおり、`--compress gzip` で各出力ファイルを gzip にして末尾に `.gz` を付ける（出力はディレクトリのまま。`docker-entrypoint-initdb.d` にそのまま置ける）。`IsOwned` を `.sql.gz` にも効かせ、`--compress` を切り替えても古い形式のファイルが残らないようにする。展開した内容は `--compress none` の出力とバイト単位で一致させ、圧縮後のバイト列の保証は同じ Go の版の範囲とする（19.4 の案 A）。
@@ -573,6 +558,12 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`。`unexpected EOF` を TLS の失敗とみなす条件と、B-159 のヒントとの重なり）
 
+## B-262 [todo|P3] `mysqldance check` の C02 の推奨に、TLS を緩めるフラグを平文より先に出すかを決めて反映する
+- 依存: B-159
+- 概要: B-159 の後も、TLS のハンドシェイクの失敗の C02 は、本文で `--tls-min-version` と `--tls-legacy-ciphers` を案内しながら、`recommend` は `--ssl-mode disabled`（平文）だけを出す（B-159 のレビューで見つけた）。設計書 18.6 は推奨も同じにできるとしているが、エラーからはどちらのフラグが要るか分からない。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`。推奨に入れるフラグと `--tls-min-version` の値、順序、`--ssl-mode disabled` を残すか）
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
@@ -719,6 +710,7 @@
 ## B-154 [done|P3] トリガー・ルーチン・イベントの本体にある DB 名の修飾を警告する
 ## B-157 [done|P3] Cloudflare D1 に復元できる出力（`--target d1`）を設計する
 ## B-158 [done|P3] MySQL 5.5.3 以降に対応する
+## B-159 [done|P3] `--tls-min-version` と `--tls-legacy-ciphers` を足して、古いサーバーに TLS でつなげるようにする
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 ## B-166 [done|P2] マスク: 読んだ行を書き出す前に変換する仕組みと、固定値・NULL 化の変換
 ## B-167 [done|P2] マスク: 長さと文字種を保つ決定的な変換（`hash_keep_shape`）

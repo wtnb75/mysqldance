@@ -444,14 +444,14 @@ tasks:
   #   - The server runs with utf8mb4 (its default is latin1, which cannot hold
   #     the test data); the tests of the latin1 default create their own
   #     latin1 database.
-  #   - GODEBUG=tlsrsakex=1: the 5.7 image offers only TLS_RSA_* cipher suites,
-  #     which Go 1.22 and later do not enable, so the default --ssl-mode
-  #     (preferred) fails with "tls: handshake failure" without it.
+  #   - --tls-legacy-ciphers (MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS): the 5.7 image
+  #     offers only TLS_RSA_* cipher suites, which Go 1.22 and later do not
+  #     enable, so the default --ssl-mode (preferred) fails with "tls: handshake
+  #     failure" without it.
   #   - A MySQL 8.4 server is started next to it (RESTORE_IMAGE) for the test
   #     that restores a 5.7 dump into 8.4.
   # Set VERSION=5.7.21 to run the same suite on 5.7.21 (no
-  # show_create_table_verbosity) with --ssl-mode disabled; the two tests of TLS
-  # itself fail there.
+  # show_create_table_verbosity), which also needs --tls-min-version 1.1.
   test:integration:mysql57:
     desc: Run tests against MySQL 5.7.44 (and 8.4 for the restore test, PostgreSQL 17) started via Docker
     vars:
@@ -464,9 +464,9 @@ tasks:
           PLATFORM: "linux/amd64"
           TIMEOUT: "600"
           SERVER_ARGS: "--character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci"
-          GODEBUG: "tlsrsakex=1"
-          # 5.7.21 offers TLS 1.1 at most, below the TLS 1.2 the tool requires.
-          SSL_MODE: '{{if eq .VERSION "5.7.21"}}disabled{{end}}'
+          TLS_LEGACY_CIPHERS: "1"
+          # 5.7.21 offers TLS 1.1 at most, below the default floor of 1.2.
+          TLS_MIN_VERSION: '{{if eq .VERSION "5.7.21"}}1.1{{end}}'
           RESTORE_IMAGE: "mysql:8.4"
 
   # MySQL 5.6 is not part of test:integration either: run it when the dialect,
@@ -511,10 +511,9 @@ tasks:
   # runs, and the tests of what 5.5 lacks skip themselves with the reason.
   # The image exists for linux/amd64 only (slow to start on arm64).
   #   - The server runs with utf8mb4, as in test:integration:mysql57.
-  #   - --ssl-mode disabled: 5.5.62 offers TLS 1.0 at most, below the TLS 1.2
-  #     the tool requires. The official image makes no certificate, so the
-  #     default (preferred) would fall back to clear text here; it fails only
-  #     against a server that has a certificate. TLS is not tested by this task.
+  #   - --ssl-mode disabled: the official image makes no certificate, so the
+  #     default (preferred) would fall back to clear text here anyway. TLS is not
+  #     tested by this task (see test:integration:tls).
   #   - Three runs: the whole suite restores 5.5 dumps into MySQL 8.4, then the
   #     round-trip tests of 5.5 restore them into MariaDB 10.11 and 11.4. The
   #     later runs select them by name (-run MySQL55), so name such a test
@@ -544,6 +543,61 @@ tasks:
           RESTORE_ROOT_ENV: MARIADB_ROOT_PASSWORD
           RESTORE_ADMIN: mariadb-admin
           TESTFLAGS: "-run MySQL55"
+
+  # TLS to old servers (--tls-min-version, --tls-legacy-ciphers) is not part of
+  # test:integration: run it when internal/source/tls.go or the TLS flags
+  # change. MySQL 5.5.62, 5.7.21 and 5.7.44 get a throwaway certificate
+  # (scripts/tls-test-certs.sh, needs OpenSSL 3), and TestOldServerTLS dumps each
+  # over TLS with --ssl-mode required and verify-ca, without GODEBUG.
+  test:integration:tls:
+    desc: Dump MySQL 5.5.62, 5.7.21 and 5.7.44 over TLS with the legacy TLS options (Docker, openssl)
+    cmds:
+      - task: test:integration:tls:one
+        vars: { IMAGE: "mysql:5.5", MIN: "1.0", NEGOTIATED: "TLSv1" }
+      - task: test:integration:tls:one
+        vars: { IMAGE: "mysql:5.7.21", MIN: "1.1", NEGOTIATED: "TLSv1.1" }
+      - task: test:integration:tls:one
+        vars: { IMAGE: "mysql:5.7.44", MIN: "", NEGOTIATED: "TLSv1.2" }
+
+  test:integration:tls:one:
+    internal: true
+    requires:
+      vars: [IMAGE, NEGOTIATED]
+    vars:
+      HOST: '{{.HOST | default .MYSQLDANCE_TEST_HOST | default "127.0.0.1"}}'
+      PORT: '{{.PORT | default "33061"}}'
+      NAME: '{{.NAME | default "mysqldance-test-tls"}}'
+      TIMEOUT: '{{.TIMEOUT | default "600"}}'
+    cmds:
+      - defer: docker rm -fv {{.NAME}} >/dev/null 2>&1 || true
+      - docker rm -fv {{.NAME}} >/dev/null 2>&1 || true
+      # The certificates are copied in before the start: no volume is mounted, so
+      # this also works when the Docker host is not this machine.
+      - |
+        set -e
+        certs=$(mktemp -d)
+        sh scripts/tls-test-certs.sh "$certs/server"
+        sh scripts/tls-test-certs.sh "$certs/other"
+        docker create --platform linux/amd64 --name {{.NAME}} -e MYSQL_ROOT_PASSWORD=root -p 127.0.0.1:{{.PORT}}:3306 {{.IMAGE}} \
+          --ssl-ca=/etc/tlstest/ca.pem --ssl-cert=/etc/tlstest/server-cert.pem --ssl-key=/etc/tlstest/server-key.pem \
+          --character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci >/dev/null
+        docker cp "$certs/server/." {{.NAME}}:/etc/tlstest
+        docker start {{.NAME}} >/dev/null
+        echo "waiting for {{.IMAGE}}..."
+        i=0
+        until docker exec {{.NAME}} mysqladmin ping -h 127.0.0.1 -uroot -proot --silent >/dev/null 2>&1; do
+          i=$((i + 1))
+          if [ "$i" -ge {{.TIMEOUT}} ]; then
+            echo "{{.IMAGE}} did not become ready within {{.TIMEOUT}}s" >&2
+            docker logs --tail 20 {{.NAME}} >&2
+            exit 1
+          fi
+          sleep 1
+        done
+        env -u GODEBUG MYSQLDANCE_TEST_DSN='root:root@tcp({{.HOST}}:{{.PORT}})/' \
+          MYSQLDANCE_TEST_TLS_CA="$certs/server/ca.pem" MYSQLDANCE_TEST_TLS_OTHER_CA="$certs/other/ca.pem" \
+          MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.MIN}}' MYSQLDANCE_TEST_TLS_VERSION='{{.NEGOTIATED}}' \
+          go test -count=1 -v -run '^TestOldServerTLS$' ./internal/dump/
 
   # TiDB is not part of test:integration: run it when the dialect, the session
   # settings or the catalog queries change. Only v8.5.7 is checked (the tag is
@@ -577,10 +631,11 @@ tasks:
       RESTORE_ADMIN: '{{.RESTORE_ADMIN | default "mysqladmin"}}'
       # Set for an image that exists for one platform only (MySQL 5.7).
       PLATFORM_FLAG: '{{if .PLATFORM}}--platform {{.PLATFORM}}{{end}}'
-      # Arguments for the server, GODEBUG for the test binaries, and a second
-      # MySQL image to restore dumps into (MYSQLDANCE_TEST_RESTORE_DSN).
+      # Arguments for the server, the TLS options for the test binaries, and a
+      # second MySQL image to restore dumps into (MYSQLDANCE_TEST_RESTORE_DSN).
       SERVER_ARGS: '{{.SERVER_ARGS | default ""}}'
-      GODEBUG_ENV: '{{if .GODEBUG}}GODEBUG={{.GODEBUG}}{{end}}'
+      TLS_MIN_VERSION: '{{.TLS_MIN_VERSION | default ""}}'
+      TLS_LEGACY_CIPHERS: '{{.TLS_LEGACY_CIPHERS | default ""}}'
       RESTORE_PORT: '{{.RESTORE_PORT | default "33063"}}'
       # The server image and the names of its root-password variable and its
       # ping tool; MySQL by default. The MariaDB 11 image has no mysqladmin.
@@ -682,4 +737,4 @@ tasks:
         fi
         # -p 1: packages share one server, and FLUSH TABLES WITH READ LOCK in one
         # package stalls the writers of another.
-        env {{.GODEBUG_ENV}} MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...
+        env MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.TLS_MIN_VERSION}}' MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS='{{.TLS_LEGACY_CIPHERS}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...

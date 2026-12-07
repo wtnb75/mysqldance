@@ -30,6 +30,12 @@ type Config struct {
 	SSLMode string
 	// SSLCA is a PEM file of CA certificates used to verify the server.
 	SSLCA string
+	// TLSMinVersion is the lowest TLS version to speak: "1.0", "1.1", "1.2" or
+	// "1.3". Empty means 1.2.
+	TLSMinVersion string
+	// TLSLegacyCiphers also offers the RSA key exchange cipher suites, which Go
+	// leaves out by default and some old servers need.
+	TLSLegacyCiphers bool
 	// NoLock skips the global read lock that is otherwise taken when a
 	// database has a non-InnoDB table; such tables are then read without
 	// consistency (a warning is reported).
@@ -165,7 +171,7 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	sdb := sql.OpenDB(connector)
+	sdb := sql.OpenDB(tlsHintConnector{connector, cfg})
 	err = pingWithin(ctx, sdb, cfg.ConnectTimeout)
 	// The names are checked before the lock, so a mistyped one never makes
 	// other sessions wait.
@@ -734,6 +740,10 @@ func driverConfig(cfg Config) (*mysql.Config, *slog.Logger, error) {
 	var err error
 	if mc.TLS, mc.AllowFallbackToPlaintext, err = tlsConfig(cfg, host); err != nil {
 		return nil, nil, err
+	}
+	// Open and Inspect build the configuration once, so this is logged once.
+	if cfg.tlsChanged() {
+		lg.Warn(tlsChangedWarning)
 	}
 	// Interpolate parameters client-side so no statement is ever prepared:
 	// everything, including rows, travels over the text protocol. ParseTime

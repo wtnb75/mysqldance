@@ -38,8 +38,9 @@ The source is the server `mysqldance` reads. The cells say whether the output wa
 
 Notes:
 
-- Only the versions named were run; other releases of the same series are unverified (5.7.21 only for the session settings).
+- Only the versions named were run; other releases of the same series are unverified (5.7.21 only for the session settings and the TLS dump below).
 - `--target postgres` stops on a value PostgreSQL cannot hold (a zero date, a NUL byte), whatever the source; zero dates are common in old servers. See [PostgreSQL output](#postgresql-output).
+- TLS to 5.5.62, 5.7.21 and 5.7.44 with [`--tls-min-version` and `--tls-legacy-ciphers`](#tls-to-old-servers) is tested by `task test:integration:tls`, which `task test:integration` does not run: with `--ssl-mode required` and `verify-ca`, the dump of a small table with long values is byte-identical to the clear-text one. The servers got a test certificate; `verify-identity` and `preferred` were not tried with these options.
 - MySQL 5.6.51 is tested with `--target mysql` only. Its `--target sqlite` and `--target postgres` output was made and compared with 5.7.44's by hand (design document, section 11, B-079), but no test restores it, so those cells stay unverified.
 - MySQL 5.5.62 is tested with `--target mysql` only: the main SQLite and PostgreSQL round-trip tests need what 5.5 lacks and skip themselves, and the narrower ones that do run (floating-point values, long names, `latin1`) do not back those cells (by hand, the design document, section 11, B-080: the `--target mysql` and `sqlite` output matched 5.7.44's apart from insertion times, and `postgres` stopped on a zero date on both).
 
@@ -136,6 +137,8 @@ The first argument may name a subcommand. It counts only when it is exactly the 
 | `--defaults-file` | (none) | MySQL option file to read `host`, `port`, `user`, `password` and `socket` from (see "Option file" below). A flag given on the command line wins over the file. `~/.my.cnf` is never read unless it is named here. A warning is logged if group or others can read it |
 | `--ssl-mode` | `preferred` | TLS mode: `disabled`, `preferred`, `required`, `verify-ca` or `verify-identity` (see "TLS" below) |
 | `--ssl-ca` | (none) | PEM file of CA certificates used to verify the server. Only with `required`, `verify-ca` or `verify-identity`; required by `verify-ca` |
+| `--tls-min-version` | `1.2` | Lowest TLS version to speak: `1.0`, `1.1`, `1.2` or `1.3` (see [TLS to old servers](#tls-to-old-servers)). Only with a mode that uses TLS |
+| `--tls-legacy-ciphers` | off | Also offer the RSA key exchange cipher suites some old servers need (see [TLS to old servers](#tls-to-old-servers)). Only with a mode that uses TLS |
 | `-o`, `--output` | (required) | Output directory. Created if missing |
 | `--target` | `mysql` | The DBMS the files are written for: `mysql`, `sqlite` or `postgres` (see "SQLite output" and "PostgreSQL output" below). Any other value is a usage error |
 | `--definer` | `strip` | `strip` or `keep`: what to do with the `DEFINER=...` clause of views, triggers, stored routines and events. `strip` does not write it, so the objects are created as the user who restores the dump and the name of the dumping user stays out of the output. `keep` writes the clause as `SHOW CREATE` returned it: the restore then needs that user to exist on the target (without it, `CREATE` fails with `ERROR 1449`), and the event of a definer keeps running with the privileges of that user. The output is deterministic either way. With `--target sqlite` or `postgres` it does nothing, as those targets write no routines, triggers or events and drop the clause from views. Any other value is a usage error |
@@ -199,6 +202,25 @@ The dump can contain personal data, and the password exchange and every row trav
 - Over a Unix socket (`--socket`), `preferred` does not use TLS, as in the `mysql` client. The other modes still apply.
 - `verify-identity` uses Go's host name check, which needs the server certificate to carry a Subject Alternative Name matching `--host`; a certificate with only a Common Name is rejected.
 - `--ssl-ca` with `disabled` or `preferred` is a usage error, because the file would be ignored. Client certificates are not supported.
+
+#### TLS to old servers
+
+By default `mysqldance` asks for TLS 1.2 or later and offers only the cipher suites Go enables, which leaves out RSA key exchange. Two options, independent of each other, relax this:
+
+- `--tls-min-version 1.0` or `1.1` lowers the version floor (`1.3` raises it).
+- `--tls-legacy-ciphers` also offers `TLS_RSA_WITH_AES_128_CBC_SHA`, `TLS_RSA_WITH_AES_256_CBC_SHA`, `TLS_RSA_WITH_AES_128_GCM_SHA256`, `TLS_RSA_WITH_AES_256_GCM_SHA384` and `TLS_RSA_WITH_AES_128_CBC_SHA256`. 3DES and RC4 are never offered, and TLS 1.3 is not affected.
+
+| Server (tested) | Options needed | Negotiated |
+| --- | --- | --- |
+| MySQL 5.5.62 | `--tls-min-version 1.0 --tls-legacy-ciphers` | TLS 1.0 |
+| MySQL 5.7.21 | `--tls-min-version 1.1 --tls-legacy-ciphers` (`1.0` also works) | TLS 1.1 |
+| MySQL 5.7.44 | `--tls-legacy-ciphers` | TLS 1.2 |
+
+> **Warning:** these options give an encrypted but weak connection. TLS 1.0 and 1.1 are deprecated (RFC 8996), and RSA key exchange has no forward secrecy: a later leak of the server's private key lets someone who recorded the traffic read the dump. It is still better than `--ssl-mode disabled` against eavesdropping, but it is **not** safe on an untrusted network. Use `--ssl-mode verify-ca` with `--ssl-ca` so the server is authenticated (`preferred` and `required` without a CA do not authenticate it, and `preferred` silently falls back to clear text on a server without TLS), and prefer an SSH tunnel or a newer server when you can.
+
+- A warning is logged once when either option differs from its default.
+- Nothing is retried with a lower version or more suites by itself. With neither option given, a handshake failure that looks like a mismatch of version or cipher suites (`unexpected EOF`, a `handshake failure` or `protocol version not supported` alert, or `server selected unsupported protocol version`) ends with a hint that names both options and `--ssl-mode disabled`; the error does not say which of the two is needed. Other failures, such as a certificate that does not verify, get no hint.
+- Either option with `--ssl-mode disabled`, or with `preferred` over `--socket` (which does not use TLS), is a usage error. So is `--tls-legacy-ciphers` with `--tls-min-version 1.3`, where it would have no effect.
 
 ### Restoring with Docker
 
@@ -381,7 +403,7 @@ A server that reports itself as MariaDB is read as MariaDB. It is not rejected b
 
 ### MySQL 5.7
 
-A server whose version starts with `5.7.` is read as MySQL 5.7. **Only 5.7.44 was tested** (the session settings were also tried on 5.7.21); other 5.7 releases are untested. MySQL 5.6 and 5.5 are read the same way (see [MySQL 5.6](#mysql-56) and [MySQL 5.5](#mysql-55)). [Compatibility](#compatibility) shows which combinations of source, output and restore destination were tried.
+A server whose version starts with `5.7.` is read as MySQL 5.7. **Only 5.7.44 was tested** (on 5.7.21 only the session settings and a small dump over TLS were tried); other 5.7 releases are untested. MySQL 5.6 and 5.5 are read the same way (see [MySQL 5.6](#mysql-56) and [MySQL 5.5](#mysql-55)). [Compatibility](#compatibility) shows which combinations of source, output and restore destination were tried.
 
 - **The output is 5.7's own.** `CREATE TABLE` is written as 5.7's `SHOW CREATE` prints it: integers keep their display width (`int(11)`, `bigint(20) unsigned`), and a database or table made with the stock `latin1` default says `DEFAULT CHARSET=latin1`. No conversion is made. Rows are read as `utf8mb4`, so the data of a `latin1` column is exact. The default `--target mysql` output restores into 5.7, and into MySQL 8.4 for the schemas tested; a zero-date default such as `DEFAULT '0000-00-00 00:00:00'` (a second `TIMESTAMP NOT NULL` column when `explicit_defaults_for_timestamp` is `OFF`, the 5.7 default) restores into 8.4 as well (8.0 was not tried), although 8.4's own `sql_mode` refuses it with `Invalid default value`: the `SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO'` in every file's header replaces the session's mode, which drops `NO_ZERO_DATE` and strict mode. A restore that skips the header (pasting only the `CREATE TABLE`) fails on 8.x.
 - **`show_create_table_verbosity` is set to `0` where the server has it.** 5.7.22 and later have it, and a server with the variable set to `ON` globally would add the default `ROW_FORMAT` to `SHOW CREATE TABLE`, so the session pins it as 8.x does. 5.7.21 and earlier do not have it, and the version is not told apart: the `SET` is sent, and only its error `Unknown system variable` (1193) is ignored. Any other error of it fails the dump, so a proxy or fork that reports an unknown variable under another number (1105, for example) is not accepted.
@@ -389,7 +411,7 @@ A server whose version starts with `5.7.` is read as MySQL 5.7. **Only 5.7.44 wa
 - **Defaults** `CURRENT_TIMESTAMP` and `CURRENT_TIMESTAMP(n)` of a `TIMESTAMP` or `DATETIME` column are expressions, so `--target sqlite` and `--target postgres` get `DEFAULT CURRENT_TIMESTAMP` as from 8.x. The same text in a string column stays a string.
 - **Foreign keys** without `ON DELETE` / `ON UPDATE` are reported by 5.7 as `RESTRICT`, and by 8.x as `NO ACTION`. `--target sqlite` and `--target postgres` write the word the server reports, so the same schema gives `RESTRICT` from 5.7 and `NO ACTION` from 8.x. Both load in SQLite and PostgreSQL, and they differ only in when PostgreSQL checks them (not with a deferred constraint).
 - 5.7 has no `INVISIBLE` columns, expression keys or `CHECK` constraints (a `CHECK` is parsed and dropped by the server), and it ignores `DESC` in an index, so none of them is in the output.
-- **TLS:** the official 5.7 image offers only RSA key exchange cipher suites, which Go 1.22 and later do not enable by default, so the default `--ssl-mode preferred` fails with `tls: handshake failure` against it (it does not fall back to clear text). Use `--ssl-mode disabled`, or run `mysqldance` with `GODEBUG=tlsrsakex=1` (the integration tests do). The 5.7.21 image offers TLS 1.1 at most, below the TLS 1.2 minimum, so it needs `--ssl-mode disabled`.
+- **TLS:** the official 5.7 image offers only RSA key exchange cipher suites, which Go 1.22 and later do not enable by default, so the default `--ssl-mode preferred` fails with `tls: handshake failure` against it (it does not fall back to clear text). Add `--tls-legacy-ciphers` (the integration tests do). The 5.7.21 image offers TLS 1.1 at most, so it also needs `--tls-min-version 1.1`; without the options it fails with `unexpected EOF`. See [TLS to old servers](#tls-to-old-servers) for the risks.
 
 ### MySQL 5.6
 
@@ -397,7 +419,7 @@ A server whose version starts with `5.6.` is read as MySQL 5.7 is: the same cata
 
 - **The output is 5.6's own**, as for 5.7: `int(11)`, `DEFAULT CHARSET=latin1` for the stock default, no conversion. `DATETIME(n)` and `TIMESTAMP(n)` (5.6.4 and later) and `DEFAULT CURRENT_TIMESTAMP(n)` come out as on 5.7. The default `--target mysql` output restores into MySQL 8.4 and MariaDB 10.11 for the schemas tested.
 - **Zero dates are common.** 5.6's default `sql_mode` is not strict, so `0000-00-00` and `2020-00-10` can be stored, and with `explicit_defaults_for_timestamp` `OFF` (the 5.6 default) the second `TIMESTAMP NOT NULL` column gets `DEFAULT '0000-00-00 00:00:00'` by itself. `--target mysql` and `--target sqlite` write them as they are, and the `SET SQL_MODE` in each file's header lets them restore into a strict 8.4 or MariaDB (as for 5.7). **`--target postgres` fails** on a zero date (`is not a date and time PostgreSQL accepts`) and leaves a zero-date default out with a warning.
-- **TLS:** the official 5.6 image starts with TLS disabled (it makes no certificate), so the default `--ssl-mode preferred` **silently falls back to clear text**, and the password and every row travel unencrypted. Use `--ssl-mode required` to make that a failure. A 5.6.51 server given a certificate (`--ssl-ca`, `--ssl-cert`, `--ssl-key` on the server) connects with TLS 1.2, the minimum `mysqldance` asks for; earlier 5.6 releases may not offer it.
+- **TLS:** the official 5.6 image starts with TLS disabled (it makes no certificate), so the default `--ssl-mode preferred` **silently falls back to clear text**, and the password and every row travel unencrypted. Use `--ssl-mode required` to make that a failure. A 5.6.51 server given a certificate (`--ssl-ca`, `--ssl-cert`, `--ssl-key` on the server) connects with TLS 1.2, the default minimum of `mysqldance`; earlier 5.6 releases may not offer it (see [TLS to old servers](#tls-to-old-servers), which was not tried on 5.6).
 - 5.6 has no generated columns, `JSON`, `INVISIBLE` columns, expression keys or `CHECK` constraints, ignores `DESC` in an index, and allows one trigger for each event of a table.
 - 5.6 does not have `show_create_table_verbosity`: the `SET` is sent as for 5.7, fails with `Unknown system variable`, and the error is ignored.
 
@@ -405,11 +427,11 @@ A server whose version starts with `5.6.` is read as MySQL 5.7 is: the same cata
 
 A 5.5 server of release 5.5.3 or later (the first with `utf8mb4`, which the connection needs) is read as MySQL 5.7 is: the same catalog queries, session settings and view ordering (see [MySQL 5.7](#mysql-57)), with no code of its own. **Only 5.5.62 was tested** (the last release); the releases between 5.5.3 and 5.5.62 are untested. 5.5.2 and earlier, a 5.5 whose version string has no release number, and 5.4 and earlier are refused with `MySQL 5.5.3 or later (or MariaDB) is required`. [Compatibility](#compatibility) shows which combinations of source, output and restore destination were tried.
 
-- **TLS cannot be used; the connection is clear text.** 5.5.62 offers TLS 1.0 at most, below the TLS 1.2 minimum, so use `--ssl-mode disabled`: the password handshake and every row travel unencrypted, so keep the connection on a trusted network or inside a tunnel. On a 5.5.62 server with a certificate, the default `--ssl-mode preferred` and `required` both fail with `unexpected EOF` (`preferred` does not fall back). The official 5.5 image makes no certificate: there `preferred` **silently falls back to clear text**, and `required` fails with `TLS requested but server does not support TLS`.
+- **TLS needs both legacy options.** 5.5.62 offers TLS 1.0 at most and RSA key exchange, so use `--tls-min-version 1.0 --tls-legacy-ciphers` (see [TLS to old servers](#tls-to-old-servers) for the risks). On a 5.5.62 server with a certificate, the default `--ssl-mode preferred` and `required` both fail with `unexpected EOF` (`preferred` does not fall back). The official 5.5 image makes no certificate: there `preferred` **silently falls back to clear text**, `required` fails with `TLS requested but server does not support TLS`, and `--ssl-mode disabled` sends the password handshake and every row unencrypted, so keep such a connection on a trusted network or inside a tunnel.
 - **The output is 5.5's own**, as for 5.7: `int(11)`, `DEFAULT CHARSET=latin1` for the stock default, no conversion. The default `--target mysql` output restores into 5.5, MySQL 8.4 and MariaDB 10.11 and 11.4 for the schemas tested.
 - **Zero dates and implicit `TIMESTAMP` defaults are common.** The first `TIMESTAMP NOT NULL` column of a table gets `DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP` and the second `DEFAULT '0000-00-00 00:00:00'` by itself, and both are written as they are. The `SET SQL_MODE` in each file's header lets zero dates restore into a strict server (as for [MySQL 5.6](#mysql-56), including what `--target sqlite` and `--target postgres` do with them).
 - 5.5 has no fractional seconds, no `CURRENT_TIMESTAMP` default for `DATETIME`, no `FULLTEXT` index on InnoDB, and none of what [MySQL 5.6](#mysql-56) lacks (generated columns, `JSON`, `INVISIBLE` columns, expression keys, `CHECK`, several triggers for one event).
-- **`mysqldance check` is not verified on 5.5.** 5.5 has no `START TRANSACTION READ ONLY`, so `check` warns and goes on without it (the server then does not refuse a write), and it reports the version as not tested or tested for the dump only. On a 5.5.62 with a certificate, `check` without `--ssl-mode disabled` fails with `unexpected EOF` and exit status 2, not with a `C02` finding.
+- **`mysqldance check` is not verified on 5.5.** 5.5 has no `START TRANSACTION READ ONLY`, so `check` warns and goes on without it (the server then does not refuse a write), and it reports the version as not tested or tested for the dump only. On a 5.5.62 with a certificate, `check` with neither the TLS options above nor `--ssl-mode disabled` fails with `unexpected EOF` and exit status 2, not with a `C02` finding.
 
 ### TiDB
 
@@ -548,7 +570,7 @@ rules:
 
 | Flag | Description |
 | --- | --- |
-| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
+| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca`, `--tls-min-version`, `--tls-legacy-ciphers` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
 | `--mask-rules FILE` | The rule file (required). The rules are checked against the databases as for a dump, and every column marked quasi is measured. It is an error when none is marked, so a run that measured nothing cannot pass as one that found no fault. No salt is needed |
 | `--k N` | `N` is at least 1. Exit with status 1 when a row is in a group of fewer than `N` rows. Without it the command only reports |
 | `--format table\|json` | `table` (default) is a text table; `json` is one JSON object per table, one per line |
@@ -568,7 +590,7 @@ The report has one line per table, in the order of the database names, then of t
 
 | Flag | Description |
 | --- | --- |
-| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
+| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca`, `--tls-min-version`, `--tls-legacy-ciphers` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
 | `--scan-config FILE` | A gitleaks-compatible TOML rule file. Without it, only the built-in `pii` rules are used. With it, the file decides: no built-in rule is used unless the file says `[extend] useBuiltin = ["pii", "pii-columns"]`, and the standard gitleaks rules are not used unless it says `[extend] useDefault = true` (see below) |
 | `--mask-rules FILE` | A masking rule file, as for the dump. Adds the column `MASKED` (`yes` or `no`; the key `masked` with `--format json`) that says whether a dump with these rules would mask each finding. See "Unmasked findings" below. The rules are checked against the databases first, as a dump does, but no salt is needed. A rule for a database that is not scanned, or a table left out by `--exclude-table`, is an error, as in `scan-k` |
 | `--check` | With `--mask-rules` only (otherwise a usage error): exit with status 1 if a finding is not masked. The report is written first |
@@ -606,7 +628,7 @@ This is a check of the rules: "would a dump with these rules cover what the scan
 
 | Flag | Description |
 | --- | --- |
-| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca`, `--log-level`, `--log-format` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
+| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca`, `--tls-min-version`, `--tls-legacy-ciphers`, `--log-level`, `--log-format` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
 | `--format table\|json` | `table` (default) is a text table; `json` is one JSON object per result, one per line, with the keys `id`, `severity`, `scope`, `object`, `message` and `recommend` (a list, empty when nothing is recommended) |
 | `--fail-on error\|warn` | The lowest severity that makes the exit status 1 (default `error`) |
 
@@ -625,14 +647,14 @@ The checks so far:
 | ID | What it checks |
 | --- | --- |
 | `C01` | The server version and the dialect the dump would use for it (`mysql8`, `mysql57` for 5.5, 5.6 and 5.7, `mariadb`, `tidb`). A version the dump refuses is an `error` with the dump's own message. A version on which `check` was not tried (any 9.x, 8.1 to 8.3, 5.7 other than 5.7.44, 5.6 other than 5.6.51, every 5.5 (including 5.5.62, where only the dump is tested), MariaDB other than 10.11 and 11.4, TiDB other than v8.5.7) is `info`, as are the notes of the 5.x, MariaDB and TiDB dialects |
-| `C02` | Whether this connection is encrypted (the session's `Ssl_version`). With `--ssl-mode preferred` over TCP, a connection that fell back to clear text is a `warn` that recommends `--ssl-mode required`; over a Unix socket `preferred` never uses TLS and that is `info`. A connection that fails in the TLS handshake or in the check of the certificate is an `error`, never retried in clear text; the recommendation `--ssl-mode disabled` is clear text and sends the password and every row unencrypted |
+| `C02` | Whether this connection is encrypted (the session's `Ssl_version`). With `--ssl-mode preferred` over TCP, a connection that fell back to clear text is a `warn` that recommends `--ssl-mode required`; over a Unix socket `preferred` never uses TLS and that is `info`. A connection that fails in the TLS handshake or in the check of the certificate is an `error`, never retried in clear text (the message names `--tls-min-version` and `--tls-legacy-ciphers` when neither was given and they may help; an old server that just hangs up, with `unexpected EOF`, is not a result but a failed connection with the same hint); the recommendation `--ssl-mode disabled` is clear text and sends the password and every row unencrypted |
 | `C14` | Each database named: a system database, or one that does not exist, is an `error` (one per name, where the dump stops at the first), and one that exists is `ok`. A name given twice is checked once |
 
 More checks (privileges, views, columns, values) come in later versions.
 
 **Read-only.** `check` sends only `SELECT`, `SHOW`, `SET` of session variables, `START TRANSACTION READ ONLY` and `ROLLBACK`. Every statement is checked against that list before it is sent, and one that is not on it (`FLUSH`, `LOCK TABLES`, `SET GLOBAL`, a write, DDL) is refused in the tool without reaching the server. The check looks at the kind of statement and at the forms of `SELECT` and `SET` that lock or change the server; it is not a SQL parser, so it is a guard against what `check` never sends, not a proof about every `SELECT`. The other barrier is the server: the session works in `START TRANSACTION READ ONLY`, which refuses a write. It takes no lock, not even to find out a privilege, and starts no snapshot. An account with `SELECT` on the databases is enough. MySQL before 5.6.5 (including every 5.5) has no `START TRANSACTION READ ONLY`: there `check` warns and goes on without it, so the list of statements is the only barrier.
 
-**Exit status**: 0 when no result is at `--fail-on` or above; 1 when at least one is (the results are written first); 2 when it could not check (a wrong flag, a connection that fails or a login that is refused, a query that fails). A failed TLS handshake is a result (`C02`), so it exits 1; a wrong password exits 2.
+**Exit status**: 0 when no result is at `--fail-on` or above; 1 when at least one is (the results are written first); 2 when it could not check (a wrong flag, a connection that fails or a login that is refused, a query that fails). A failed TLS handshake is a result (`C02`), so it exits 1 (except `unexpected EOF`, which is a failed connection and exits 2); a wrong password exits 2.
 
 ### Parallel reads
 
@@ -818,6 +840,7 @@ task test:integration:mariadb               # the same against MariaDB 10.11 and
 task test:integration:mysql57               # the same against MySQL 5.7.44 (amd64 image, so slow to start on arm64; not part of the line above)
 task test:integration:mysql56               # the same against MySQL 5.6.51 (amd64 image; restores into 8.4, then MariaDB 10.11; not part of the line above)
 task test:integration:mysql55               # the same against MySQL 5.5.62 (amd64 image; restores into 8.4, then MariaDB 10.11 and 11.4; not part of the line above)
+task test:integration:tls                   # TLS to MySQL 5.5.62, 5.7.21 and 5.7.44 with the legacy options (needs openssl)
 task test:integration HOST=host.docker.internal TESTFLAGS=-v   # when the Docker daemon is on another host
 task lint                                   # golangci-lint
 ```
