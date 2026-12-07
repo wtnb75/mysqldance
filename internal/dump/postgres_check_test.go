@@ -16,7 +16,7 @@ import (
 
 // CHECK constraints that convert are in the constraints file, are in
 // pg_constraint after the restore, and are enforced there; the others are
-// reported with the reason. MySQL 5.7 and 5.6 parse a CHECK and keep nothing, so
+// reported with the reason. MySQL 5.7, 5.6 and 5.5 parse a CHECK and keep nothing, so
 // they have nothing to output.
 func TestPostgresChecks(t *testing.T) {
 	e := newEnv(t)

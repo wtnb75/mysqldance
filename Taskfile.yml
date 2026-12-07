@@ -505,6 +505,46 @@ tasks:
           RESTORE_ADMIN: mariadb-admin
           TESTFLAGS: "-run MySQL56"
 
+  # MySQL 5.5 is not part of test:integration either: run it when the dialect,
+  # the session settings or the catalog queries change. Only 5.5.62 (the last
+  # image) is checked. It reads with the dialect of 5.7, so the whole suite
+  # runs, and the tests of what 5.5 lacks skip themselves with the reason.
+  # The image exists for linux/amd64 only (slow to start on arm64).
+  #   - The server runs with utf8mb4, as in test:integration:mysql57.
+  #   - --ssl-mode disabled: 5.5.62 offers TLS 1.0 at most, below the TLS 1.2
+  #     the tool requires. The official image makes no certificate, so the
+  #     default (preferred) would fall back to clear text here; it fails only
+  #     against a server that has a certificate. TLS is not tested by this task.
+  #   - Three runs: the whole suite restores 5.5 dumps into MySQL 8.4, then the
+  #     round-trip tests of 5.5 restore them into MariaDB 10.11 and 11.4. The
+  #     later runs select them by name (-run MySQL55), so name such a test
+  #     TestMySQL55* (as for 5.6, R-118 in docs/review-decisions.md).
+  test:integration:mysql55:
+    desc: Run tests against MySQL 5.5.62 (restoring into 8.4, then MariaDB 10.11 and 11.4; PostgreSQL 17) started via Docker
+    cmds:
+      - task: test:integration:one
+        vars:
+          IMAGE: "mysql:5.5"
+          VERSION: "5.5"
+          PLATFORM: "linux/amd64"
+          TIMEOUT: "600"
+          SERVER_ARGS: "--character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci"
+          SSL_MODE: "disabled"
+          RESTORE_IMAGE: "mysql:8.4"
+      - for: ["10.11", "11.4"]
+        task: test:integration:one
+        vars:
+          IMAGE: "mysql:5.5"
+          VERSION: "5.5"
+          PLATFORM: "linux/amd64"
+          TIMEOUT: "600"
+          SERVER_ARGS: "--character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci"
+          SSL_MODE: "disabled"
+          RESTORE_IMAGE: "mariadb:{{.ITEM}}"
+          RESTORE_ROOT_ENV: MARIADB_ROOT_PASSWORD
+          RESTORE_ADMIN: mariadb-admin
+          TESTFLAGS: "-run MySQL55"
+
   # TiDB is not part of test:integration: run it when the dialect, the session
   # settings or the catalog queries change. Only v8.5.7 is checked (the tag is
   # COMPAT_TIDB_IMAGE, as in compat:up; `latest` is v7.5.1). It is the source

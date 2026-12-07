@@ -175,7 +175,7 @@ func (e *env) dumpPostgres(t *testing.T, dir string, data datafile.Options, dbs 
 
 func postgresFixture(t *testing.T, e *env) string {
 	t.Helper()
-	e.skipOnMySQL56(t, "JSON type or generated columns, which this fixture has")
+	e.skipBeforeMySQL57(t, "JSON type or generated columns, which this fixture has")
 	db := uniqueName(t)
 	e.createDB(t, db)
 	e.exec(t,
@@ -321,6 +321,7 @@ func TestPostgresRoundTrip(t *testing.T) {
 // the restore does not stop.
 func TestPostgresViews(t *testing.T) {
 	e := newEnv(t)
+	e.skipBeforeMySQL57(t, "generated columns, which this fixture has")
 	pg := newPGEnv(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
@@ -525,6 +526,7 @@ func TestPostgresLongTableNames(t *testing.T) {
 // makes the data file list its columns, so the INSERT has to name them too.
 func TestPostgresLongColumnNames(t *testing.T) {
 	e := newEnv(t)
+	e.skipBeforeMySQL57(t, "generated columns, which this fixture has")
 	pg := newPGEnv(t)
 	db := uniqueName(t)
 	e.createDB(t, db)

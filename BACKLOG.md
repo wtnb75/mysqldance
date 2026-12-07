@@ -17,20 +17,6 @@
 - 依存: B-075, B-256
 - 概要: B-073 の調査（設計書 11 節）で、`--target mysql` の出力は、型を直し、`0x...` を `unhex('...')` にすれば ClickHouse に入り、値も一致した。ただし ClickHouse は、範囲を超えた整数（`Int64` に `18446744073709551615` で `-1`）、`Bool` の `2`、ゼロ日付、`\Z` を、エラーにせず別の値にする。専用の writer を足すかを、B-075（CSV / Parquet）の結果を見て決める。足す場合の変更点は設計書の方針（案）の (a)〜(d)。
 
-## B-158 [ready|P3] MySQL 5.5.3 以降に対応する
-- 依存: B-080
-- 概要: B-080 の調査結果（設計書 11 節）に基づき、`dialectFor` の拒否を 5.5 まで緩め、5.5 は 5.7 向けの `dialect`（`mysql57`）をそのまま使う（B-095 と同じ形）。`dialect` の中身は変えない。確認した版は 5.5.62 だけで、5.5.3 より前は `utf8mb4` がなく実機もないので、対応せず拒否のままにする。5.5.62 は TLS 1.0 までなので、暗号化してつなぐ手段は B-082 の結論による。
-- 仕様:
-  - 前提: `internal/source/dialect.go` の `dialectFor` は今、`fmt.Sscanf(version, "%d.%d", ...)` で 5.6 / 5.7 を `mysql57` にし、それ以外の 5 系を拒否する。5.5 の判定には 3 つ目の数（パッチ）が要るので、`%d.%d.%d` で読む。パッチが読めない版の文字列は、5.5 としては拒否する。
-  - 前提: B-159（TLS の下限を下げるフラグ）はこの項目の時点で未実装。README の 5.5 の注意は、平文（`--ssl-mode disabled`）でしかつながらないことを書く。B-159 が先に入っていれば、そのフラグでつなげる案内に書き換える（設計書 18.6）。
-  - 前提: `mysqldance check` の 5.5 での動作（`START TRANSACTION READ ONLY` がない。設計書 11 節の B-080）は、この項目の対象外。README の 5.5 の注意に「`check` は確かめていない」と書く。
-  - 前提: 統合テストは、`mysql:5.5`（`--platform linux/amd64`、`--ssl-mode disabled`）の専用タスク `task test:integration:mysql55`（`Taskfile.yml` の `mysql56` / `mysql57` に倣う）。`task test:integration` の既定には入れない。既存の `mysql56` / `mysql57` が落ちるテストがある（設計書 14.8）ので、新しいタスクは 5.5 で通るものだけを対象にし、通らないテストは skip の理由を書く。
-- 受け入れ条件:
-  - [ ] `dialectFor` が 5.5.3 以降の 5.5 を `mysql57` にし、5.5.3 より前と 5.4 以前は拒否のまま。拒否のメッセージを版に合わせる。`dialect` 以外のコードにバージョン固有の分岐を入れない
-  - [ ] 5.5.62 の実機で統合テストが通る（`mysql:5.5`、`--platform linux/amd64`、`--ssl-mode disabled` の専用タスク。`task test:integration` の既定には含めない）
-  - [ ] 5.5 の出力（`--target mysql`）を新しい 8.4 と MariaDB に復元して、行数と値が一致する往復テストがある（ゼロ日付、暗黙の `TIMESTAMP` の既定値、日本語を含む）
-  - [ ] README の対象バージョンと、5.5 の注意（確認した版が 5.5.62 だけであること、TLS を使えず平文になること、`--ssl-mode preferred` と `required` は `unexpected EOF` で失敗すること）、「Compatibility」の表を更新する
-
 ## B-159 [ready|P3] `--tls-min-version` と `--tls-legacy-ciphers` を足して、古いサーバーに TLS でつなげるようにする
 - 依存: B-082
 - 概要: 設計書 18 節（B-082）の案どおり、TLS の下限（既定 1.2）を下げる `--tls-min-version` と、RSA 鍵交換のスイートを足す `--tls-legacy-ciphers`（既定は偽）を足す。`GODEBUG` に頼らず、5.5.62 と 5.7.21 と 5.7.44 に TLS でつなげる。
@@ -581,6 +567,12 @@
   - [ ] `--latin1-as-utf8` だけを指定した実行の出力は変わらない
   - [ ] `README.md` に `--latin1-as` と、`EUC-JP` の表がサーバーの `ujis` と違う点（14.9.2）を書く
 
+## B-261 [todo|P3] `mysqldance check` が、TLS の失敗が `unexpected EOF` で返るサーバーで C02 の結果を出さない
+- 依存: B-158
+- 概要: 証明書を設定した 5.5.62 に既定の `--ssl-mode preferred` で `check` を実行すると、結果を出さず `check failed: unexpected EOF`・終了コード 2 になる（B-158 のレビューで見つけ、実機で再現した）。README の「TLS のハンドシェイクの失敗は C02 で終了コード 1」に合わない。`internal/source/inspect.go` の TLS の失敗の判定が `unexpected EOF` を拾わない。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`。`unexpected EOF` を TLS の失敗とみなす条件と、B-159 のヒントとの重なり）
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
@@ -726,6 +718,7 @@
 ## B-153 [done|P2] MariaDB の統合テストの前提を MariaDB に合わせて直す
 ## B-154 [done|P3] トリガー・ルーチン・イベントの本体にある DB 名の修飾を警告する
 ## B-157 [done|P3] Cloudflare D1 に復元できる出力（`--target d1`）を設計する
+## B-158 [done|P3] MySQL 5.5.3 以降に対応する
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 ## B-166 [done|P2] マスク: 読んだ行を書き出す前に変換する仕組みと、固定値・NULL 化の変換
 ## B-167 [done|P2] マスク: 長さと文字種を保つ決定的な変換（`hash_keep_shape`）

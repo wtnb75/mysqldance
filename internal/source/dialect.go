@@ -18,7 +18,7 @@ import (
 
 // dialect collects everything that depends on the kind and version of the
 // server: the catalog queries, the session settings, and how some of their
-// results are read. Support for another server (MariaDB) or version (5.7 and 5.6, which
+// results are read. Support for another server (MariaDB) or version (5.7, 5.6 and 5.5, which
 // lack VIEW_TABLE_USAGE and INVISIBLE columns) is added here, in one place;
 // no other code branches on the server.
 //
@@ -182,8 +182,9 @@ var mariadb = func() dialect {
 	return d
 }()
 
-// mysql57 is MySQL 5.7 (checked on 5.7.44) and MySQL 5.6 (checked on 5.6.51;
-// the queries and their results are the same). The catalog queries of mysql8
+// mysql57 is MySQL 5.7 (checked on 5.7.44), MySQL 5.6 (checked on 5.6.51) and
+// MySQL 5.5.3 and later of 5.5 (checked on 5.5.62); the queries and their
+// results are the same on 5.6.51 and 5.5.62. The catalog queries of mysql8
 // work unchanged; what differs is the lack of VIEW_TABLE_USAGE, of
 // show_create_table_verbosity before 5.7.22, and of DEFAULT_GENERATED in EXTRA.
 // SHOW CREATE output keeps its 5.7 form (int(11), latin1): a dump of 5.7 is
@@ -192,7 +193,7 @@ var mysql57 = func() dialect {
 	d := mysql8
 	d.name = "mysql57"
 	// 5.7.22 and later have show_create_table_verbosity, and a global ON would
-	// add ROW_FORMAT to SHOW CREATE TABLE. 5.7.21 and earlier and 5.6 lack it:
+	// add ROW_FORMAT to SHOW CREATE TABLE. 5.7.21 and earlier, 5.6 and 5.5 lack it:
 	// the version is not told apart, the statement is sent and only the error
 	// "Unknown system variable" is ignored (B-141, R-069 in
 	// docs/review-decisions.md).
@@ -200,7 +201,7 @@ var mysql57 = func() dialect {
 	d.tolerate = map[string]uint16{setVerbosity: errUnknownSystemVariable}
 	d.viewDeps = viewDefinitions
 	d.columnDefault = mysql57ColumnDefault
-	// 5.7 and 5.6 parse a CHECK and ignore it: TABLE_CONSTRAINTS never lists one,
+	// 5.7, 5.6 and 5.5 parse a CHECK and ignore it: TABLE_CONSTRAINTS never lists one,
 	// and it has neither CHECK_CONSTRAINTS nor ENFORCED, so the query keeps the
 	// shape of the others and returns no row.
 	d.defChecks = "SELECT TABLE_NAME, CONSTRAINT_NAME, '', 'YES' FROM information_schema.TABLE_CONSTRAINTS" +
@@ -249,8 +250,8 @@ func checkParallelSupported(d dialect, jobs int) error {
 }
 
 // dialectFor picks the dialect for a server reporting SELECT VERSION().
-// MySQL 5.6 (5.6.51 was checked), MySQL 5.7 (5.7.44 was checked), MySQL 8.0 and
-// later, MariaDB (10.11 and 11.4 were checked) and TiDB (v8.5.7 was checked) are
+// MySQL 5.5.3 and later of 5.5 (5.5.62 was checked), MySQL 5.6 (5.6.51 was
+// checked), MySQL 5.7 (5.7.44 was checked), MySQL 8.0 and later, MariaDB (10.11 and 11.4 were checked) and TiDB (v8.5.7 was checked) are
 // supported; MariaDB and TiDB are not rejected by version.
 func dialectFor(version string) (dialect, error) {
 	lower := strings.ToLower(version)
@@ -262,16 +263,20 @@ func dialectFor(version string) (dialect, error) {
 		return tidb, nil
 	}
 	// "8.0.46-0ubuntu0.22.04.1" and "5.7.44-log" read as 8 and 5.7.
-	var major, minor int
-	n, _ := fmt.Sscanf(version, "%d.%d", &major, &minor)
+	var major, minor, patch int
+	n, _ := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch)
 	switch {
 	case n >= 1 && major >= 8:
 		return mysql8, nil
-	// 5.6 reads as 5.7 does (the design document, section 11, B-079).
-	case n == 2 && major == 5 && (minor == 6 || minor == 7):
+	// 5.6 and 5.5 read as 5.7 does (the design document, section 11, B-079 and
+	// B-080).
+	case n >= 2 && major == 5 && (minor == 6 || minor == 7):
+		return mysql57, nil
+	// 5.5.3 is the first with utf8mb4. A 5.5 without a patch number is refused.
+	case n == 3 && major == 5 && minor == 5 && patch >= 3:
 		return mysql57, nil
 	}
-	return dialect{}, fmt.Errorf("unsupported server version %q: MySQL 5.6 or later (or MariaDB) is required", version)
+	return dialect{}, fmt.Errorf("unsupported server version %q: MySQL 5.5.3 or later (or MariaDB) is required", version)
 }
 
 // viewTableUsage reads the references of views from VIEW_TABLE_USAGE (8.0.13+).

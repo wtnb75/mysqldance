@@ -104,24 +104,37 @@ func isMySQL57(t *testing.T, conn *sql.Conn) bool {
 	return strings.HasPrefix(serverVersion(t, conn), "5.7.")
 }
 
-// isMySQL56 reports whether the test server is MySQL 5.6. Tests use it only to
-// skip checks of what 5.6 lacks (JSON, generated columns, several triggers for
-// one event, user names over 16 characters).
+// isMySQL56 reports whether the test server is MySQL 5.6.
 func isMySQL56(t *testing.T, conn *sql.Conn) bool {
 	t.Helper()
 	return strings.HasPrefix(serverVersion(t, conn), "5.6.")
 }
 
-// isMySQL5 reports whether the test server is MySQL 5.6 or 5.7, which have no
-// INVISIBLE columns, functional keys, CHECK, show_create_table_verbosity
-// (5.7.21 and 5.6) or utf8mb4_0900 collations.
+// isMySQL55 reports whether the test server is MySQL 5.5. Tests use it only to
+// skip checks of what 5.5 lacks and 5.6 has (fractional seconds,
+// CURRENT_TIMESTAMP as a DATETIME default, START TRANSACTION READ ONLY, TLS 1.2).
+func isMySQL55(t *testing.T, conn *sql.Conn) bool {
+	t.Helper()
+	return strings.HasPrefix(serverVersion(t, conn), "5.5.")
+}
+
+// isMySQLBefore57 reports whether the test server is MySQL 5.5 or 5.6, which
+// have no JSON, generated columns or several triggers for one event.
+func isMySQLBefore57(t *testing.T, conn *sql.Conn) bool {
+	t.Helper()
+	return isMySQL55(t, conn) || isMySQL56(t, conn)
+}
+
+// isMySQL5 reports whether the test server is MySQL 5.5, 5.6 or 5.7, which have
+// no INVISIBLE columns, functional keys, CHECK, show_create_table_verbosity
+// (before 5.7.22) or utf8mb4_0900 collations.
 func isMySQL5(t *testing.T, conn *sql.Conn) bool {
 	t.Helper()
-	return isMySQL56(t, conn) || isMySQL57(t, conn)
+	return isMySQLBefore57(t, conn) || isMySQL57(t, conn)
 }
 
 // testUser names an account of a test: prefix and the random part of the name
-// of db, cut to 16 characters, the limit of MySQL 5.6 (5.7 allows 32).
+// of db, cut to 16 characters, the limit of MySQL 5.5 and 5.6 (5.7 allows 32).
 func testUser(prefix, db string) string {
 	id := strings.TrimPrefix(db, "mysqldance_test_")
 	return prefix + id[:min(len(id), max(0, 16-len(prefix)))]
@@ -138,11 +151,12 @@ func serverVersion(t *testing.T, conn *sql.Conn) string {
 	return v
 }
 
-// skipOnMySQL56 skips the test on MySQL 5.6, whose fixture needs what 5.6 lacks.
-func skipOnMySQL56(t *testing.T, conn *sql.Conn, what string) {
+// skipBeforeMySQL57 skips the test on MySQL 5.5 and 5.6, which lack what the
+// fixture needs.
+func skipBeforeMySQL57(t *testing.T, conn *sql.Conn, what string) {
 	t.Helper()
-	if isMySQL56(t, conn) {
-		t.Skipf("MySQL 5.6 has no %s", what)
+	if isMySQLBefore57(t, conn) {
+		t.Skipf("MySQL 5.5 and 5.6 have no %s", what)
 	}
 }
 

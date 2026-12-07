@@ -142,6 +142,9 @@ func TestInspectTLSFailureIsAFinding(t *testing.T) {
 // (design document, section 13.6, item 2). The result is written in 13.6.
 func TestInspectStartTransactionReadOnly(t *testing.T) {
 	_, db, conn := testDB(t)
+	if isMySQL55(t, conn) {
+		t.Skip("MySQL 5.5 has no START TRANSACTION READ ONLY; mysqldance check is not verified on 5.5")
+	}
 	mustExec(t, conn, "CREATE TABLE t (a int) ENGINE=InnoDB")
 	version := serverVersion(t, conn)
 	if _, err := conn.ExecContext(context.Background(), "START TRANSACTION READ ONLY"); err != nil {

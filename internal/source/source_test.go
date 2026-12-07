@@ -44,7 +44,7 @@ func TestRowsPrimaryKeyOrder(t *testing.T) {
 	// A collation whose order differs from the binary one: as_cs orders a/A
 	// next to each other (binary order is A, B, a). MariaDB has no as_cs, so
 	// it uses a case-insensitive one (binary order is B, a, c) on other rows.
-	// MySQL 5.7 and 5.6 have no utf8mb4_0900 collations and do the same.
+	// MySQL 5.7, 5.6 and 5.5 have no utf8mb4_0900 collations and do the same.
 	collation, strRows, wantStrs := "utf8mb4_0900_as_cs", "('a'),('B'),('A')", [][]string{{"'A'"}, {"'B'"}, {"'a'"}}
 	if isMariaDB(t, conn) || isMySQL5(t, conn) {
 		collation, strRows, wantStrs = "utf8mb4_general_ci", "('a'),('B'),('c')", [][]string{{"'B'"}, {"'a'"}, {"'c'"}}
@@ -179,7 +179,7 @@ func TestRowsNoKeyDuplicates(t *testing.T) {
 
 func TestGeneratedAndInvisibleColumns(t *testing.T) {
 	cfg, db, conn := testDB(t)
-	skipOnMySQL56(t, conn, "generated or INVISIBLE columns")
+	skipBeforeMySQL57(t, conn, "generated or INVISIBLE columns")
 	// MySQL 5.7 has no INVISIBLE columns: the table has generated ones only.
 	invisible, cols, want := " h INT INVISIBLE,", "id, a, h, c", [][]string{{"1", "5", "7", "'2024-01-02 03:04:05'"}}
 	wantNames, vals := []string{"id", "a", "h", "c"}, "1, 5, 7, '2024-01-02 03:04:05'"
@@ -226,16 +226,22 @@ func TestEmptyTable(t *testing.T) {
 
 func TestValueLiterals(t *testing.T) {
 	cfg, db, conn := testDB(t)
-	// MySQL 5.6 has no JSON type: the column is TEXT there, which keeps the
+	// MySQL 5.5 and 5.6 have no JSON type: the column is TEXT there, which keeps the
 	// text as written, as MariaDB's JSON does.
 	jsonType := "JSON"
-	if isMySQL56(t, conn) {
+	if isMySQLBefore57(t, conn) {
 		jsonType = "TEXT"
+	}
+	// MySQL 5.5 has no fractional seconds: dt6 is a plain DATETIME there, and the
+	// server drops the fraction of the value.
+	dt6Type, dt6Want := "DATETIME(6)", "'2024-01-02 03:04:05.123456'"
+	if isMySQL55(t, conn) {
+		dt6Type, dt6Want = "DATETIME", "'2024-01-02 03:04:05'"
 	}
 	mustExec(t, conn,
 		"CREATE TABLE v (id INT PRIMARY KEY,"+
 			" b BLOB, bin BINARY(3), vb VARBINARY(8), bit5 BIT(5),"+
-			" dt DATETIME, dt6 DATETIME(6), ts TIMESTAMP NULL,"+
+			" dt DATETIME, dt6 "+dt6Type+", ts TIMESTAMP NULL,"+
 			" j "+jsonType+", dec_ DECIMAL(10,3), f FLOAT, txt TEXT, vc VARCHAR(20), ch CHAR(3),"+
 			" u BIGINT UNSIGNED, e ENUM('x','y'), d DATE, tm TIME, y YEAR, es VARCHAR(5), eb BLOB)",
 		// The fixture session uses +09:00; the snapshot must read UTC.
@@ -260,14 +266,14 @@ func TestValueLiterals(t *testing.T) {
 	want := [][]string{
 		{"1",
 			"0x00FF41", "0x616200", "0x0001", "b'10101'",
-			"'2024-01-02 03:04:05'", "'2024-01-02 03:04:05.123456'", "'2024-01-02 03:00:00'",
+			"'2024-01-02 03:04:05'", dt6Want, "'2024-01-02 03:00:00'",
 			`'{\"a\": [1, \"x\"], \"b\": 1}'`, "-12.500", "1.5", `'line1\nit\'s \"q\"'`, "'abc'", "'xy'",
 			"18446744073709551615", "'y'", "'2024-02-29'", "'-01:02:03'", "2024", "''", "''"},
 		{"2", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL",
 			"NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL"},
 	}
-	if isMariaDB(t, conn) || isMySQL56(t, conn) {
-		// MariaDB's JSON is LONGTEXT (and 5.6's column is TEXT): the text is kept
+	if isMariaDB(t, conn) || isMySQLBefore57(t, conn) {
+		// MariaDB's JSON is LONGTEXT (and the column of 5.5 and 5.6 is TEXT): the text is kept
 		// as written, where MySQL returns its normalized form (keys sorted).
 		want[0][8] = `'{\"b\": 1, \"a\": [1, \"x\"]}'`
 	}

@@ -1694,6 +1694,21 @@
   - [x] 実装を別項目に分ける案（writer、`--rows-per-file` との関係、README、`wrangler` での確認）を設計書に書く
 - 結果: 設計書 24 節に D1 の制限（出典・確認日つき）、`--target d1` の出力の形、実装を分ける案を記録した。コードは変えていない。
 
+## B-158 [done|P3] MySQL 5.5.3 以降に対応する
+- 依存: B-080
+- 概要: B-080 の調査結果（設計書 11 節）に基づき、`dialectFor` の拒否を 5.5 まで緩め、5.5 は 5.7 向けの `dialect`（`mysql57`）をそのまま使う（B-095 と同じ形）。`dialect` の中身は変えない。確認した版は 5.5.62 だけで、5.5.3 より前は `utf8mb4` がなく実機もないので、対応せず拒否のままにする。5.5.62 は TLS 1.0 までなので、暗号化してつなぐ手段は B-082 の結論による。
+- 仕様:
+  - 前提: `internal/source/dialect.go` の `dialectFor` は今、`fmt.Sscanf(version, "%d.%d", ...)` で 5.6 / 5.7 を `mysql57` にし、それ以外の 5 系を拒否する。5.5 の判定には 3 つ目の数（パッチ）が要るので、`%d.%d.%d` で読む。パッチが読めない版の文字列は、5.5 としては拒否する。
+  - 前提: B-159（TLS の下限を下げるフラグ）はこの項目の時点で未実装。README の 5.5 の注意は、平文（`--ssl-mode disabled`）でしかつながらないことを書く。B-159 が先に入っていれば、そのフラグでつなげる案内に書き換える（設計書 18.6）。
+  - 前提: `mysqldance check` の 5.5 での動作（`START TRANSACTION READ ONLY` がない。設計書 11 節の B-080）は、この項目の対象外。README の 5.5 の注意に「`check` は確かめていない」と書く。
+  - 前提: 統合テストは、`mysql:5.5`（`--platform linux/amd64`、`--ssl-mode disabled`）の専用タスク `task test:integration:mysql55`（`Taskfile.yml` の `mysql56` / `mysql57` に倣う）。`task test:integration` の既定には入れない。既存の `mysql56` / `mysql57` が落ちるテストがある（設計書 14.8）ので、新しいタスクは 5.5 で通るものだけを対象にし、通らないテストは skip の理由を書く。
+- 受け入れ条件:
+  - [x] `dialectFor` が 5.5.3 以降の 5.5 を `mysql57` にし、5.5.3 より前と 5.4 以前は拒否のまま。拒否のメッセージを版に合わせる。`dialect` 以外のコードにバージョン固有の分岐を入れない
+  - [x] 5.5.62 の実機で統合テストが通る（`mysql:5.5`、`--platform linux/amd64`、`--ssl-mode disabled` の専用タスク。`task test:integration` の既定には含めない）
+  - [x] 5.5 の出力（`--target mysql`）を新しい 8.4 と MariaDB に復元して、行数と値が一致する往復テストがある（ゼロ日付、暗黙の `TIMESTAMP` の既定値、日本語を含む）
+  - [x] README の対象バージョンと、5.5 の注意（確認した版が 5.5.62 だけであること、TLS を使えず平文になること、`--ssl-mode preferred` と `required` は `unexpected EOF` で失敗すること）、「Compatibility」の表を更新する
+- 結果: `dialectFor` が 5.5.3 以降の 5.5 を `mysql57` にした。5.5.62 は `task test:integration:mysql55` で全テストと、8.4・MariaDB 10.11 / 11.4 への往復が通った。公式イメージは証明書がないので `--ssl-mode preferred` は平文に落ち、`unexpected EOF` になるのは証明書を設定したサーバーだけ（README に両方を書いた）。
+
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 - 概要: 本番データを性能試験・再現試験用に持ち出すため、`DB.TABLE.COLUMN` ごとに変換を宣言する YAML のルールファイルを `--mask-rules` で受け取る。salt は環境変数か `--salt-file` から読み（コマンドラインのフラグでは受け取らない。ファイルの権限が緩ければエラー）、出力にもログにも出さない。salt が未設定・空・短い（16 バイト未満）ならエラーにし、既定の salt は持たない。存在しない表・列、型に合わない変換、重複したルールはダンプの前にエラーにする（`--exclude-table` と同じ検証の流儀）。変換そのものは B-166 以降。書式は関数呼び出しの文字列でなく、`use:` と名前付きの引数を持つ構造化した形にする。変換は入れ子にできる（JSON のパスごとに変換を持つ）。全変換に共通するキー（`domain`、`when`、`on_null`、`on_collision`）を許す。知らない変換名・引数名はエラーにする。ファイルに `version` を持たせる。
 - 仕様:

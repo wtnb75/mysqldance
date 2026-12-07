@@ -11,14 +11,21 @@ import (
 
 func TestDefs(t *testing.T) {
 	cfg, db, conn := testDB(t)
-	// MariaDB and MySQL 5.7 (and 5.6; mysql57 below covers both) have no
+	// MariaDB and MySQL 5.7 (and 5.6 and 5.5; mysql57 below covers all) have no
 	// functional key parts. 5.7 also drops DESC of a key part and parses a CHECK
 	// without keeping it.
 	functionalKey, wantFunctional := " KEY ((qty + 1)),", 1
 	mariadb, mysql57 := isMariaDB(t, conn), isMySQL5(t, conn)
-	// MySQL 5.6 has no generated columns: twice is a plain column there.
+	// MySQL 5.5 has a CURRENT_TIMESTAMP default for TIMESTAMP only, and no
+	// FULLTEXT index on InnoDB.
+	mysql55 := isMySQL55(t, conn)
+	createdType, fulltextKey := "DATETIME", " FULLTEXT KEY ft_note (note),"
+	if mysql55 {
+		createdType, fulltextKey = "TIMESTAMP", ""
+	}
+	// MySQL 5.5 and 5.6 have no generated columns: twice is a plain column there.
 	twiceDef, wantGenerated := "INT AS (parent_id * 2) VIRTUAL", true
-	if isMySQL56(t, conn) {
+	if isMySQLBefore57(t, conn) {
 		twiceDef, wantGenerated = "INT", false
 	}
 	if mariadb || mysql57 {
@@ -31,13 +38,13 @@ func TestDefs(t *testing.T) {
 			" parent_id BIGINT UNSIGNED NULL,"+
 			" code VARCHAR(10) NOT NULL DEFAULT 'x',"+
 			" qty DECIMAL(10,2) NOT NULL DEFAULT 1.50,"+
-			" created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"+
+			" created "+createdType+" NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"+
 			" note VARCHAR(100) NULL,"+
 			" twice "+twiceDef+","+
 			" PRIMARY KEY (id),"+
 			" KEY idx_note (note(10), created DESC),"+
 			functionalKey+
-			" FULLTEXT KEY ft_note (note),"+
+			fulltextKey+
 			" CONSTRAINT fk_parent FOREIGN KEY (parent_id, code) REFERENCES parent (id, code) ON DELETE CASCADE ON UPDATE RESTRICT,"+
 			" CONSTRAINT ck_qty CHECK (qty >= 0))",
 	)
@@ -108,7 +115,7 @@ func TestDefs(t *testing.T) {
 		ix.Parts[1].Column != "created" || ix.Parts[1].Desc == mysql57 {
 		t.Errorf("idx_note = %+v", ix)
 	}
-	if ix := idx["ft_note"]; ix.Kind != "FULLTEXT" {
+	if ix := idx["ft_note"]; !mysql55 && ix.Kind != "FULLTEXT" {
 		t.Errorf("ft_note = %+v", ix)
 	}
 	functional := 0
@@ -154,7 +161,7 @@ func TestDefs(t *testing.T) {
 func TestDefsChecks(t *testing.T) {
 	cfg, db, conn := testDB(t)
 	if isMySQL5(t, conn) {
-		t.Skip("MySQL 5.7 and 5.6 parse a CHECK and ignore it")
+		t.Skip("MySQL 5.7, 5.6 and 5.5 parse a CHECK and ignore it")
 	}
 	// MariaDB takes no CONSTRAINT name on a column and has no NOT ENFORCED, so
 	// there the column's CHECK is looked up by its expression, not its name.

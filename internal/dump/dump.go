@@ -324,7 +324,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	// on MySQL 8.0 and 8.4 (design 14.8), so another server is refused here, before
 	// the output directory is touched.
 	if rewriteSchema && !snap.Latin1RewriteSupported() {
-		return errors.New("--latin1-as-utf8 with --target mysql rewrites the schema, which is supported only for MySQL 8.0 and 8.4 (not 5.7, 5.6, MariaDB, TiDB, 8.1 to 8.3 or 9.x); use --target sqlite or postgres, or another server")
+		return errors.New("--latin1-as-utf8 with --target mysql rewrites the schema, which is supported only for MySQL 8.0 and 8.4 (not 5.7, 5.6, 5.5, MariaDB, TiDB, 8.1 to 8.3 or 9.x); use --target sqlite or postgres, or another server")
 	}
 	// The rules and the latin1 specs are checked against the databases before the
 	// output directory is touched, so a wrong one leaves it as it was.

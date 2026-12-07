@@ -2,7 +2,6 @@ package dump
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -21,26 +20,32 @@ func (e *env) serverVersion(t *testing.T) string {
 	return v
 }
 
-// isMySQL56 reports whether the test server is MySQL 5.6. Tests use it only to
-// leave out what 5.6 lacks (JSON, generated columns, several triggers for one
-// event); production code never asks.
+// isMySQL56 reports whether the test server is MySQL 5.6.
 func (e *env) isMySQL56(t *testing.T) bool {
 	t.Helper()
 	return strings.HasPrefix(e.serverVersion(t), "5.6.")
 }
 
-// isMySQL5 reports whether the test server is MySQL 5.6 or 5.7, which lack
+// isMySQLBefore57 reports whether the test server is MySQL 5.5 or 5.6, which
+// lack JSON, generated columns and several triggers for one event.
+func (e *env) isMySQLBefore57(t *testing.T) bool {
+	t.Helper()
+	return e.isMySQL55(t) || e.isMySQL56(t)
+}
+
+// isMySQL5 reports whether the test server is MySQL 5.5, 5.6 or 5.7, which lack
 // INVISIBLE columns, CHECK constraints and the utf8mb4_0900 collations.
 func (e *env) isMySQL5(t *testing.T) bool {
 	t.Helper()
-	return e.isMySQL56(t) || e.isMySQL57(t)
+	return e.isMySQLBefore57(t) || e.isMySQL57(t)
 }
 
-// skipOnMySQL56 skips the test on MySQL 5.6, whose fixture needs what 5.6 lacks.
-func (e *env) skipOnMySQL56(t *testing.T, what string) {
+// skipBeforeMySQL57 skips the test on MySQL 5.5 and 5.6, which lack what the
+// fixture needs.
+func (e *env) skipBeforeMySQL57(t *testing.T, what string) {
 	t.Helper()
-	if e.isMySQL56(t) {
-		t.Skipf("MySQL 5.6 has no %s", what)
+	if e.isMySQLBefore57(t) {
+		t.Skipf("MySQL 5.5 and 5.6 have no %s", what)
 	}
 }
 
@@ -51,6 +56,24 @@ func (e *env) requireMySQL56(t *testing.T) {
 	if !e.isMySQL56(t) {
 		t.Skip("MySQL 5.6 only")
 	}
+}
+
+// legacyObjects are the tables and views that the round-trip tests of 5.5 and
+// 5.6 have in common: foreign keys, a table without a key, MyISAM, and views
+// whose name order is not their creation order (a_top needs m_mid, which needs
+// z_base). md must exist before them.
+var legacyObjects = []string{
+	"CREATE TABLE fk_parent (id INT PRIMARY KEY)",
+	"CREATE TABLE fk_child (id INT PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES fk_parent (id) ON DELETE CASCADE)",
+	"INSERT INTO fk_parent VALUES (1), (2)",
+	"INSERT INTO fk_child VALUES (1, 1), (2, 2)",
+	"CREATE TABLE nokey (a INT, b VARCHAR(10))",
+	"INSERT INTO nokey VALUES (1, 'x'), (1, 'x'), (NULL, NULL)",
+	"CREATE TABLE my (id INT PRIMARY KEY, v VARCHAR(5)) ENGINE=MyISAM",
+	"INSERT INTO my VALUES (1, 'm')",
+	"CREATE VIEW z_base AS SELECT id, b FROM md",
+	"CREATE VIEW m_mid AS SELECT id FROM z_base",
+	"CREATE VIEW a_top AS SELECT m.id FROM m_mid m JOIN nokey k ON k.a = m.id",
 }
 
 // TestMySQL56RoundTrip dumps a 5.6 database that has what 5.6 writes
@@ -100,19 +123,8 @@ func TestMySQL56RoundTrip(t *testing.T) {
 		// itself (explicit_defaults_for_timestamp = OFF, the 5.6 default).
 		"CREATE TABLE z (id INT NOT NULL PRIMARY KEY, a TIMESTAMP NOT NULL, b TIMESTAMP NOT NULL)",
 		"INSERT INTO z (id, a) VALUES (1, '2024-01-02 03:04:05'), (2, '2024-06-07 08:09:10')",
-		"CREATE TABLE fk_parent (id INT PRIMARY KEY)",
-		"CREATE TABLE fk_child (id INT PRIMARY KEY, p INT, FOREIGN KEY (p) REFERENCES fk_parent (id) ON DELETE CASCADE)",
-		"INSERT INTO fk_parent VALUES (1), (2)",
-		"INSERT INTO fk_child VALUES (1, 1), (2, 2)",
-		"CREATE TABLE nokey (a INT, b VARCHAR(10))",
-		"INSERT INTO nokey VALUES (1, 'x'), (1, 'x'), (NULL, NULL)",
-		"CREATE TABLE my (id INT PRIMARY KEY, v VARCHAR(5)) ENGINE=MyISAM",
-		"INSERT INTO my VALUES (1, 'm')",
-		// a_top needs m_mid, which needs z_base: name order is not creation order.
-		"CREATE VIEW z_base AS SELECT id, b FROM md",
-		"CREATE VIEW m_mid AS SELECT id FROM z_base",
-		"CREATE VIEW a_top AS SELECT m.id FROM m_mid m JOIN nokey k ON k.a = m.id",
 	)
+	e.exec(t, legacyObjects...)
 
 	dir := t.TempDir()
 	e.dump(t, dir, db)
@@ -148,11 +160,5 @@ func TestMySQL56RoundTrip(t *testing.T) {
 	}
 	e.roundTrip(t, dir, db)
 
-	if second := restoreServer(t); second != nil {
-		second.createdByDump(t, db)
-		second.restore(t, dir)
-		if after := second.contents(t, db); !reflect.DeepEqual(after, before) {
-			t.Errorf("database %s differs after restoring into the second server\nbefore: %q\nafter:  %q", db, before, after)
-		}
-	}
+	compareOnRestoreServer(t, dir, db, before)
 }

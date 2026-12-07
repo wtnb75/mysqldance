@@ -36,7 +36,9 @@ func TestVersionFindings(t *testing.T) {
 		{"8.0.11-TiDB-v7.5.1", finding.Info, "not tested", 2},
 		{"8.0.11-tidb-v8.5.7", finding.OK, "tidb", 2}, // dialectFor does not care about the case
 		{"8.0.11-TiDB-v8.5.70", finding.Info, "not tested", 2},
-		{"5.5.62", finding.Error, "unsupported server version", 1},
+		// 5.5 is dumped, but check was not tried on it, so it stays "not tested".
+		{"5.5.62", finding.Info, "not tested", 2},
+		{"5.5.2", finding.Error, "unsupported server version", 1},
 	}
 	for _, c := range cases {
 		fs := versionFindings(c.version)
@@ -55,9 +57,20 @@ func TestVersionFindings(t *testing.T) {
 			t.Errorf("%s: severity %s, want %s", c.version, f.Severity, c.sev)
 		}
 	}
+	// 5.5.62 is tested for the dump only, and 9.x not at all: one message is true
+	// for both.
+	if got := versionFindings("5.5.62")[0].Message; !strings.Contains(got, "not tested, or is tested for the dump only") {
+		t.Errorf("message %q does not leave room for a tested dump", got)
+	}
+	// The note of the dialect names every series that reads with it, and does not
+	// promise a restore destination that was not tried for all of them.
+	if got := versionFindings("5.5.62")[1].Message; !strings.Contains(got, "MySQL 5.5, 5.6 and 5.7") ||
+		strings.Contains(got, "restoring into") || !strings.Contains(got, "Compatibility") {
+		t.Errorf("note %q: want 5.5, 5.6 and 5.7 and a pointer to Compatibility, no restore destination", got)
+	}
 	// A rejected version has the message of dialectFor, as the dump has.
-	_, err := dialectFor("5.5.62")
-	if got := versionFindings("5.5.62")[0].Message; got != err.Error() {
+	_, err := dialectFor("5.5.2")
+	if got := versionFindings("5.5.2")[0].Message; got != err.Error() {
 		t.Errorf("message %q differs from dialectFor's %q", got, err)
 	}
 }

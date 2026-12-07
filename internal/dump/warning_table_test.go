@@ -43,7 +43,12 @@ func TestWarningsCarryTable(t *testing.T) {
 	e := newEnv(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
-	e.exec(t, "CREATE TABLE a (id INT PRIMARY KEY, body TEXT, FULLTEXT KEY ft (body))")
+	// MySQL 5.5 has FULLTEXT indexes on MyISAM only.
+	engine := ""
+	if e.isMySQL55(t) {
+		engine = " ENGINE=MyISAM"
+	}
+	e.exec(t, "CREATE TABLE a (id INT PRIMARY KEY, body TEXT, FULLTEXT KEY ft (body))"+engine)
 	var log bytes.Buffer
 	err := Run(context.Background(), Options{
 		Source: e.cfg, DBs: []string{db}, OutDir: t.TempDir(), Log: testLogger(&log), Writer: writer.NewSQLite(datafile.Options{}),

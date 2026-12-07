@@ -124,8 +124,9 @@ func startReadOnly(ctx context.Context, conn *sql.Conn, lg *slog.Logger) error {
 	return err
 }
 
-// confirmed tells whether the README's Compatibility table lists this version of
-// the server as tested.
+// confirmed tells whether check was tried on this version of the server. It
+// follows the README's Compatibility table except for 5.5.62, which is tested
+// for the dump but not for check.
 func confirmed(version string, d dialect) bool {
 	if d.name == "mariadb" {
 		// "5.5.5-11.4.2-MariaDB": older replication protocols put a fixed prefix first.
@@ -150,8 +151,7 @@ func confirmed(version string, d dialect) bool {
 }
 
 // versionFindings is the check C01: the dialect that the dump would use for a
-// server that reports version, and whether the README lists that version as
-// tested. A version the dump refuses is an error with the message of dialectFor.
+// server that reports version, and whether check was tried on that version. A version the dump refuses is an error with the message of dialectFor.
 func versionFindings(version string) []finding.Finding {
 	d, err := dialectFor(version)
 	if err != nil {
@@ -161,13 +161,13 @@ func versionFindings(version string) []finding.Finding {
 		Message: fmt.Sprintf("server version %s is read as %s", version, d.name)}
 	if !confirmed(version, d) {
 		f.Severity = finding.Info
-		f.Message += "; this version is not tested (see Compatibility in the README)"
+		f.Message += "; this version is not tested, or is tested for the dump only (see Compatibility in the README)"
 	}
 	out := []finding.Finding{f}
 	switch d.name {
 	case "mysql57":
 		out = append(out, finding.Finding{ID: "C01", Severity: finding.Info, Scope: finding.Server,
-			Message: "MySQL 5.6 and 5.7 keep their own form in SHOW CREATE (int(11), latin1); the dump is for restoring into 5.7 or 8.x as it is"})
+			Message: "MySQL 5.5, 5.6 and 5.7 keep their own form in SHOW CREATE (int(11), latin1) and the dump is not converted; see Compatibility in the README for the restore destinations tried"})
 	case "mariadb":
 		out = append(out, finding.Finding{ID: "C01", Severity: finding.Info, Scope: finding.Server,
 			Message: "MariaDB keeps its own form in SHOW CREATE and its own collations; the dump is for restoring into MariaDB"})
