@@ -240,6 +240,10 @@ func TestSSLCipherByMode(t *testing.T) {
 		t.Run(tt.mode, func(t *testing.T) {
 			c := cfg
 			c.SSLMode = tt.mode
+			if tt.mode == "disabled" {
+				// The TLS options are refused without TLS.
+				c.TLSMinVersion, c.TLSLegacyCiphers = "", false
+			}
 			if c.Socket != "" && tt.mode != "required" {
 				t.Skip("TLS is not used on a Unix socket unless required")
 			}

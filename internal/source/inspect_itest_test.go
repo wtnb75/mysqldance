@@ -125,7 +125,7 @@ func TestInspectWrongPasswordIsAnErrorNotAFinding(t *testing.T) {
 func TestInspectTLSFailureIsAFinding(t *testing.T) {
 	cfg, db, _ := testDB(t)
 	if cfg.SSLMode == SSLDisabled {
-		t.Skip("the server offers no TLS 1.2 here")
+		t.Skip("TLS is not used with this server")
 	}
 	cfg.SSLMode, cfg.SSLCA = SSLVerifyCA, otherCA(t)
 	fs, err := Inspect(context.Background(), cfg, []string{db})

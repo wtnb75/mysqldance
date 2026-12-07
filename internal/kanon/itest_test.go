@@ -30,7 +30,9 @@ func testServer(t *testing.T) (source.Config, string) {
 	if err != nil {
 		t.Fatalf("parse MYSQLDANCE_TEST_DSN: %v", err)
 	}
-	cfg := source.Config{User: mc.User, Password: mc.Passwd, SSLMode: os.Getenv("MYSQLDANCE_TEST_SSL_MODE")}
+	cfg := source.Config{User: mc.User, Password: mc.Passwd, SSLMode: os.Getenv("MYSQLDANCE_TEST_SSL_MODE"),
+		TLSMinVersion:    os.Getenv("MYSQLDANCE_TEST_TLS_MIN_VERSION"),
+		TLSLegacyCiphers: os.Getenv("MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS") != ""}
 	if mc.Net == "unix" {
 		cfg.Socket = mc.Addr
 		return cfg, dsn

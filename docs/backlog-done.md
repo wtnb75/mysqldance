@@ -1709,6 +1709,21 @@
   - [x] README の対象バージョンと、5.5 の注意（確認した版が 5.5.62 だけであること、TLS を使えず平文になること、`--ssl-mode preferred` と `required` は `unexpected EOF` で失敗すること）、「Compatibility」の表を更新する
 - 結果: `dialectFor` が 5.5.3 以降の 5.5 を `mysql57` にした。5.5.62 は `task test:integration:mysql55` で全テストと、8.4・MariaDB 10.11 / 11.4 への往復が通った。公式イメージは証明書がないので `--ssl-mode preferred` は平文に落ち、`unexpected EOF` になるのは証明書を設定したサーバーだけ（README に両方を書いた）。
 
+## B-159 [done|P3] `--tls-min-version` と `--tls-legacy-ciphers` を足して、古いサーバーに TLS でつなげるようにする
+- 依存: B-082
+- 概要: 設計書 18 節（B-082）の案どおり、TLS の下限（既定 1.2）を下げる `--tls-min-version` と、RSA 鍵交換のスイートを足す `--tls-legacy-ciphers`（既定は偽）を足す。`GODEBUG` に頼らず、5.5.62 と 5.7.21 と 5.7.44 に TLS でつなげる。
+- 仕様:
+  - 決定: 設計書 18.4 のとおり、2 つの独立したフラグ。`--tls-min-version` は `1.0` / `1.1` / `1.2` / `1.3`（既定 `1.2`）、`--tls-legacy-ciphers` は真偽値（既定は偽。足すスイートは 18.4 の 5 つで、3DES と RC4 は足さない）。版を下げても暗号スイートは自動で足さない。失敗時に版やスイートを下げて再試行しない。
+  - 決定: 不正な版の値は使い方のエラー。`--ssl-mode disabled`、と、Unix ソケットでの `preferred`（TLS を使わない）との組み合わせは、起動時にエラー（`ValidateSSL` の流儀）。
+  - 前提: 反映先は `internal/source/tls.go` の `tlsConfig` の 4 か所の `MinVersion: tls.VersionTLS12`（`preferred`、`verify-identity`、`verify-ca` / CA 付き `required`、CA なし `required`）。`Config`（`ValidateSSL` の持ち主）に 2 つの欄を足す。
+  - 前提: 警告の文面は 18.4 の案を使い、`slog.Warn` を 1 回出す（どちらかが既定から変わったとき）。ハンドシェイクの失敗のヒントは、フラグを指定していないときの TLS の失敗に 1 行足す。対象のエラー（`unexpected EOF` など）は実装で実機の結果から決め、原因を断定せず両方の案を挙げる。
+  - 前提: 5.5.62 の実機確認は、B-158 の `task test:integration:mysql55` があればそれを使う。無ければ 5.5.62 は確かめず、5.7.21 と 5.7.44 だけを確かめて、5.5 は B-158 に回す（この項目の受け入れ条件の 5.5.62 は B-158 が先に入った場合のみ）。5.7.21 / 5.7.44 は `task test:integration:mysql57` を基にし、今の `GODEBUG=tlsrsakex=1` をフラグに置き換える。
+- 受け入れ条件:
+  - [x] 2 つのフラグを `tls.go` の 4 か所に反映し、`--ssl-mode disabled` と、Unix ソケットの `preferred` との組み合わせを起動時に拒否する（単体テスト）
+  - [x] 既定のままのときの挙動が今と変わらない（単体テスト）。どちらかが既定から変わったとき、`slog.Warn` を 1 回出す。ハンドシェイクの失敗のヒントを足す
+  - [x] 5.7.21、5.7.44 の実機（B-158 が入っていれば 5.5.62 も）で、`GODEBUG` なしで TLS の上のダンプが通る（専用タスクの統合テスト。`verify-ca` も含める）
+  - [x] README（フラグの表、TLS の節の警告、5.7 の `GODEBUG` の注意）と「Compatibility」の表を更新する
+
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 - 概要: 本番データを性能試験・再現試験用に持ち出すため、`DB.TABLE.COLUMN` ごとに変換を宣言する YAML のルールファイルを `--mask-rules` で受け取る。salt は環境変数か `--salt-file` から読み（コマンドラインのフラグでは受け取らない。ファイルの権限が緩ければエラー）、出力にもログにも出さない。salt が未設定・空・短い（16 バイト未満）ならエラーにし、既定の salt は持たない。存在しない表・列、型に合わない変換、重複したルールはダンプの前にエラーにする（`--exclude-table` と同じ検証の流儀）。変換そのものは B-166 以降。書式は関数呼び出しの文字列でなく、`use:` と名前付きの引数を持つ構造化した形にする。変換は入れ子にできる（JSON のパスごとに変換を持つ）。全変換に共通するキー（`domain`、`when`、`on_null`、`on_collision`）を許す。知らない変換名・引数名はエラーにする。ファイルに `version` を持たせる。
 - 仕様:

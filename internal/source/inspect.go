@@ -51,7 +51,7 @@ func inspect(ctx context.Context, cfg Config, dbs []string, seen func(string)) (
 	if err != nil {
 		return nil, err
 	}
-	sdb := sql.OpenDB(guardConnector{inner: connector, seen: seen})
+	sdb := sql.OpenDB(guardConnector{inner: tlsHintConnector{connector, cfg}, seen: seen})
 	// One session: the settings and the read-only transaction belong to it.
 	sdb.SetMaxOpenConns(1)
 	defer func() { err = errors.Join(err, sdb.Close()) }()
@@ -252,23 +252,22 @@ func isTLSError(err error) bool {
 	// not match) as plain errors that start with these prefixes. Only the
 	// innermost error is read, so a network error that merely quotes one is not
 	// taken for a TLS failure.
-	for {
-		next := errors.Unwrap(err)
-		if next == nil {
-			break
-		}
-		err = next
-	}
-	msg := err.Error()
+	msg := innermost(err).Error()
 	return strings.HasPrefix(msg, "tls: ") || strings.HasPrefix(msg, "x509: ")
 }
 
 // tlsFailureFinding is the check C02 for a connection that failed in the TLS
 // handshake or in the check of the certificate. It does not retry in plaintext.
 func tlsFailureFinding(err error) finding.Finding {
+	note := "the tool needs TLS 1.2 or later unless --tls-min-version says otherwise, and never falls back to " +
+		"plaintext by itself; --ssl-mode disabled sends the password and every row in plaintext"
+	// The hint already says what the options and disabled do.
+	var hinted *tlsHintError
+	if errors.As(err, &hinted) {
+		note = "the tool never falls back to plaintext by itself"
+	}
 	return finding.Finding{ID: "C02", Severity: finding.Error, Scope: finding.Server,
-		Message: fmt.Sprintf("the TLS connection failed: %v (the tool needs TLS 1.2 or later and never falls back to "+
-			"plaintext by itself; --ssl-mode disabled sends the password and every row in plaintext)", err),
+		Message:   fmt.Sprintf("the TLS connection failed: %v (%s)", err, note),
 		Recommend: []string{"--ssl-mode disabled"}}
 }
 
