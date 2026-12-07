@@ -124,7 +124,7 @@ func TestListTablesFollowsUse(t *testing.T) {
 // driver gives to the same columns (what SELECT ... LIMIT 0 returns).
 func TestTableInfoColumnTypes(t *testing.T) {
 	cfg, db, conn := testDB(t)
-	skipOnMySQL56(t, conn, "JSON")
+	skipBeforeMySQL57(t, conn, "JSON")
 	mustExec(t, conn, "CREATE TABLE ty (id INT PRIMARY KEY,"+
 		" c1 TINYINT, c2 SMALLINT, c3 MEDIUMINT, c4 INT, c5 BIGINT,"+
 		" u1 TINYINT UNSIGNED, u2 SMALLINT UNSIGNED, u3 MEDIUMINT UNSIGNED, u4 INT UNSIGNED, u5 BIGINT UNSIGNED,"+

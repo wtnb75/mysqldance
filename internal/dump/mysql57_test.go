@@ -95,13 +95,7 @@ func TestMySQL57RoundTrip(t *testing.T) {
 	}
 	e.roundTrip(t, dir, db)
 
-	if second := restoreServer(t); second != nil {
-		second.createdByDump(t, db)
-		second.restore(t, dir)
-		if after := second.contents(t, db); !reflect.DeepEqual(after, before) {
-			t.Errorf("database %s differs after restoring into the second server\nbefore: %q\nafter:  %q", db, before, after)
-		}
-	}
+	compareOnRestoreServer(t, dir, db, before)
 }
 
 // TestMySQL57ZeroDateDefault dumps a table whose TIMESTAMP NOT NULL column
@@ -171,6 +165,21 @@ func restoreServer(t *testing.T) *env {
 		return nil
 	}
 	return newRestoreEnv(t)
+}
+
+// compareOnRestoreServer restores the files of dir into the second server, when
+// one is configured, and compares database db there with before.
+func compareOnRestoreServer(t *testing.T, dir, db string, before map[string][]string) {
+	t.Helper()
+	second := restoreServer(t)
+	if second == nil {
+		return
+	}
+	second.createdByDump(t, db)
+	second.restore(t, dir)
+	if after := second.contents(t, db); !reflect.DeepEqual(after, before) {
+		t.Errorf("database %s differs after restoring into the second server\nbefore: %q\nafter:  %q", db, before, after)
+	}
 }
 
 // createdByDump drops database name at cleanup: the restored files create it.

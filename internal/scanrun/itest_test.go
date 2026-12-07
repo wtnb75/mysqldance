@@ -47,6 +47,18 @@ func testServer(t *testing.T) (source.Config, string) {
 	return cfg, dsn
 }
 
+// isMySQLBefore57 reports whether the server of db is MySQL 5.5 or 5.6. It is
+// not shared with the other test packages on purpose (R-072 in
+// docs/review-decisions.md).
+func isMySQLBefore57(t *testing.T, db *sql.DB) bool {
+	t.Helper()
+	var v string
+	if err := db.QueryRowContext(context.Background(), "SELECT VERSION()").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return strings.HasPrefix(v, "5.5.") || strings.HasPrefix(v, "5.6.")
+}
+
 // Run on a server: known addresses and phone numbers are found, in tables with
 // and without a key; binary, bit and generated columns, views and excluded
 // tables are not read; and neither the report nor the log holds a value.
@@ -57,6 +69,12 @@ func TestExecuteOnAServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Close() })
+	// MySQL 5.5 and 5.6 have no generated columns: gen is a plain column there,
+	// left NULL, so the findings are the same.
+	genType := "VARCHAR(60) AS (CONCAT(mail, 'x')) STORED"
+	if isMySQLBefore57(t, admin) {
+		genType = "VARCHAR(60)"
+	}
 	buf := make([]byte, 6)
 	if _, err := rand.Read(buf); err != nil {
 		t.Fatal(err)
@@ -75,7 +93,7 @@ func TestExecuteOnAServer(t *testing.T) {
 		"CREATE DATABASE `" + db + "`",
 		"USE `" + db + "`",
 		// users has a key; contact has none (EachRow would sort it through extsort).
-		"CREATE TABLE users (id INT PRIMARY KEY, mail VARCHAR(60), tel VARCHAR(20), memo TEXT, raw BLOB, flags BIT(8), gen VARCHAR(60) AS (CONCAT(mail, 'x')) STORED)",
+		"CREATE TABLE users (id INT PRIMARY KEY, mail VARCHAR(60), tel VARCHAR(20), memo TEXT, raw BLOB, flags BIT(8), gen " + genType + ")",
 		"INSERT INTO users (id, mail, tel, memo, raw, flags) VALUES " +
 			"(1,'alice.secret@example.com','090-1234-5678','write to bob.secret@example.org or carol.secret@example.org','dave.secret@example.net',b'1')," +
 			"(2,NULL,'not a number',NULL,'erin.secret@example.net',b'0')," +
@@ -142,6 +160,9 @@ func TestExecuteMarksWhatTheRulesCoverOnAServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Close() })
+	if isMySQLBefore57(t, admin) {
+		t.Skip("MySQL 5.5 and 5.6 have no JSON type, which this test reads by path")
+	}
 	buf := make([]byte, 6)
 	if _, err := rand.Read(buf); err != nil {
 		t.Fatal(err)

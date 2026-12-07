@@ -1949,7 +1949,7 @@
 
 ## R-271 `check` が拒否した版では、セッション設定（`pinSession`）を入れないまま C02 と C14 を実行する
 - 対象: internal/source/inspect.go の `inspect`（`dialectFor` が失敗したときの分岐）
-- 指摘: 拒否した版（5.5 など）では `sql_mode` や文字セットが固定されず、後の問い合わせの結果がダンプと変わりうる。
+- 指摘: 拒否した版（5.4 以前など）では `sql_mode` や文字セットが固定されず、後の問い合わせの結果がダンプと変わりうる。
 - 却下の理由: 設定が決まるのは方言で、拒否した版には方言がない。その後の問い合わせは `SHOW SESSION STATUS WHERE Variable_name = 'Ssl_version'` と `information_schema.SCHEMATA` の名前の一致だけで、`sql_mode`（`ANSI_QUOTES`、`NO_BACKSLASH_ESCAPES`）にも文字セットにも依存しない（識別子の引用も、文字列の連結もない）。この版でダンプが拒否されることは C01 の error として出る（設計書 13.4）。
 - 初出: B-122
 - 再出: 0

@@ -44,14 +44,16 @@ func TestDialectFor(t *testing.T) {
 			}
 		}
 	}
-	for _, v := range []string{"5.5.62", "5.1.73", "5.0.96", "5", "5.8.0", "7.9.0", "garbage", ""} {
+	// 5.5 is accepted from 5.5.3 (the first with utf8mb4): without a patch number
+	// the version cannot be told to be one of those.
+	for _, v := range []string{"5.5.2", "5.5.0-m2", "5.5", "5.5.x", "5.4.3", "5.1.73", "5.0.96", "5", "5.8.0", "7.9.0", "garbage", ""} {
 		_, err := dialectFor(v)
 		if err == nil {
 			t.Errorf("dialectFor(%q) succeeded, want an error", v)
 			continue
 		}
-		if !strings.Contains(err.Error(), "MySQL 5.6 or later") {
-			t.Errorf("dialectFor(%q) error = %q, want it to say \"MySQL 5.6 or later\"", v, err)
+		if !strings.Contains(err.Error(), "MySQL 5.5.3 or later") {
+			t.Errorf("dialectFor(%q) error = %q, want it to say \"MySQL 5.5.3 or later\"", v, err)
 		}
 	}
 }
@@ -60,7 +62,7 @@ func TestDialectFor(t *testing.T) {
 // to its maximum, so ORDER BY on a long string key compares every byte of it
 // whatever the server default is (B-144).
 func TestSessionPinsMaxSortLength(t *testing.T) {
-	for _, v := range []string{"8.4.13", "10.11.19-MariaDB", "5.7.44", "5.6.51"} {
+	for _, v := range []string{"8.4.13", "10.11.19-MariaDB", "5.7.44", "5.6.51", "5.5.62"} {
 		d, err := dialectFor(v)
 		if err != nil {
 			t.Fatalf("dialectFor(%q): %v", v, err)
@@ -71,14 +73,15 @@ func TestSessionPinsMaxSortLength(t *testing.T) {
 	}
 }
 
-// TestDialectForMySQL56 covers MySQL 5.6 (5.6.51 was checked): it reads as 5.7
-// does, with the same dialect and no branch of its own.
-func TestDialectForMySQL56(t *testing.T) {
+// TestDialectForMySQL55And56 covers MySQL 5.6 (5.6.51 was checked) and 5.5 from
+// 5.5.3 (5.5.62 was checked): they read as 5.7 does, with the same dialect.
+func TestDialectForMySQL55And56(t *testing.T) {
 	want, err := dialectFor("5.7.44")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{"5.6.51", "5.6.51-log", "5.6.40-0ubuntu0.14.04.1", "5.6"} {
+	for _, v := range []string{"5.6.51", "5.6.51-log", "5.6.40-0ubuntu0.14.04.1", "5.6",
+		"5.5.62", "5.5.62-log", "5.5.62-0ubuntu0.14.04.1", "5.5.3", "5.5.3-m3"} {
 		d, err := dialectFor(v)
 		if err != nil {
 			t.Errorf("dialectFor(%q): %v", v, err)

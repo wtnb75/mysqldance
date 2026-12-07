@@ -481,6 +481,7 @@ func TestMaskDumpHashEmail(t *testing.T) {
 // reach).
 func TestMaskDumpJSONPaths(t *testing.T) {
 	e := newEnv(t)
+	e.skipBeforeMySQL57(t, "JSON type, which this fixture has")
 	db := uniqueName(t)
 	e.createDB(t, db)
 	e.exec(t,
@@ -783,6 +784,7 @@ func TestStrictColumnsNeedsRules(t *testing.T) {
 // Without it the same rules dump as they always did.
 func TestStrictColumns(t *testing.T) {
 	e := newEnv(t)
+	e.skipBeforeMySQL57(t, "generated columns, which this fixture has")
 	db := uniqueName(t)
 	e.createDB(t, db)
 	e.exec(t,

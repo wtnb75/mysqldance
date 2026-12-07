@@ -505,9 +505,9 @@ func TestRoundTrip(t *testing.T) {
 		"CREATE VIEW a_top AS SELECT id FROM z_base WHERE id > 0",
 	)
 	// Generated and INVISIBLE columns need an explicit column list. MySQL 5.7
-	// has no INVISIBLE columns, and MySQL 5.6 has no generated ones either.
+	// has no INVISIBLE columns, and MySQL 5.6 and 5.5 have no generated ones either.
 	switch {
-	case e.isMySQL56(t):
+	case e.isMySQLBefore57(t):
 	case e.isMySQL57(t):
 		e.exec(t,
 			"CREATE TABLE gen (id INT PRIMARY KEY, x INT, y INT AS (x * 2) STORED)",
@@ -1422,10 +1422,10 @@ func TestColumnPrivilegesRefused(t *testing.T) {
 		"column grants only": {[]string{"SELECT (id, a, g, s) ON " + sqlvalue.QuoteIdent(db) + ".cp"}, ""},
 	}
 	if e.isMySQL5(t) {
-		// MySQL 5.7 and 5.6 have no INVISIBLE columns, and 5.6 has no generated
+		// MySQL 5.7, 5.6 and 5.5 have no INVISIBLE columns, and 5.6 and 5.5 have no generated
 		// ones (g is a plain column there: the grants name it all the same).
 		g := "INT AS (a * 2) VIRTUAL"
-		if e.isMySQL56(t) {
+		if e.isMySQLBefore57(t) {
 			g = "INT"
 		}
 		e.exec(t,

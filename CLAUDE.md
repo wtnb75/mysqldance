@@ -1,6 +1,6 @@
 # mysqldance
 
-MySQL（8.0 系以降が主。MariaDB、MySQL 5.7 / 5.6 にも対応）に直接接続し、DB を「1 レコード 1 行・バイト単位で決定的」な SQL ファイル群として出力する Go 製 CLI。出力は Git 管理と `/docker-entrypoint-initdb.d` での復元を想定している。`--target` で、MySQL 向けのほかに SQLite・PostgreSQL 向けの SQL も出力する。実際に試したサーバーと復元先の組み合わせは `README.md` の「Compatibility」。詳細な仕様は `README.md`、設計は `docs/superpowers/specs/`、実装計画は `docs/superpowers/plans/`。
+MySQL（8.0 系以降が主。MariaDB、MySQL 5.7 / 5.6 / 5.5.3 以降にも対応）に直接接続し、DB を「1 レコード 1 行・バイト単位で決定的」な SQL ファイル群として出力する Go 製 CLI。出力は Git 管理と `/docker-entrypoint-initdb.d` での復元を想定している。`--target` で、MySQL 向けのほかに SQLite・PostgreSQL 向けの SQL も出力する。実際に試したサーバーと復元先の組み合わせは `README.md` の「Compatibility」。詳細な仕様は `README.md`、設計は `docs/superpowers/specs/`、実装計画は `docs/superpowers/plans/`。
 
 ## コマンド
 
@@ -21,7 +21,7 @@ task fmt                # go fmt と go fix
 | 変えたもの | タスク |
 | --- | --- |
 | PostgreSQL 向けのライタ | `task test:integration:postgres`（PostgreSQL 14〜18）、`task test:integration:cockroach`（CockroachDB v26.4.0） |
-| 方言、セッションの設定、カタログのクエリ | `task test:integration:mariadb`（10.11 / 11.4）、`task test:integration:mysql57`（5.7.44）、`task test:integration:mysql56`（5.6.51） |
+| 方言、セッションの設定、カタログのクエリ | `task test:integration:mariadb`（10.11 / 11.4）、`task test:integration:mysql57`（5.7.44）、`task test:integration:mysql56`（5.6.51）、`task test:integration:mysql55`（5.5.62） |
 
 ## 構成
 

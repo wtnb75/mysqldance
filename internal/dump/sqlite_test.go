@@ -111,7 +111,7 @@ func (a adminQuery) Query(q string, args ...any) (*sql.Rows, error) {
 
 func sqliteFixture(t *testing.T, e *env) string {
 	t.Helper()
-	e.skipOnMySQL56(t, "JSON type or generated columns, which this fixture has")
+	e.skipBeforeMySQL57(t, "JSON type or generated columns, which this fixture has")
 	db := uniqueName(t)
 	e.createDB(t, db)
 	e.exec(t,
@@ -200,7 +200,7 @@ func TestSQLiteRoundTrip(t *testing.T) {
 }
 
 // CHECK constraints that convert are in the SQLite schema and are enforced
-// there; the others are reported with the reason. MySQL 5.7 and 5.6 parse a
+// there; the others are reported with the reason. MySQL 5.7, 5.6 and 5.5 parse a
 // CHECK and keep nothing, so they have nothing to output.
 func TestSQLiteChecks(t *testing.T) {
 	e := newEnv(t)
