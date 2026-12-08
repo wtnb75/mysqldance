@@ -26,15 +26,20 @@ var errLockHeld = errors.New("lock is held")
 // leaves nothing that blocks the next one. The returned function releases it
 // and does not remove the file.
 func lockOutDir(dir string) (unlock func() error, err error) {
-	path := filepath.Join(dir, lockFileName)
+	return lockFileAt(filepath.Join(dir, lockFileName), dir, errOutDirBusy)
+}
+
+// lockFileAt locks the file path, which it creates if missing, for the output
+// target. busy is the error when another run holds it.
+func lockFileAt(path, target string, busy error) (unlock func() error, err error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
-		return nil, fmt.Errorf("lock %s: %w", dir, err)
+		return nil, fmt.Errorf("lock %s: %w", target, err)
 	}
 	if err := lockFile(f); err != nil {
 		_ = f.Close()
 		if errors.Is(err, errLockHeld) {
-			return nil, fmt.Errorf("%s: %w", dir, errOutDirBusy)
+			return nil, fmt.Errorf("%s: %w", target, busy)
 		}
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
