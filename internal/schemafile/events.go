@@ -30,14 +30,13 @@ func WriteEvents(w io.Writer, db string, events []Event) error {
 	// follows in this file and every file starts with its own header (R-170).
 	stmts := make([][]string, len(events))
 	for i, e := range events {
-		if hasDelimiterLine(e.Create) {
-			return fmt.Errorf("event %s has a line that starts with DELIMITER, which the mysql client would run as a command",
-				sqlvalue.QuoteIdent(e.Name))
-		}
 		if e.TimeZone == "" {
 			return fmt.Errorf("event %s has no time zone, so the zone it runs in cannot be restored", sqlvalue.QuoteIdent(e.Name))
 		}
-		s := dropSetCreate("EVENT", e.Name, e.SQLMode, e.Create)
+		s, err := dropSetCreate("EVENT", e.Name, e.SQLMode, e.Create)
+		if err != nil {
+			return err
+		}
 		stmts[i] = []string{s[0], s[1], "SET TIME_ZONE=" + sqlvalue.Literal("VARCHAR", []byte(e.TimeZone), false), s[2]}
 	}
 	return writeDelimited(w, db, stmts)
