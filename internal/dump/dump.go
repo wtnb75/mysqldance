@@ -1,5 +1,5 @@
 // Package dump writes the dump files of one or more databases into a flat
-// output directory.
+// output directory, or into one tar archive of the same files.
 package dump
 
 import (
@@ -60,8 +60,9 @@ type Options struct {
 	DirMode os.FileMode
 	// SortMemory is about how many bytes of rows a table without a key may hold
 	// in memory while it is sorted; past that the sort goes through scratch
-	// files in OutDir. With Source.Jobs above 1, that many tables are sorted at
-	// once. 0 means DefaultSortMemory.
+	// files in OutDir (with Archive, in the temporary directory next to it). With
+	// Source.Jobs above 1, that many tables are sorted at once. 0 means
+	// DefaultSortMemory.
 	SortMemory int64
 	// ExcludeTables lists tables as DB.TABLE (exact names) that are left out: no
 	// schema, no data file, no triggers. Run fails before it touches OutDir if one
@@ -84,9 +85,15 @@ type Options struct {
 	// to its name. The decompressed contents are those of a run without it. It
 	// cannot be combined with Git or Summary.
 	Gzip bool
+	// Archive (--archive tar) makes OutDir the path of a tar file that holds the
+	// files a run without it writes into the directory (see archive.go). One
+	// rename replaces the earlier archive. It cannot be combined with Git, Gzip or
+	// Summary. DirMode applies to the parent directory when this run creates it.
+	Archive bool
 	// FileWriter, when set, wraps the writer of each output file, given the
 	// file's final path; nil writes to the file as is. With Gzip it wraps what
-	// takes the compressed bytes. Tests use it to inject write failures and to
+	// takes the compressed bytes. With Archive it wraps each file staged for the
+	// archive and the tar itself, whose path is OutDir. Tests use it to inject write failures and to
 	// run code at a given point of the run. It is a field rather than a package
 	// variable so that tests can run in parallel (R-182).
 	FileWriter func(path string, f *os.File) io.Writer
@@ -265,7 +272,8 @@ func sortMemoryOrDefault(n int64) int64 {
 // names. Only when every database has been written are the files renamed into
 // place and the files of earlier dumps that were not written again removed, so
 // a failure before that leaves the previous dump untouched. Other files are
-// left alone.
+// left alone. With opt.Archive the same files go into one tar instead, which
+// replaces the file at opt.OutDir by one rename (see commitTar).
 func Run(ctx context.Context, opt Options) (err error) {
 	if opt.OutDir == "" {
 		return errors.New("no output directory")
@@ -302,6 +310,9 @@ func Run(ctx context.Context, opt Options) (err error) {
 	// restore (design 14), so the MySQL writer rewrites the declarations (B-127).
 	_, rewriteSchema := opt.Writer.(*writer.MySQL)
 	rewriteSchema = rewriteSchema && len(latin1Specs) > 0
+	if opt.Archive && (opt.Git != nil || opt.Gzip || opt.Summary != nil) {
+		return errors.New("option Archive cannot be combined with Git, Gzip or Summary")
+	}
 	// The git settings are checked before anything connects or touches OutDir: a
 	// directory that cannot hold generations is a usage error, not a dump that
 	// is written and then cannot be recorded.
@@ -312,6 +323,15 @@ func Run(ctx context.Context, opt Options) (err error) {
 			return gitPreflightError{err}
 		}
 		gitOpt = &g
+	}
+	// A directory is never replaced by an archive, nor a file by a directory.
+	if err := CheckOutput(opt.OutDir, opt.Archive); err != nil {
+		return err
+	}
+	// filepath.Dir and Join read ".." as text while the system follows a symlink
+	// before it, so every step has to be given the same cleaned path.
+	if opt.Archive {
+		opt.OutDir = filepath.Clean(opt.OutDir)
 	}
 	// One connection and one transaction for all databases, so they all
 	// come from the same point in time. Open comes before anything touches the
@@ -325,6 +345,9 @@ func Run(ctx context.Context, opt Options) (err error) {
 	// The stage only holds settings until a file is made, so it can exist before
 	// Open; the sort of a table without a key makes its scratch files through it.
 	st := &stage{dir: opt.OutDir, mode: opt.FileMode, gzip: opt.Gzip, wrap: opt.FileWriter}
+	if opt.Archive {
+		st.dir, st.noSync = archiveTempDir(opt.OutDir), true
+	}
 	cfg.SortFile, cfg.SortMemory = st.newScratch, sortMemoryOrDefault(opt.SortMemory)
 	snap, err := source.Open(ctx, cfg, opt.DBs...)
 	if err != nil {
@@ -333,7 +356,9 @@ func Run(ctx context.Context, opt Options) (err error) {
 		// a "not found" error names its database itself (R-008).
 		return err
 	}
-	defer func() { err = errors.Join(err, snap.Close()) }()
+	// Once: an archive ends the snapshot before its commit.
+	closeSnap := sync.OnceValue(snap.Close)
+	defer func() { err = errors.Join(err, closeSnap()) }()
 	// The rewrite is known to read the column lines of SHOW CREATE TABLE right only
 	// on MySQL 8.0 and 8.4 (design 14.8), so another server is refused here, before
 	// the output directory is touched.
@@ -367,12 +392,21 @@ func Run(ctx context.Context, opt Options) (err error) {
 			opt.Log.Info("masking rows", "rules", len(opt.Mask.Entries))
 		}
 	}
-	if err := prepareOutDir(opt.OutDir, opt.DirMode); err != nil {
+	// For an archive the directory of the run is the one that holds it.
+	outDir := opt.OutDir
+	if opt.Archive {
+		outDir = filepath.Dir(opt.OutDir)
+	}
+	if err := prepareOutDir(outDir, opt.DirMode); err != nil {
 		return err
 	}
 	// The lock comes before anything in the directory is touched: sweepTemps
 	// would delete the temporary files of a run that is still going (R-012).
-	unlock, err := lockOutDir(opt.OutDir)
+	lock := lockOutDir
+	if opt.Archive {
+		lock = lockArchive
+	}
+	unlock, err := lock(opt.OutDir)
 	if err != nil {
 		return err
 	}
@@ -380,14 +414,27 @@ func Run(ctx context.Context, opt Options) (err error) {
 		// The lock file is empty, so a failed close loses nothing; it must not
 		// turn a committed dump into a failed run.
 		if uerr := unlock(); uerr != nil {
-			opt.Log.Warn("could not release the output directory lock", "error", uerr)
+			opt.Log.Warn("could not release the output lock", "error", uerr)
 		}
 	}()
 	runStart := time.Now()
-	if err := sweepTemps(opt.Log, opt.OutDir); err != nil {
+	if opt.Archive {
+		if err := prepareArchiveTemp(opt.Log, st.dir); err != nil {
+			return err
+		}
+	} else if err := sweepTemps(opt.Log, opt.OutDir); err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, st.discard()) }()
+	defer func() {
+		err = errors.Join(err, st.discard())
+		if !opt.Archive {
+			return
+		}
+		// Empty by now, unless discard failed.
+		if rerr := os.Remove(st.dir); rerr != nil {
+			opt.Log.Warn("could not remove the temporary directory", "error", rerr)
+		}
+	}()
 	// A failed or canceled run stops the ticker too; the normal end stops it
 	// before "dump finished" (stop is idempotent).
 	if opt.ProgressBar != nil {
@@ -438,10 +485,13 @@ func Run(ctx context.Context, opt Options) (err error) {
 		return err
 	}
 	// The dump may have taken long, so check the owned names again before the
-	// first rename.
-	for _, db := range opt.DBs {
-		if _, err := ownedEntries(opt.OutDir, plans[db]); err != nil {
-			return fmt.Errorf("database %q: %w", db, err)
+	// first rename. An archive owns no names in a directory; commitTar checks its
+	// own path.
+	if !opt.Archive {
+		for _, db := range opt.DBs {
+			if _, err := ownedEntries(opt.OutDir, plans[db]); err != nil {
+				return fmt.Errorf("database %q: %w", db, err)
+			}
 		}
 	}
 	// The earlier files are replaced by the commit, so the comparison comes first.
@@ -451,16 +501,29 @@ func Run(ctx context.Context, opt Options) (err error) {
 			return fmt.Errorf("summary: %w", err)
 		}
 	}
-	if err := st.commit(); err != nil {
+	commit := st.commit
+	if opt.Archive {
+		// Putting the tar together takes as long as the data is large, and nothing
+		// more is read: end the snapshot first, so a global read lock does not stay
+		// for that time. Its error is not lost: the deferred call returns it again,
+		// so, as for the directory, the complete dump is put in place and the run
+		// fails.
+		_ = closeSnap()
+		commit = func() error { return st.commitTar(ctx, opt.OutDir) }
+	}
+	if err := commit(); err != nil {
 		return err
 	}
 	written := map[string]bool{}
 	for _, f := range st.files {
 		written[filepath.Base(f.final)] = true
 	}
-	for _, db := range opt.DBs {
-		if err := removeStale(opt.Log, opt.OutDir, db, plans[db], written); err != nil {
-			return fmt.Errorf("database %q: %w", db, err)
+	// An archive is replaced whole, so no file of an earlier dump is left.
+	if !opt.Archive {
+		for _, db := range opt.DBs {
+			if err := removeStale(opt.Log, opt.OutDir, db, plans[db], written); err != nil {
+				return fmt.Errorf("database %q: %w", db, err)
+			}
 		}
 	}
 	// The bar stops here, not after the last table: B-203 fixes it to the end of
@@ -645,8 +708,10 @@ func dumpDB(ctx context.Context, opt Options, snap *source.Snapshot, db string, 
 	// planFiles needs no entry.
 	plans[db] = plan
 	// Refuse owned entries that are not regular files before writing anything.
-	if _, err := ownedEntries(opt.OutDir, plan); err != nil {
-		return schema, err
+	if !opt.Archive {
+		if _, err := ownedEntries(opt.OutDir, plan); err != nil {
+			return schema, err
+		}
 	}
 	if err := st.create(filepath.Join(opt.OutDir, plan.SchemaFile()), func(w io.Writer) error {
 		return opt.Writer.WriteSchema(w, schema)
@@ -1258,6 +1323,9 @@ type stage struct {
 	dir  string
 	mode os.FileMode // 0 = 0666 filtered by the umask
 	gzip bool        // Options.Gzip; the scratch files of the sort are never compressed
+	// noSync skips the sync of each staged file: the files of an archive are
+	// never renamed into place, only copied into the tar, which is synced.
+	noSync bool
 	// wrap is Options.FileWriter.
 	wrap func(path string, f *os.File) io.Writer
 	// mu guards n and files: create is called by several goroutines (one per
@@ -1299,6 +1367,7 @@ type tempFile struct {
 	gz    *gzip.Writer  // w when the file is compressed, else nil
 	buf   *bufio.Writer // takes the compressed bytes of gz; nil without gz
 	label string        // the path in error messages
+	sync  bool          // sync before closing
 }
 
 // open creates a new temporary file and records it before anything is written,
@@ -1318,7 +1387,7 @@ func (s *stage) open(final string) (*tempFile, error) {
 	if s.wrap != nil {
 		w = s.wrap(final, f)
 	}
-	tf := &tempFile{idx: idx, f: f, w: w, label: final}
+	tf := &tempFile{idx: idx, f: f, w: w, label: final, sync: !s.noSync}
 	if s.gzip {
 		// The compressor hands out a few hundred bytes at a time.
 		tf.buf = bufio.NewWriter(w)
@@ -1432,12 +1501,12 @@ func (t *tempFile) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Close syncs and closes the file, joining the error of the write that led to
-// it, if any (see finish).
+// Close finishes the file as finish does after writes that all succeeded.
 func (t *tempFile) Close() error { return t.finish(nil) }
 
-// finish ends the gzip stream if there is one, then syncs and closes the file.
-// werr is the error of writing it.
+// finish ends the gzip stream if there is one, syncs the file if it is one that
+// is renamed into place (t.sync), and closes it. werr is the error of writing
+// it.
 func (t *tempFile) finish(werr error) error {
 	err := werr // already worded by the caller
 	// The compressor holds data until Close writes the rest of the stream, so a
@@ -1452,7 +1521,7 @@ func (t *tempFile) finish(werr error) error {
 	}
 	// Sync before the rename can become durable, or a crash could leave an
 	// empty file in place of the previous dump.
-	if err == nil {
+	if err == nil && t.sync {
 		if err = t.f.Sync(); err != nil {
 			err = fmt.Errorf("write %s: %w", t.label, err)
 		}
@@ -1475,7 +1544,12 @@ func (s *stage) commit() error {
 		f.renamed = true
 	}
 	// Make the renames durable.
-	d, err := os.Open(s.dir)
+	return syncDir(s.dir)
+}
+
+// syncDir makes the renames in dir durable.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}

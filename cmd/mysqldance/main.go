@@ -67,6 +67,12 @@ const (
 	compressGzip = "gzip"
 )
 
+// The values of --archive: how the output files are put together.
+const (
+	archiveNone = "none"
+	archiveTar  = "tar"
+)
+
 // The values of --target: the DBMS the output is written for.
 const (
 	targetMySQL    = "mysql"
@@ -321,7 +327,8 @@ server would run into, without dumping). They count only as the first argument.
       --tls-legacy-ciphers   also offer the RSA key exchange cipher suites some
                              old servers need (no forward secrecy; see the
                              README). Only with a mode that uses TLS
-  -o, --output DIR           output directory (required)
+  -o, --output DIR           output directory (required). With --archive tar, the
+                             path of the archive file
       --target DBMS          mysql, sqlite or postgres: the DBMS the files are
                              written for (default mysql). sqlite and postgres
                              write tables, indexes and data, not views; see the
@@ -372,6 +379,10 @@ server would run into, without dumping). They count only as the first argument.
       --compress METHOD      none (default) or gzip: write every file as
                              FILE.sql.gz. Cannot be combined with --git-commit
                              or --summary; see the README
+      --archive FORMAT       none (default) or tar: write the output as one tar
+                             file at the path of -o, replaced by one rename.
+                             Cannot be combined with --compress gzip,
+                             --git-commit or --summary; see the README
       --file-mode MODE       exact octal permission of the output files, e.g.
                              0640 (default 0666 filtered by the umask)
       --dir-mode MODE        exact octal permission of the output directory
@@ -409,8 +420,9 @@ server would run into, without dumping). They count only as the first argument.
       --sort-memory SIZE     about how much memory a table without a key may use
                              while it is sorted, e.g. 64MiB or 1GiB (default
                              64MiB, at least 1MiB); past that the sort goes
-                             through temporary files in the output directory.
-                             With --jobs N, N tables are sorted at once
+                             through temporary files in the output directory (with
+                             --archive tar, next to the archive). With --jobs N,
+                             N tables are sorted at once
       --progress MODE        how to show the progress while the tables are read:
                              bar (one line redrawn with \r, 4 times a second),
                              log ("dump progress" records), none, or auto
@@ -503,7 +515,7 @@ server would run into, without dumping). They count only as the first argument.
 		progressMode                                           string
 		summaryOn                                              bool
 		summaryFormat                                          string
-		compress                                               string
+		compress, archive                                      string
 	)
 	fs.StringVar(&host, "h", "127.0.0.1", "")
 	fs.StringVar(&host, "host", "127.0.0.1", "")
@@ -527,6 +539,7 @@ server would run into, without dumping). They count only as the first argument.
 	fs.StringVar(&sqlSecurity, "sql-security", sqlSecurityKeep, "")
 	fs.BoolVar(&caseSafeNames, "case-safe-names", false, "")
 	fs.StringVar(&compress, "compress", compressNone, "")
+	fs.StringVar(&archive, "archive", archiveNone, "")
 	fs.Uint64Var(&rowsPerInsert, "rows-per-insert", 1000, "")
 	fs.IntVar(&maxInsertBytes, "max-insert-bytes", 1048576, "")
 	fs.Uint64Var(&rowsPerFile, "rows-per-file", 0, "")
@@ -614,6 +627,14 @@ server would run into, without dumping). They count only as the first argument.
 		return usage("--compress gzip cannot be combined with --git-commit")
 	case compress == compressGzip && summaryOn:
 		return usage("--compress gzip cannot be combined with --summary")
+	case archive != archiveNone && archive != archiveTar:
+		return usage("--archive must be %s or %s, not %q", archiveNone, archiveTar, archive)
+	case archive == archiveTar && gitCommit:
+		return usage("--archive tar cannot be combined with --git-commit")
+	case archive == archiveTar && compress == compressGzip:
+		return usage("--archive tar cannot be combined with --compress gzip")
+	case archive == archiveTar && summaryOn:
+		return usage("--archive tar cannot be combined with --summary")
 	case saltFile != "" && maskRules == "":
 		// A salt with no rules would be read and dropped, and the run would
 		// look masked when nothing was.
@@ -671,6 +692,10 @@ server would run into, without dumping). They count only as the first argument.
 		// Without the lock the snapshots of the connections cannot be aligned.
 		return usage("--jobs above 1 cannot be combined with --no-lock: the lock is what makes " +
 			"the connections show the same point in time")
+	}
+	// A directory is never replaced by an archive, nor a file by a directory.
+	if err := dump.CheckOutput(output, archive == archiveTar); err != nil {
+		return usage("-o/--output: %v", err)
 	}
 	ssl := source.Config{Socket: socket, SSLMode: sslMode, SSLCA: sslCA,
 		TLSMinVersion: tlsMinVersion, TLSLegacyCiphers: tlsLegacyCiphers}
@@ -762,6 +787,7 @@ server would run into, without dumping). They count only as the first argument.
 		Latin1AsUTF8:  latin1AsUTF8,
 		CaseSafeNames: caseSafeNames,
 		Gzip:          compress == compressGzip,
+		Archive:       archive == archiveTar,
 
 		ProgressInterval: progressInterval,
 		ProgressBar:      bar,
