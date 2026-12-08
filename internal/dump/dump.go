@@ -3,7 +3,9 @@
 package dump
 
 import (
+	"bufio"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -78,10 +80,15 @@ type Options struct {
 	// names in file names too (A -> %41), so names that differ only in case do not
 	// collide (see naming.EscapeNameCaseSafe). Off, the file names are unchanged.
 	CaseSafeNames bool
+	// Gzip (--compress gzip) writes every file as a gzip stream, with ".gz" added
+	// to its name. The decompressed contents are those of a run without it. It
+	// cannot be combined with Git or Summary.
+	Gzip bool
 	// FileWriter, when set, wraps the writer of each output file, given the
-	// file's final path; nil writes to the file as is. Tests use it to inject
-	// write failures and to run code at a given point of the run. It is a field
-	// rather than a package variable so that tests can run in parallel (R-182).
+	// file's final path; nil writes to the file as is. With Gzip it wraps what
+	// takes the compressed bytes. Tests use it to inject write failures and to
+	// run code at a given point of the run. It is a field rather than a package
+	// variable so that tests can run in parallel (R-182).
 	FileWriter func(path string, f *os.File) io.Writer
 	// Log receives the progress (Info) and the warnings (Warn); nil discards
 	// them. A record never carries a row value or a connection string.
@@ -272,6 +279,13 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.StrictRules && opt.Mask == nil {
 		return errors.New("StrictRules needs Mask")
 	}
+	// Compressed files do not delta in git, and the summary reads files as text.
+	if opt.Gzip && opt.Git != nil {
+		return errors.New("Options.Gzip cannot be combined with Options.Git")
+	}
+	if opt.Gzip && opt.Summary != nil {
+		return errors.New("Options.Gzip cannot be combined with Options.Summary")
+	}
 	latin1Specs, err := latin1.ParseSpecs(opt.Latin1AsUTF8)
 	if err != nil {
 		return fmt.Errorf("--latin1-as-utf8: %w", err)
@@ -310,7 +324,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	cfg.NoDataTables = opt.NoDataTables
 	// The stage only holds settings until a file is made, so it can exist before
 	// Open; the sort of a table without a key makes its scratch files through it.
-	st := &stage{dir: opt.OutDir, mode: opt.FileMode, wrap: opt.FileWriter}
+	st := &stage{dir: opt.OutDir, mode: opt.FileMode, gzip: opt.Gzip, wrap: opt.FileWriter}
 	cfg.SortFile, cfg.SortMemory = st.newScratch, sortMemoryOrDefault(opt.SortMemory)
 	snap, err := source.Open(ctx, cfg, opt.DBs...)
 	if err != nil {
@@ -754,7 +768,7 @@ func planFiles(opt Options, db string, schema writer.Schema, seen map[string]str
 	for i, t := range schema.Tables {
 		tableNames[i] = t.Name
 	}
-	plan := naming.NewPlanCaseSafe(db, tableNames, opt.CaseSafeNames)
+	plan := naming.NewPlanWith(db, tableNames, naming.PlanOptions{CaseSafe: opt.CaseSafeNames, Gzip: opt.Gzip})
 	if plan.DBShortened() {
 		opt.Log.Warn("the database part of the output file names is over the length limit and is shortened",
 			"database", db, "original", plan.EscapedDB(), "shortened", plan.DBComponent())
@@ -1243,6 +1257,7 @@ func sweepTemps(log *slog.Logger, dir string) error {
 type stage struct {
 	dir  string
 	mode os.FileMode // 0 = 0666 filtered by the umask
+	gzip bool        // Options.Gzip; the scratch files of the sort are never compressed
 	// wrap is Options.FileWriter.
 	wrap func(path string, f *os.File) io.Writer
 	// mu guards n and files: create is called by several goroutines (one per
@@ -1281,7 +1296,9 @@ type tempFile struct {
 	idx   int // index in the stage's files
 	f     *os.File
 	w     io.Writer
-	label string // the path in error messages
+	gz    *gzip.Writer  // w when the file is compressed, else nil
+	buf   *bufio.Writer // takes the compressed bytes of gz; nil without gz
+	label string        // the path in error messages
 }
 
 // open creates a new temporary file and records it before anything is written,
@@ -1301,7 +1318,32 @@ func (s *stage) open(final string) (*tempFile, error) {
 	if s.wrap != nil {
 		w = s.wrap(final, f)
 	}
-	return &tempFile{idx: idx, f: f, w: w, label: final}, nil
+	tf := &tempFile{idx: idx, f: f, w: w, label: final}
+	if s.gzip {
+		// The compressor hands out a few hundred bytes at a time.
+		tf.buf = bufio.NewWriter(w)
+		if tf.gz, err = newGzipWriter(tf.buf); err != nil {
+			return nil, errors.Join(err, f.Close())
+		}
+		tf.w = tf.gz
+	}
+	return tf, nil
+}
+
+// gzipLevel is the compression level of --compress gzip. It is part of the
+// output: changing it changes the bytes of every file (the README states it).
+const gzipLevel = 6
+
+// newGzipWriter returns the compressor of one output file. The header carries no
+// name and no modification time, and says the system is unknown, so the same
+// contents give the same bytes (design 19.3) with the same version of Go.
+func newGzipWriter(w io.Writer) (*gzip.Writer, error) {
+	zw, err := gzip.NewWriterLevel(w, gzipLevel)
+	if err != nil {
+		return nil, err
+	}
+	zw.OS = 255
+	return zw, nil
 }
 
 // openTemp creates a new temporary file in the stage's directory, named
@@ -1394,9 +1436,20 @@ func (t *tempFile) Write(p []byte) (int, error) {
 // it, if any (see finish).
 func (t *tempFile) Close() error { return t.finish(nil) }
 
-// finish syncs and closes the file. werr is the error of writing it.
+// finish ends the gzip stream if there is one, then syncs and closes the file.
+// werr is the error of writing it.
 func (t *tempFile) finish(werr error) error {
 	err := werr // already worded by the caller
+	// The compressor holds data until Close writes the rest of the stream, so a
+	// failure here leaves a cut file, which must not be committed.
+	if err == nil && t.gz != nil {
+		if err = t.gz.Close(); err == nil {
+			err = t.buf.Flush()
+		}
+		if err != nil {
+			err = fmt.Errorf("write %s: %w", t.label, err)
+		}
+	}
 	// Sync before the rename can become durable, or a crash could leave an
 	// empty file in place of the previous dump.
 	if err == nil {

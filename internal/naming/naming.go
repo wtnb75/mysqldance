@@ -15,6 +15,7 @@ const (
 	eventsSuffix      = ".25-events.sql"
 	constraintsSuffix = ".90-constraints.sql"
 	sqlExt            = ".sql"
+	gzExt             = ".gz"
 )
 
 // EscapeName keeps [A-Za-z0-9_-] as is and percent-encodes every other

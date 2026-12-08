@@ -1711,6 +1711,10 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - **`gzip --rsyncable` のような、差分向けの圧縮**の効果（Go の標準ライブラリにない）。
 - **変更が複数あるときの Git の増分**（1 つの値の変更だけ）と、`git gc` の前（loose object）の大きさ。
 
+### 19.11 `--compress gzip` の復元の確認（B-160）
+
+確認日: 2026-12-08。B-160 の実装のバイナリ（`--compress gzip --rows-per-file 400`）で、`users` と `orders`（各 1,000 行。日本語・改行・引用符、`BLOB`、`NULL`、`DATETIME(6)`、`BIGINT UNSIGNED`、`DECIMAL(20,4)`）、ビュー 1 つ、トリガー 1 つのデータベースを出力し、13 個の `*.sql.gz` を `docker cp` で新しいコンテナの `/docker-entrypoint-initdb.d` に置いて起動した。**`mysql:8.4` と `mariadb:10.11` の両方で、`CHECKSUM TABLE` と行数（ビューを含む）が元と一致した**（それぞれ同じイメージから出力して同じイメージに復元）。entrypoint を通さない形（コンテナ内の `gunzip -c` をクライアントに流す）は、統合テスト `TestGzipDumpRestores` が MySQL 8.0 / 8.4 と MariaDB 10.11 / 11.4 で確かめる。
+
 ## 20. スキャンの検出ルール（gitleaks 互換の TOML、B-176）
 
 `internal/scan` は、マスク漏れを探す `scan` の検出ルールを読み、1 つのセルの値に当てる。CLI への配線は B-177。

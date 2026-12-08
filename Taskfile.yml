@@ -433,9 +433,9 @@ tasks:
     desc: Run tests against MariaDB 10.11 and 11.4 (and PostgreSQL 17) started via Docker
     cmds:
       - task: test:integration:one
-        vars: { IMAGE: "mariadb:10.11", ROOT_ENV: MARIADB_ROOT_PASSWORD, ADMIN: mariadb-admin, VERSION: "10.11" }
+        vars: { IMAGE: "mariadb:10.11", ROOT_ENV: MARIADB_ROOT_PASSWORD, ADMIN: mariadb-admin, VERSION: "10.11", GZIP_IN_SERVER: "1" }
       - task: test:integration:one
-        vars: { IMAGE: "mariadb:11.4", ROOT_ENV: MARIADB_ROOT_PASSWORD, ADMIN: mariadb-admin, VERSION: "11.4" }
+        vars: { IMAGE: "mariadb:11.4", ROOT_ENV: MARIADB_ROOT_PASSWORD, ADMIN: mariadb-admin, VERSION: "11.4", GZIP_IN_SERVER: "1" }
 
   # MySQL 5.7 is not part of test:integration either: run it when the dialect,
   # the session settings or the catalog queries change. Only 5.7.44 is checked.
@@ -668,6 +668,9 @@ tasks:
       # Only MySQL 8.0 and 8.4 are covered; for the other servers it is empty and
       # the test is skipped.
       CLIENT_CONTAINER: '{{if or (eq .VERSION "8.0") (eq .VERSION "8.4")}}{{.NAME}}{{end}}'
+      # The container that restores the *.sql.gz files (TestGzipDumpRestores)
+      # where CLIENT_CONTAINER is empty. Set for MariaDB.
+      GZIP_CONTAINER: '{{if .GZIP_IN_SERVER}}{{.NAME}}{{end}}'
     cmds:
       # Registered first so the container is removed whether a later step
       # fails or the run is interrupted.
@@ -737,4 +740,4 @@ tasks:
         fi
         # -p 1: packages share one server, and FLUSH TABLES WITH READ LOCK in one
         # package stalls the writers of another.
-        env MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.TLS_MIN_VERSION}}' MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS='{{.TLS_LEGACY_CIPHERS}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...
+        env MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.TLS_MIN_VERSION}}' MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS='{{.TLS_LEGACY_CIPHERS}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_GZIP_CONTAINER='{{.GZIP_CONTAINER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...

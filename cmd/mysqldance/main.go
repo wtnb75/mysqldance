@@ -61,6 +61,12 @@ const (
 	sqlSecurityInvoker = "invoker"
 )
 
+// The values of --compress: how each output file is written.
+const (
+	compressNone = "none"
+	compressGzip = "gzip"
+)
+
 // The values of --target: the DBMS the output is written for.
 const (
 	targetMySQL    = "mysql"
@@ -363,6 +369,9 @@ server would run into, without dumping). They count only as the first argument.
       --max-insert-bytes N   size cap of one INSERT statement (default 1048576)
       --rows-per-file N      split a table into files of N rows on average,
                              named TABLE.0001.sql, ... (default 0 = no split)
+      --compress METHOD      none (default) or gzip: write every file as
+                             FILE.sql.gz. Cannot be combined with --git-commit
+                             or --summary; see the README
       --file-mode MODE       exact octal permission of the output files, e.g.
                              0640 (default 0666 filtered by the umask)
       --dir-mode MODE        exact octal permission of the output directory
@@ -494,6 +503,7 @@ server would run into, without dumping). They count only as the first argument.
 		progressMode                                           string
 		summaryOn                                              bool
 		summaryFormat                                          string
+		compress                                               string
 	)
 	fs.StringVar(&host, "h", "127.0.0.1", "")
 	fs.StringVar(&host, "host", "127.0.0.1", "")
@@ -516,6 +526,7 @@ server would run into, without dumping). They count only as the first argument.
 	fs.StringVar(&definer, "definer", definerStrip, "")
 	fs.StringVar(&sqlSecurity, "sql-security", sqlSecurityKeep, "")
 	fs.BoolVar(&caseSafeNames, "case-safe-names", false, "")
+	fs.StringVar(&compress, "compress", compressNone, "")
 	fs.Uint64Var(&rowsPerInsert, "rows-per-insert", 1000, "")
 	fs.IntVar(&maxInsertBytes, "max-insert-bytes", 1048576, "")
 	fs.Uint64Var(&rowsPerFile, "rows-per-file", 0, "")
@@ -596,6 +607,13 @@ server would run into, without dumping). They count only as the first argument.
 		return usage("--sql-security must be %s or %s, not %q", sqlSecurityKeep, sqlSecurityInvoker, sqlSecurity)
 	case len(dbs) == 0:
 		return usage("at least one database name is required")
+	case compress != compressNone && compress != compressGzip:
+		return usage("--compress must be %s or %s, not %q", compressNone, compressGzip, compress)
+	case compress == compressGzip && gitCommit:
+		// git cannot delta compressed files (design 19.5).
+		return usage("--compress gzip cannot be combined with --git-commit")
+	case compress == compressGzip && summaryOn:
+		return usage("--compress gzip cannot be combined with --summary")
 	case saltFile != "" && maskRules == "":
 		// A salt with no rules would be read and dropped, and the run would
 		// look masked when nothing was.
@@ -743,6 +761,7 @@ server would run into, without dumping). They count only as the first argument.
 		NoDataTables:  noDataTables,
 		Latin1AsUTF8:  latin1AsUTF8,
 		CaseSafeNames: caseSafeNames,
+		Gzip:          compress == compressGzip,
 
 		ProgressInterval: progressInterval,
 		ProgressBar:      bar,
