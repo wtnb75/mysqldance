@@ -87,10 +87,12 @@ func TestMySQLWarnsAboutDatabaseNameInBodies(t *testing.T) {
 	}
 }
 
-// The scan reads each object under the sql_mode it was created with.
+// The scan reads each object under the sql_mode it was created with. The quote
+// in the comment closes the string for a reading with escapes, as a body the
+// writer accepts must be closed under that reading too.
 func TestMySQLWarnsAboutDatabaseNameInBodiesUsesSQLMode(t *testing.T) {
 	w := NewMySQL(datafile.Options{})
-	create := `CREATE EVENT ` + "`e`" + ` ON SCHEDULE EVERY 1 DAY DO BEGIN SET @x = 'a\'; DELETE FROM app.log; END`
+	create := `CREATE EVENT ` + "`e`" + ` ON SCHEDULE EVERY 1 DAY DO BEGIN SET @x = 'a\'; DELETE FROM app.log; # '` + "\nEND"
 	for mode, want := range map[string]int{"": 0, "NO_BACKSLASH_ESCAPES": 1} {
 		var warns []string
 		s := Schema{DB: "app", Events: []schemafile.Event{{Name: "e", Create: create, SQLMode: mode, TimeZone: "SYSTEM"}},

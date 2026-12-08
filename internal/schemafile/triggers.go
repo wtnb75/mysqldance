@@ -25,11 +25,11 @@ func WriteTriggers(w io.Writer, db string, triggers []Trigger) error {
 	// connection that created the trigger (review ledger R-087).
 	stmts := make([][]string, len(triggers))
 	for i, t := range triggers {
-		if hasDelimiterLine(t.Create) {
-			return fmt.Errorf("trigger %s has a line that starts with DELIMITER, which the mysql client would run as a command",
-				sqlvalue.QuoteIdent(t.Name))
+		s, err := dropSetCreate("TRIGGER", t.Name, t.SQLMode, t.Create)
+		if err != nil {
+			return err
 		}
-		stmts[i] = dropSetCreate("TRIGGER", t.Name, t.SQLMode, t.Create)
+		stmts[i] = s
 	}
 	return writeDelimited(w, db, stmts)
 }
@@ -169,13 +169,17 @@ func unquoteIdent(id string) string {
 }
 
 // dropSetCreate returns the three statements that re-create one object: the
-// DROP, the SET SQL_MODE of its creation, and the CREATE.
-func dropSetCreate(kind, name, sqlMode, create string) []string {
+// DROP, the SET SQL_MODE of its creation, and the CREATE. A CREATE that
+// checkBody refuses is an error.
+func dropSetCreate(kind, name, sqlMode, create string) ([]string, error) {
+	if err := checkBody(strings.ToLower(kind), name, create, sqlMode); err != nil {
+		return nil, err
+	}
 	return []string{
 		"DROP " + kind + " IF EXISTS " + sqlvalue.QuoteIdent(name),
 		"SET SQL_MODE=" + sqlvalue.Literal("VARCHAR", []byte(sqlMode), false),
 		create,
-	}
+	}, nil
 }
 
 // writeDelimited writes the header, then each group of statements (a blank line

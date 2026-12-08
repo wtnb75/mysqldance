@@ -3,7 +3,6 @@ package schemafile
 import (
 	"fmt"
 	"io"
-	"strings"
 
 	"mysqldance/internal/sqlvalue"
 )
@@ -27,11 +26,11 @@ func WriteRoutines(w io.Writer, db string, routines []Routine) error {
 		if r.Type != "PROCEDURE" && r.Type != "FUNCTION" {
 			return fmt.Errorf("routine %s is a %s, which is not output", sqlvalue.QuoteIdent(r.Name), r.Type)
 		}
-		if hasDelimiterLine(r.Create) {
-			return fmt.Errorf("%s %s has a line that starts with DELIMITER, which the mysql client would run as a command",
-				strings.ToLower(r.Type), sqlvalue.QuoteIdent(r.Name))
+		s, err := dropSetCreate(r.Type, r.Name, r.SQLMode, r.Create)
+		if err != nil {
+			return err
 		}
-		stmts[i] = dropSetCreate(r.Type, r.Name, r.SQLMode, r.Create)
+		stmts[i] = s
 	}
 	return writeDelimited(w, db, stmts)
 }

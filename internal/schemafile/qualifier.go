@@ -20,15 +20,7 @@ import "strings"
 // backslash in a string is an ordinary character, and with ANSI_QUOTES a
 // double-quoted token is a name, not a string.
 func MentionsDB(stmt, db, sqlMode string, foldCase bool) bool {
-	var noBackslash, ansiQuotes bool
-	for m := range strings.SplitSeq(sqlMode, ",") {
-		switch strings.ToUpper(strings.TrimSpace(m)) {
-		case "NO_BACKSLASH_ESCAPES":
-			noBackslash = true
-		case "ANSI_QUOTES":
-			ansiQuotes = true
-		}
-	}
+	noBackslash, ansiQuotes := quoteModes(sqlMode)
 	same := func(name string) bool {
 		if foldCase {
 			return strings.EqualFold(name, db)
@@ -84,6 +76,20 @@ func MentionsDB(stmt, db, sqlMode string, foldCase bool) bool {
 		}
 	}
 	return false
+}
+
+// quoteModes reports whether sqlMode has the modes that change how quotes are
+// read.
+func quoteModes(sqlMode string) (noBackslash, ansiQuotes bool) {
+	for m := range strings.SplitSeq(sqlMode, ",") {
+		switch strings.ToUpper(strings.TrimSpace(m)) {
+		case "NO_BACKSLASH_ESCAPES":
+			noBackslash = true
+		case "ANSI_QUOTES":
+			ansiQuotes = true
+		}
+	}
+	return noBackslash, ansiQuotes
 }
 
 // skipFiller returns the index after the blanks and comments that start at
