@@ -54,6 +54,7 @@ type Plan struct {
 	dbEsc      string              // escape(db)
 	dbComp     string              // the database part used in file names
 	ownedComps []string            // every form of the database part IsOwned accepts
+	gz         string              // gzExt for a gzip run, else empty
 }
 
 // NewPlan returns the plan for db with the given tables. The database part is
@@ -66,21 +67,39 @@ func NewPlan(db string, tables []string) *Plan {
 // NewPlanCaseSafe is NewPlan; with caseSafe the names are escaped with
 // EscapeNameCaseSafe.
 func NewPlanCaseSafe(db string, tables []string, caseSafe bool) *Plan {
+	return NewPlanWith(db, tables, PlanOptions{CaseSafe: caseSafe})
+}
+
+// PlanOptions are the settings of a run that change its file names.
+type PlanOptions struct {
+	// CaseSafe escapes the names with EscapeNameCaseSafe.
+	CaseSafe bool
+	// Gzip adds ".gz" to every file name. The extension counts toward
+	// MaxFileNameBytes, so a long name can be shortened further than without it.
+	Gzip bool
+}
+
+// NewPlanWith is NewPlan with options.
+func NewPlanWith(db string, tables []string, opt PlanOptions) *Plan {
 	esc := EscapeName
-	if caseSafe {
+	if opt.CaseSafe {
 		esc = EscapeNameCaseSafe
 	}
 	p := &Plan{db: db, escape: esc, dbEsc: esc(db), ownedComps: ownedComps(db)}
+	if opt.Gzip {
+		p.gz = gzExt
+	}
+	ext := len(sqlExt) + len(p.gz)
 	p.dbComp = p.dbEsc
-	over := len(p.dbEsc)+len(constraintsSuffix) > MaxFileNameBytes
+	over := len(p.dbEsc)+len(constraintsSuffix)+len(p.gz) > MaxFileNameBytes
 	for _, t := range tables {
 		et := esc(t)
-		if len(p.dbEsc)+len(dataInfix)+len(et)+len(sqlExt) <= MaxFileNameBytes {
+		if len(p.dbEsc)+len(dataInfix)+len(et)+ext <= MaxFileNameBytes {
 			continue
 		}
 		// The table part is shortened instead, unless it is the shorter one or
 		// there is too little room left to shorten it into.
-		room := MaxFileNameBytes - len(p.dbEsc) - len(dataInfix) - len(sqlExt)
+		room := MaxFileNameBytes - len(p.dbEsc) - len(dataInfix) - ext
 		if len(p.dbEsc) >= len(et) || room < minShortLen {
 			over = true
 		}
@@ -100,7 +119,7 @@ func (p *Plan) DBComponent() string { return p.dbComp }
 // TableComponent returns the table part of the data file names of a table
 // written as n files.
 func (p *Plan) TableComponent(table string, n int) string {
-	rest := len(p.dbComp) + len(dataInfix) + len(sqlExt) + partLen(n)
+	rest := len(p.dbComp) + len(dataInfix) + len(sqlExt) + len(p.gz) + partLen(n)
 	return shorten(p.escape(table), MaxFileNameBytes-rest)
 }
 
@@ -128,27 +147,27 @@ func partLen(n int) int {
 }
 
 // SchemaFile returns the schema file name of the database.
-func (p *Plan) SchemaFile() string { return p.dbComp + schemaSuffix }
+func (p *Plan) SchemaFile() string { return p.dbComp + schemaSuffix + p.gz }
 
 // RoutinesFile returns the name of the file that holds the routines of the
 // database (see RoutinesFile).
-func (p *Plan) RoutinesFile() string { return p.dbComp + routinesSuffix }
+func (p *Plan) RoutinesFile() string { return p.dbComp + routinesSuffix + p.gz }
 
 // ViewsFile returns the name of the file that holds the views of the database
 // (see ViewsFile).
-func (p *Plan) ViewsFile() string { return p.dbComp + viewsSuffix }
+func (p *Plan) ViewsFile() string { return p.dbComp + viewsSuffix + p.gz }
 
 // EventsFile returns the name of the file that holds the events of the
 // database (see EventsFile).
-func (p *Plan) EventsFile() string { return p.dbComp + eventsSuffix }
+func (p *Plan) EventsFile() string { return p.dbComp + eventsSuffix + p.gz }
 
 // TriggersFile returns the name of the file that holds the triggers of the
 // database (see TriggersFile).
-func (p *Plan) TriggersFile() string { return p.dbComp + triggersSuffix }
+func (p *Plan) TriggersFile() string { return p.dbComp + triggersSuffix + p.gz }
 
 // ConstraintsFile returns the name of the constraints file of the database (see
 // ConstraintsFile).
-func (p *Plan) ConstraintsFile() string { return p.dbComp + constraintsSuffix }
+func (p *Plan) ConstraintsFile() string { return p.dbComp + constraintsSuffix + p.gz }
 
 // DataFile returns the data file name of a table.
 func (p *Plan) DataFile(table string) string { return p.DataFileParts(table, 1)[0] }
@@ -156,8 +175,15 @@ func (p *Plan) DataFile(table string) string { return p.DataFileParts(table, 1)[
 // DataFileParts returns the data file names of a table written as n files (see
 // DataFileParts).
 func (p *Plan) DataFileParts(table string, n int) []string {
-	return dataFileParts(p.dbComp, p.TableComponent(table, n), n)
+	names := dataFileParts(p.dbComp, p.TableComponent(table, n), n)
+	for i := range names {
+		names[i] += p.gz
+	}
+	return names
 }
+
+// IsCompressed reports whether file is named as a compressed file.
+func IsCompressed(file string) bool { return strings.HasSuffix(file, gzExt) }
 
 // IsOwned reports whether file is the schema file, the routines file, the
 // views file, the triggers file, the events file, the constraints file or a
@@ -167,6 +193,8 @@ func (p *Plan) DataFileParts(table string, n int) []string {
 // case-safe escape (the option may have been switched). Such files must not be
 // left behind. The forms of two databases never coincide: a literal upper-case
 // letter only appears in the plain form, and %41..%5A only in the case-safe one.
+// Each file counts with and without ".gz", whatever this run writes: after
+// --compress is switched, the files of the other form must not be left behind.
 func (p *Plan) IsOwned(file string) bool {
 	for _, comp := range p.ownedComps {
 		if isOwned(file, comp) {
@@ -186,6 +214,8 @@ func ownedComps(db string) []string {
 }
 
 func isOwned(file, dbComp string) bool {
+	// Only one ".gz" is taken off: "x.sql.gz.gz" is not a name of this tool.
+	file = strings.TrimSuffix(file, gzExt)
 	if file == dbComp+schemaSuffix || file == dbComp+routinesSuffix || file == dbComp+viewsSuffix || file == dbComp+triggersSuffix || file == dbComp+eventsSuffix || file == dbComp+constraintsSuffix {
 		return true
 	}

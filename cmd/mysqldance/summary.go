@@ -105,11 +105,11 @@ func totalsOf(sum dump.Summary) summaryTotals {
 }
 
 // unitName is db.schema or db.data.table: the kind, and the table for a data
-// unit. A name with a space or a character that does not print is quoted, so a
+// unit (the file name for a unit of an unknown kind of name). A name with a space or a character that does not print is quoted, so a
 // unit stays on one line of the table and a name cannot forge another line.
 func unitName(u dump.UnitSummary) string {
 	name := u.DB + "." + string(u.Kind)
-	if u.Kind == naming.KindData {
+	if u.Table != "" {
 		name += "." + u.Table
 	}
 	if strings.IndexFunc(name, func(r rune) bool { return r == ' ' || !unicode.IsPrint(r) }) >= 0 {
@@ -140,12 +140,15 @@ func formatSummaryTable(buf *bytes.Buffer, sum dump.Summary) {
 		if u.Status == dump.StatusUnchanged {
 			continue
 		}
-		counts := fmt.Sprintf("+%d -%d", u.Added, u.Removed)
-		if !u.Exact {
+		counts := fmt.Sprintf("+%d -%d %s", u.Added, u.Removed, unitOf(u))
+		switch {
+		case u.Unread:
+			counts = "(not read)"
+		case !u.Exact:
 			// The counts overstate the difference (design 15.4).
-			counts = fmt.Sprintf(">=+%d >=-%d", u.Added, u.Removed)
+			counts = fmt.Sprintf(">=+%d >=-%d %s", u.Added, u.Removed, unitOf(u))
 		}
-		fmt.Fprintf(buf, "  %-7s  %-*s  %s %s", u.Status, width, unitName(u), counts, unitOf(u))
+		fmt.Fprintf(buf, "  %-7s  %-*s  %s", u.Status, width, unitName(u), counts)
 		if u.Status == dump.StatusChanged && u.FilesBefore != u.FilesAfter {
 			fmt.Fprintf(buf, "  (%d -> %d files)", u.FilesBefore, u.FilesAfter)
 		}
@@ -165,6 +168,7 @@ type jsonUnit struct {
 	FilesBefore int    `json:"files_before"`
 	FilesAfter  int    `json:"files_after"`
 	Exact       bool   `json:"exact"`
+	Unread      bool   `json:"unread,omitempty"`
 }
 
 type jsonCounts struct {
@@ -198,9 +202,8 @@ func formatSummaryJSON(buf *bytes.Buffer, sum dump.Summary) error {
 			Kind: "unit", DB: u.DB, Unit: string(u.Kind), Status: string(u.Status),
 			Added: u.Added, Removed: u.Removed, UnitOf: unitOf(u),
 			FilesBefore: u.FilesBefore, FilesAfter: u.FilesAfter, Exact: u.Exact,
-		}
-		if u.Kind == naming.KindData {
-			line.Table = u.Table
+			// Empty, and left out, for the kinds that are one file of a database.
+			Table: u.Table, Unread: u.Unread,
 		}
 		if err := enc.Encode(line); err != nil {
 			return err

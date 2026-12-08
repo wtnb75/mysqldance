@@ -17,23 +17,6 @@
 - 依存: B-075, B-256
 - 概要: B-073 の調査（設計書 11 節）で、`--target mysql` の出力は、型を直し、`0x...` を `unhex('...')` にすれば ClickHouse に入り、値も一致した。ただし ClickHouse は、範囲を超えた整数（`Int64` に `18446744073709551615` で `-1`）、`Bool` の `2`、ゼロ日付、`\Z` を、エラーにせず別の値にする。専用の writer を足すかを、B-075（CSV / Parquet）の結果を見て決める。足す場合の変更点は設計書の方針（案）の (a)〜(d)。
 
-## B-160 [ready|P3] `--compress gzip` で各出力ファイルを `*.sql.gz` にする
-- 依存: B-085
-- 概要: 設計書 19 節（B-085）の案どおり、`--compress gzip` で各出力ファイルを gzip にして末尾に `.gz` を付ける（出力はディレクトリのまま。`docker-entrypoint-initdb.d` にそのまま置ける）。`IsOwned` を `.sql.gz` にも効かせ、`--compress` を切り替えても古い形式のファイルが残らないようにする。展開した内容は `--compress none` の出力とバイト単位で一致させ、圧縮後のバイト列の保証は同じ Go の版の範囲とする（19.4 の案 A）。
-- 仕様:
-  - 決定: フラグは `--compress none|gzip`（既定 `none`。出力は今と 1 バイトも変わらない）。gzip のヘッダーは決定的にする（更新時刻 0、名前なし、OS バイトを固定）。圧縮の水準は固定し、実装の最初に決めて README に書く。
-  - 決定: `--compress gzip` は `--git-commit`（設計書 17 節の B-084 は実装時に `--git-commit` になった）との同時指定を使い方のエラーにする（圧縮したファイルは git の delta が効かない。設計書 19.5、19.7）。`--archive`（B-161）と同時に指定したら使い方のエラー。ほかの組み合わせ（`--rows-per-file`、`--file-mode`）はそのまま効く。
-  - 決定: `--summary`（B-132）が入っていれば、`--compress gzip` との同時指定は使い方のエラーにする（比べるファイルが展開されていない。展開して比べる実装は別項目）。
-  - 前提: 書き込みの段階は `internal/dump/dump.go` の `stage`（`create` / `setFinal` / commit）と、`Options.FileWriter`（`wrap`）。gzip の `Close` は書き込みの終わりで呼び、その後に sync と commit を行う。`Close` の失敗は書き込みの失敗として扱う。
-  - 前提: 古いファイルの判定は `internal/naming/plan.go` の `Plan.IsOwned` と `internal/naming/naming.go` の `isOwned` / `IsOwnedBy`（名前の末尾 `.sql`、定数 `sqlExt`）。`.sql.gz` も自分のファイルとして扱う。`.gz` の付いていない他人のファイルは触らない。部品の番号（`.0001`）と辞書順の規則は変えない。
-  - 前提: 統合テストは `task test:integration`（8.4）と `task test:integration:mariadb`（10.11）。`*.sql.gz` を `docker-entrypoint-initdb.d` に置く形で復元する。5.7 / 5.6 / 8.0 の復元は確かめない（設計書 19.10）。
-- 受け入れ条件:
-  - [ ] 書き込みの後に gzip を閉じてから sync と commit を行い、失敗時に途切れた `.sql.gz` が最終の名前に出ない（単体テスト）
-  - [ ] 展開した内容が `--compress none` とバイト単位で一致し、同じバイナリで 2 回作った圧縮後の出力も一致する。`--compress` を切り替えた再実行で、前回の別形式のファイルが消える
-  - [ ] MySQL 8.4 と MariaDB に `*.sql.gz` を復元して、行数と値が一致する（統合テスト）
-  - [ ] 使い方のエラー（`--git-commit`、`--archive`、B-132 が入っていれば `--summary` との同時指定）が出て、何も読む前に止まる
-  - [ ] README（フラグ、決定性の保証の範囲、`IsOwned` の変更、`--git-commit` との併用不可）を更新する
-
 ## B-161 [ready|P3] `--archive tar` で出力を 1 つの tar にまとめる
 - 依存: B-085
 - 概要: 設計書 19 節（B-085）の案どおり、`--archive tar` で出力を 1 つの tar にまとめる（`-o` はそのファイルのパス）。表ごとのファイルを一時ファイルに書き、commit のときに名前の順で tar にして、1 回の `rename` で置き換える。一時ファイルの掃除とロックは、アーカイブごとに分ける（共用の置き場で他の実行の一時ファイルを消さない）。
@@ -564,6 +547,12 @@
 - 受け入れ条件:
   - [ ] 仕様を確定する（`refine-backlog`。推奨に入れるフラグと `--tls-min-version` の値、順序、`--ssl-mode disabled` を残すか）
 
+## B-263 [todo|P3] `--summary` で、前回や今回の `*.sql.gz` を展開して比べる
+- 依存: B-160
+- 概要: B-160 は `--compress gzip` と `--summary` の同時指定を使い方のエラーにした。また、gzip の出力の後に `--compress none --summary` で実行すると、前回の `*.sql.gz` は読まずに `unparsed` の削除として件数なし（`exact` は false）で報告し、新しいファイルは追加になる（README の「Compressed output」）。展開して表ごとに比べられるようにする。設計書 15 節と 19.9。
+- 受け入れ条件:
+  - [ ] 仕様を確定する（`refine-backlog`。対象を切り替え直後だけにするか `--compress gzip` の併用まで含めるか、展開できない `.gz` の扱い）
+
 # Done
 
 ## B-003 [done|P2] 複数 DB を 1 つのスナップショットで読む
@@ -711,6 +700,7 @@
 ## B-157 [done|P3] Cloudflare D1 に復元できる出力（`--target d1`）を設計する
 ## B-158 [done|P3] MySQL 5.5.3 以降に対応する
 ## B-159 [done|P3] `--tls-min-version` と `--tls-legacy-ciphers` を足して、古いサーバーに TLS でつなげるようにする
+## B-160 [done|P3] `--compress gzip` で各出力ファイルを `*.sql.gz` にする
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 ## B-166 [done|P2] マスク: 読んだ行を書き出す前に変換する仕組みと、固定値・NULL 化の変換
 ## B-167 [done|P2] マスク: 長さと文字種を保つ決定的な変換（`hash_keep_shape`）

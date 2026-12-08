@@ -47,8 +47,12 @@ type UnitSummary struct {
 	// Added and Removed count rows for a data unit and lines for the others.
 	Added, Removed int64
 	// Exact is false when a difference was wider than the search window of
-	// summary.Compare: the counts are then an overstatement (design 15.4).
+	// summary.Compare: the counts are then an overstatement (design 15.4). It is
+	// also false for an Unread unit.
 	Exact bool
+	// Unread marks a compressed file of an earlier dump: it is not read, so both
+	// counts are 0 and say nothing.
+	Unread bool
 	// FilesBefore and FilesAfter are the numbers of files of the unit in the
 	// earlier dump and in this one.
 	FilesBefore, FilesAfter int
@@ -162,9 +166,14 @@ func summarizeDB(ctx context.Context, dir, db string, before, after []fileUnit, 
 				u.Status = StatusUnchanged
 			}
 		}
-		if u.Status == StatusUnchanged {
+		switch {
+		case u.Status == StatusUnchanged:
 			u.Exact = true
-		} else {
+		case p.after == nil && slices.ContainsFunc(beforePaths, naming.IsCompressed):
+			// Left by a --compress gzip run. Counting the lines of the compressed
+			// bytes would say nothing about the rows, so nothing is counted.
+			u.Unread = true
+		default:
 			res, err := compareFiles(ctx, beforePaths, afterPaths, k.kind)
 			if err != nil {
 				return nil, err

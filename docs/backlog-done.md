@@ -1724,6 +1724,24 @@
   - [x] 5.7.21、5.7.44 の実機（B-158 が入っていれば 5.5.62 も）で、`GODEBUG` なしで TLS の上のダンプが通る（専用タスクの統合テスト。`verify-ca` も含める）
   - [x] README（フラグの表、TLS の節の警告、5.7 の `GODEBUG` の注意）と「Compatibility」の表を更新する
 
+## B-160 [done|P3] `--compress gzip` で各出力ファイルを `*.sql.gz` にする
+- 依存: B-085
+- 概要: 設計書 19 節（B-085）の案どおり、`--compress gzip` で各出力ファイルを gzip にして末尾に `.gz` を付ける（出力はディレクトリのまま。`docker-entrypoint-initdb.d` にそのまま置ける）。`IsOwned` を `.sql.gz` にも効かせ、`--compress` を切り替えても古い形式のファイルが残らないようにする。展開した内容は `--compress none` の出力とバイト単位で一致させ、圧縮後のバイト列の保証は同じ Go の版の範囲とする（19.4 の案 A）。
+- 仕様:
+  - 決定: フラグは `--compress none|gzip`（既定 `none`。出力は今と 1 バイトも変わらない）。gzip のヘッダーは決定的にする（更新時刻 0、名前なし、OS バイトを固定）。圧縮の水準は固定し、実装の最初に決めて README に書く。
+  - 決定: `--compress gzip` は `--git-commit`（設計書 17 節の B-084 は実装時に `--git-commit` になった）との同時指定を使い方のエラーにする（圧縮したファイルは git の delta が効かない。設計書 19.5、19.7）。`--archive`（B-161）と同時に指定したら使い方のエラー。ほかの組み合わせ（`--rows-per-file`、`--file-mode`）はそのまま効く。
+  - 決定: `--summary`（B-132）が入っていれば、`--compress gzip` との同時指定は使い方のエラーにする（比べるファイルが展開されていない。展開して比べる実装は別項目）。
+  - 前提: 書き込みの段階は `internal/dump/dump.go` の `stage`（`create` / `setFinal` / commit）と、`Options.FileWriter`（`wrap`）。gzip の `Close` は書き込みの終わりで呼び、その後に sync と commit を行う。`Close` の失敗は書き込みの失敗として扱う。
+  - 前提: 古いファイルの判定は `internal/naming/plan.go` の `Plan.IsOwned` と `internal/naming/naming.go` の `isOwned` / `IsOwnedBy`（名前の末尾 `.sql`、定数 `sqlExt`）。`.sql.gz` も自分のファイルとして扱う。`.gz` の付いていない他人のファイルは触らない。部品の番号（`.0001`）と辞書順の規則は変えない。
+  - 前提: 統合テストは `task test:integration`（8.4）と `task test:integration:mariadb`（10.11）。`*.sql.gz` を `docker-entrypoint-initdb.d` に置く形で復元する。5.7 / 5.6 / 8.0 の復元は確かめない（設計書 19.10）。
+- 受け入れ条件:
+  - [x] 書き込みの後に gzip を閉じてから sync と commit を行い、失敗時に途切れた `.sql.gz` が最終の名前に出ない（単体テスト）
+  - [x] 展開した内容が `--compress none` とバイト単位で一致し、同じバイナリで 2 回作った圧縮後の出力も一致する。`--compress` を切り替えた再実行で、前回の別形式のファイルが消える
+  - [x] MySQL 8.4 と MariaDB に `*.sql.gz` を復元して、行数と値が一致する（統合テスト）
+  - [x] 使い方のエラー（`--git-commit`、`--archive`、B-132 が入っていれば `--summary` との同時指定）が出て、何も読む前に止まる
+  - [x] README（フラグ、決定性の保証の範囲、`IsOwned` の変更、`--git-commit` との併用不可）を更新する
+- 結果: --compress none|gzip（水準 6）を追加。mysql:8.4 と mariadb:10.11 の docker-entrypoint-initdb.d での復元を確認（設計書 19.11）。--summary の展開しての比較は B-263。
+
 ## B-165 [done|P2] マスク: ルールファイルと salt を読み込んで検証する（`internal/mask`）
 - 概要: 本番データを性能試験・再現試験用に持ち出すため、`DB.TABLE.COLUMN` ごとに変換を宣言する YAML のルールファイルを `--mask-rules` で受け取る。salt は環境変数か `--salt-file` から読み（コマンドラインのフラグでは受け取らない。ファイルの権限が緩ければエラー）、出力にもログにも出さない。salt が未設定・空・短い（16 バイト未満）ならエラーにし、既定の salt は持たない。存在しない表・列、型に合わない変換、重複したルールはダンプの前にエラーにする（`--exclude-table` と同じ検証の流儀）。変換そのものは B-166 以降。書式は関数呼び出しの文字列でなく、`use:` と名前付きの引数を持つ構造化した形にする。変換は入れ子にできる（JSON のパスごとに変換を持つ）。全変換に共通するキー（`domain`、`when`、`on_null`、`on_collision`）を許す。知らない変換名・引数名はエラーにする。ファイルに `version` を持たせる。
 - 仕様:
