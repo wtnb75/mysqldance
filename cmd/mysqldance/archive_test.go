@@ -50,7 +50,7 @@ func TestArchiveFlagUsageErrors(t *testing.T) {
 	} {
 		var stderr bytes.Buffer
 		_, err := parseArgsTo(append(args, "d"), noEnv, &stderr)
-		first := strings.SplitN(stderr.String(), "\n", 2)[0]
+		first, _, _ := strings.Cut(stderr.String(), "\n")
 		if !errors.Is(err, errUsage) || !strings.Contains(first, want) {
 			t.Errorf("%q: err = %v, stderr starts %q, want %q", args, err, first, want)
 		}
