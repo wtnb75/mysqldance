@@ -262,8 +262,7 @@ func tlsFailureFinding(err error) finding.Finding {
 	note := "the tool needs TLS 1.2 or later unless --tls-min-version says otherwise, and never falls back to " +
 		"plaintext by itself; --ssl-mode disabled sends the password and every row in plaintext"
 	// The hint already says what the options and disabled do.
-	var hinted *tlsHintError
-	if errors.As(err, &hinted) {
+	if _, ok := errors.AsType[*tlsHintError](err); ok {
 		note = "the tool never falls back to plaintext by itself"
 	}
 	return finding.Finding{ID: "C02", Severity: finding.Error, Scope: finding.Server,
