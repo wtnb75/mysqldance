@@ -26,7 +26,8 @@ import (
 // be converted (sqliteview.go).
 type SQLite struct {
 	data    datafile.Options
-	replace bool // --replace-unmappable
+	replace bool   // --replace-unmappable
+	mark    string // the masked-output line (B-175), or ""
 }
 
 // NewSQLite returns a SQLite writer. opt controls the INSERT statements and the
@@ -46,9 +47,16 @@ func (s *SQLite) NeedsDefs() bool { return true }
 
 const (
 	sqlitePragma     = "PRAGMA foreign_keys=OFF;\n"
-	sqliteDataHeader = sqlitePragma + "BEGIN;\n"
 	sqliteDataFooter = "COMMIT;\n"
 )
+
+// SetMarker implements Marked.
+func (s *SQLite) SetMarker(mark string) { s.mark = mark }
+
+// dataHeader is the header of a data file: the pragma, the mark line, BEGIN.
+func (s *SQLite) dataHeader() string {
+	return sqlitePragma + datafile.MarkLine(s.mark) + "BEGIN;\n"
+}
 
 // WriteSchema implements Writer. Tables come in the order of s.Tables, each
 // followed by its indexes; foreign keys are part of the table, which SQLite
@@ -56,6 +64,7 @@ const (
 func (s *SQLite) WriteSchema(w io.Writer, sc Schema) error {
 	var out strings.Builder
 	out.WriteString(sqlitePragma)
+	out.WriteString(datafile.MarkLine(s.mark))
 	// Reported only once the schema is written, so a failed run says nothing
 	// about a file that was not produced.
 	var warnings warnList
@@ -393,7 +402,7 @@ func (s *SQLite) NewRowWriter(db string, t source.TableInfo, open OpenFile) (Row
 			floatCols = append(floatCols, i)
 		}
 	}
-	rw.RowWriter = newStreamWriter(t, open, sqliteDataHeader, sqliteDataFooter, sqlvalue.QuoteIdent, s.data,
+	rw.RowWriter = newStreamWriter(t, open, s.dataHeader(), sqliteDataFooter, sqlvalue.QuoteIdent, s.data,
 		func(row []sqlvalue.Value) ([]string, error) {
 			if err := rw.guard.check(row); err != nil {
 				return nil, err

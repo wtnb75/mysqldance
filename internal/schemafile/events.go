@@ -24,7 +24,7 @@ type Event struct{ Name, Create, SQLMode, TimeZone string }
 // The status (ENABLE, DISABLE, DISABLE ON SLAVE) stays as the statement has it,
 // so an enabled event runs once the restored server's scheduler is on (see
 // README "Events").
-func WriteEvents(w io.Writer, db string, events []Event) error {
+func WriteEvents(w io.Writer, db string, events []Event, mark string) error {
 	// The creation charset and collation are not kept, as for triggers (review
 	// ledger R-087). The time zone is not set back after the last event: nothing
 	// follows in this file and every file starts with its own header (R-170).
@@ -39,5 +39,5 @@ func WriteEvents(w io.Writer, db string, events []Event) error {
 		}
 		stmts[i] = []string{s[0], s[1], "SET TIME_ZONE=" + sqlvalue.Literal("VARCHAR", []byte(e.TimeZone), false), s[2]}
 	}
-	return writeDelimited(w, db, stmts)
+	return writeDelimited(w, db, stmts, mark)
 }

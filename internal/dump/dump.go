@@ -392,6 +392,17 @@ func Run(ctx context.Context, opt Options) (err error) {
 			opt.Log.Info("masking rows", "rules", len(opt.Mask.Entries))
 		}
 	}
+	// Every file of a masked run says so (B-175). A run without rules passes "",
+	// which resets a writer that an earlier run marked.
+	mark := ""
+	if opt.Mask != nil {
+		mark = mask.Marker(opt.Mask, opt.MaskSalt)
+	}
+	if m, ok := opt.Writer.(writer.Marked); ok {
+		m.SetMarker(mark)
+	} else if mark != "" {
+		return errors.New("masking: the writer cannot mark its files as masked")
+	}
 	// For an archive the directory of the run is the one that holds it.
 	outDir := opt.OutDir
 	if opt.Archive {
@@ -479,6 +490,8 @@ func Run(ctx context.Context, opt Options) (err error) {
 			return err
 		}
 	}
+	// The schema files of the earlier dump are still in place.
+	warnMarkerChange(opt.Log, opt, mark, plans)
 	// Everything was read and written. From here on the output directory
 	// changes, so stop only for a cancel that arrived before this point.
 	if err := ctx.Err(); err != nil {

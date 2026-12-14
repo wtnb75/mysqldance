@@ -44,8 +44,12 @@ type Postgres struct {
 	// schemas maps a MySQL database name to the schema it becomes, for the
 	// databases named by --pg-schema; any other database keeps its own name.
 	schemas map[string]string
-	replace bool // --replace-unmappable
+	replace bool   // --replace-unmappable
+	mark    string // the masked-output line (B-175), or ""
 }
+
+// SetMarker implements Marked.
+func (p *Postgres) SetMarker(mark string) { p.mark = mark }
 
 // WithReplaceUnmappable sets --replace-unmappable and returns p: a value that
 // kept its original bytes (B-233) is written as "?" with a warning, instead of
@@ -191,6 +195,7 @@ func (p *Postgres) WriteSchema(w io.Writer, s Schema) error {
 	}
 	var out strings.Builder
 	out.WriteString(pgSettings)
+	out.WriteString(datafile.MarkLine(p.mark))
 	out.WriteString("CREATE SCHEMA IF NOT EXISTS " + sqlvalue.QuotePGIdent(schema) + ";\n")
 	out.WriteString(pgSearchPath(schema))
 	// Reported only once the schema is written, so a failed run says nothing
@@ -553,7 +558,7 @@ func (p *Postgres) NewRowWriter(db string, t source.TableInfo, open OpenFile) (R
 		}
 		return out, nil
 	}
-	header := pgSettings + pgSearchPath(p.schemaOf(db)) + "BEGIN;\n"
+	header := pgSettings + datafile.MarkLine(p.mark) + pgSearchPath(p.schemaOf(db)) + "BEGIN;\n"
 	// pgQuote names the table and its columns as WriteSchema created them.
 	return &pgRowWriter{RowWriter: newStreamWriter(t, open, header, "COMMIT;\n", pgQuote, p.data, literal), guard: guard}, nil
 }
@@ -600,6 +605,7 @@ func (d pgConstraintDB) outputs(t source.TableInfo) map[string]bool {
 func (p *Postgres) WriteConstraints(w io.Writer, s Schema) error {
 	var out strings.Builder
 	out.WriteString(pgSettings)
+	out.WriteString(datafile.MarkLine(p.mark))
 	out.WriteString(pgSearchPath(p.schemaOf(s.DB)))
 	var warnings warnList
 

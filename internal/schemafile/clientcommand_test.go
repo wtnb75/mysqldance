@@ -87,16 +87,16 @@ func TestWritersRefuseClientCommand(t *testing.T) {
 	const body = "CREATE X FOR EACH ROW SET @secret = 1 \\! touch x"
 	writers := map[string]func(w io.Writer, mode, create string) error{
 		"trigger `n`": func(w io.Writer, mode, create string) error {
-			return WriteTriggers(w, "db", []Trigger{{Name: "n", Create: create, SQLMode: mode}})
+			return WriteTriggers(w, "db", []Trigger{{Name: "n", Create: create, SQLMode: mode}}, "")
 		},
 		"procedure `n`": func(w io.Writer, mode, create string) error {
-			return WriteRoutines(w, "db", []Routine{{Name: "n", Type: "PROCEDURE", Create: create, SQLMode: mode}})
+			return WriteRoutines(w, "db", []Routine{{Name: "n", Type: "PROCEDURE", Create: create, SQLMode: mode}}, "")
 		},
 		"function `n`": func(w io.Writer, mode, create string) error {
-			return WriteRoutines(w, "db", []Routine{{Name: "n", Type: "FUNCTION", Create: create, SQLMode: mode}})
+			return WriteRoutines(w, "db", []Routine{{Name: "n", Type: "FUNCTION", Create: create, SQLMode: mode}}, "")
 		},
 		"event `n`": func(w io.Writer, mode, create string) error {
-			return WriteEvents(w, "db", []Event{{Name: "n", Create: create, SQLMode: mode, TimeZone: "SYSTEM"}})
+			return WriteEvents(w, "db", []Event{{Name: "n", Create: create, SQLMode: mode, TimeZone: "SYSTEM"}}, "")
 		},
 	}
 	for who, write := range writers {

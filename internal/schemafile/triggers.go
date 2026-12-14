@@ -19,7 +19,7 @@ type Trigger struct{ Name, Table, Create, SQLMode string }
 // body is parsed), and the CREATE. A body may hold ';', so the statements end
 // with a custom delimiter set by the mysql client's DELIMITER command, which is
 // what /docker-entrypoint-initdb.d runs the files with.
-func WriteTriggers(w io.Writer, db string, triggers []Trigger) error {
+func WriteTriggers(w io.Writer, db string, triggers []Trigger, mark string) error {
 	// The creation charset and collation are not kept on purpose: the file runs
 	// under the header's SET NAMES utf8mb4, so the output does not depend on the
 	// connection that created the trigger (review ledger R-087).
@@ -31,7 +31,7 @@ func WriteTriggers(w io.Writer, db string, triggers []Trigger) error {
 		}
 		stmts[i] = s
 	}
-	return writeDelimited(w, db, stmts)
+	return writeDelimited(w, db, stmts, mark)
 }
 
 // StripTriggerDB removes the database qualifier from the name of the trigger
@@ -185,7 +185,7 @@ func dropSetCreate(kind, name, sqlMode, create string) ([]string, error) {
 // writeDelimited writes the header, then each group of statements (a blank line
 // before each group), every statement ended by one delimiter that none of them
 // contains.
-func writeDelimited(w io.Writer, db string, groups [][]string) error {
+func writeDelimited(w io.Writer, db string, groups [][]string, mark string) error {
 	var flat []string
 	for _, ss := range groups {
 		flat = append(flat, ss...)
@@ -193,7 +193,7 @@ func writeDelimited(w io.Writer, db string, groups [][]string) error {
 	delim := chooseDelimiter(flat)
 
 	var b strings.Builder
-	b.WriteString(datafile.Header(db))
+	b.WriteString(datafile.HeaderMarked(db, mark))
 	b.WriteString("DELIMITER " + delim + "\n")
 	for _, ss := range groups {
 		b.WriteString("\n")

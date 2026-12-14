@@ -44,7 +44,7 @@ func TestMySQLSchemaMatchesSchemafile(t *testing.T) {
 	}
 	var want bytes.Buffer
 	err := schemafile.Write(&want, "d", "CREATE DATABASE `d`",
-		[]schemafile.Table{{Name: "t", Create: schemafile.StripAutoIncrement(tables[0].Create)}})
+		[]schemafile.Table{{Name: "t", Create: schemafile.StripAutoIncrement(tables[0].Create)}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestMySQLSchemaMatchesSchemafile(t *testing.T) {
 	err = schemafile.WriteViews(&wantViews, "d", []schemafile.View{
 		{Name: "a", Create: schemafile.StripDefiner(views[1].Create)},
 		{Name: "b", Create: schemafile.StripDefiner(views[0].Create)},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestMySQLTriggersWithoutDefiner(t *testing.T) {
 	err := schemafile.WriteTriggers(&want, "d", []schemafile.Trigger{
 		{Name: "t1", Table: "a", SQLMode: "ANSI_QUOTES",
 			Create: "CREATE TRIGGER `t1` BEFORE INSERT ON `a` FOR EACH ROW SET NEW.x = 1"},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestMySQLEventsWithoutDefiner(t *testing.T) {
 	err := schemafile.WriteEvents(&want, "d", []schemafile.Event{
 		{Name: "e", SQLMode: "ANSI_QUOTES", TimeZone: "+09:00",
 			Create: "CREATE EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1"},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestMySQLRoutinesWithoutDefiner(t *testing.T) {
 	err := schemafile.WriteRoutines(&want, "d", []schemafile.Routine{
 		{Name: "f", Type: "FUNCTION", SQLMode: "ANSI_QUOTES",
 			Create: "CREATE FUNCTION `f`() RETURNS int RETURN 1"},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

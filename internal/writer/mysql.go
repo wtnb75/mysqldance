@@ -19,6 +19,7 @@ type MySQL struct {
 	data               datafile.Options
 	keepDefiner        bool
 	sqlSecurityInvoker bool
+	mark               string // the masked-output line (B-175), or ""
 }
 
 // NewMySQL returns a MySQL writer. opt controls the INSERT statements and the
@@ -40,6 +41,9 @@ func (m *MySQL) WithSQLSecurityInvoker(invoker bool) *MySQL {
 	m.sqlSecurityInvoker = invoker
 	return m
 }
+
+// SetMarker implements Marked.
+func (m *MySQL) SetMarker(mark string) { m.mark = mark }
 
 // definer applies the DEFINER setting to one CREATE statement.
 func (m *MySQL) definer(create string) string {
@@ -73,7 +77,7 @@ func (m *MySQL) WriteSchema(w io.Writer, s Schema) error {
 			return fmt.Errorf("table %s has columns to rewrite to utf8mb4, but it is not in the schema", sqlvalue.QuoteIdent(name))
 		}
 	}
-	return schemafile.Write(w, s.DB, s.CreateDatabase, tables)
+	return schemafile.Write(w, s.DB, s.CreateDatabase, tables, m.mark)
 }
 
 // WriteViews implements ViewWriter. The views are in their own file, after the
@@ -108,7 +112,7 @@ func (m *MySQL) WriteViews(w io.Writer, s Schema) error {
 		}
 		ordered = append(ordered, schemafile.View{Name: v.Name, Create: create})
 	}
-	return schemafile.WriteViews(w, s.DB, ordered)
+	return schemafile.WriteViews(w, s.DB, ordered, m.mark)
 }
 
 // WriteRoutines implements RoutineWriter. The DEFINER clause is removed, as for
@@ -130,7 +134,7 @@ func (m *MySQL) WriteRoutines(w io.Writer, s Schema) error {
 		refs[i] = bodyRef{strings.ToLower(r.Type), r.Name, r.Create, r.SQLMode}
 	}
 	warnDBInBodies(s, refs)
-	return schemafile.WriteRoutines(w, s.DB, routines)
+	return schemafile.WriteRoutines(w, s.DB, routines, m.mark)
 }
 
 // WriteEvents implements EventWriter. The DEFINER clause is removed, as for
@@ -144,7 +148,7 @@ func (m *MySQL) WriteEvents(w io.Writer, s Schema) error {
 		refs[i] = bodyRef{"event", e.Name, e.Create, e.SQLMode}
 	}
 	warnDBInBodies(s, refs)
-	return schemafile.WriteEvents(w, s.DB, events)
+	return schemafile.WriteEvents(w, s.DB, events, m.mark)
 }
 
 // WriteTriggers implements TriggerWriter. The DEFINER clause is removed, as for
@@ -166,7 +170,7 @@ func (m *MySQL) WriteTriggers(w io.Writer, s Schema) error {
 		refs[i] = bodyRef{"trigger", t.Name, t.Create, t.SQLMode}
 	}
 	warnDBInBodies(s, refs)
-	return schemafile.WriteTriggers(w, s.DB, triggers)
+	return schemafile.WriteTriggers(w, s.DB, triggers, m.mark)
 }
 
 // bodyRef is a trigger, routine or event as it is written: its kind (trigger,
@@ -210,7 +214,7 @@ func warnDBInBodies(s Schema, refs []bodyRef) {
 // column and reports them as Warnings (B-234).
 func (m *MySQL) NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowWriter, error) {
 	w := &mysqlRowWriter{table: t.Name, columns: t.Columns, hex: make([]int, len(t.Columns)), charsets: make([]string, len(t.Columns))}
-	w.RowWriter = newStreamWriter(t, open, datafile.Header(db), "", sqlvalue.QuoteIdent, m.data, w.literals)
+	w.RowWriter = newStreamWriter(t, open, datafile.HeaderMarked(db, m.mark), "", sqlvalue.QuoteIdent, m.data, w.literals)
 	return w, nil
 }
 

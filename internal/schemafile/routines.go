@@ -17,7 +17,7 @@ type Routine struct{ Name, Type, Create, SQLMode string }
 // parsed), and the CREATE. A body holds ';', so the statements end with a
 // custom delimiter, as in the triggers file (see WriteTriggers). A type other
 // than PROCEDURE and FUNCTION is an error rather than left out.
-func WriteRoutines(w io.Writer, db string, routines []Routine) error {
+func WriteRoutines(w io.Writer, db string, routines []Routine, mark string) error {
 	// The creation charset, collation and database collation are not kept, as
 	// for triggers (review ledger R-087): the file runs under the header's
 	// SET NAMES utf8mb4.
@@ -32,5 +32,5 @@ func WriteRoutines(w io.Writer, db string, routines []Routine) error {
 		}
 		stmts[i] = s
 	}
-	return writeDelimited(w, db, stmts)
+	return writeDelimited(w, db, stmts, mark)
 }

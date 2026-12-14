@@ -2,6 +2,8 @@ package mask
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -70,6 +72,10 @@ type Rules struct {
 	// Parse read from memory, and a relative name is then relative to the working
 	// directory.
 	Dir string
+	// Hash is the first 8 bytes, as 16 hex digits, of the SHA-256 of the bytes
+	// Parse read (B-175): comments count, a file named by scan_replace does not.
+	// It is empty for rules that were not parsed.
+	Hash string
 }
 
 // SplitKey splits DB.TABLE.COLUMN. The database is the part before the first
@@ -132,6 +138,8 @@ func Parse(data []byte, reg *Registry) (*Rules, error) {
 	if err := errors.Join(p.errs...); err != nil {
 		return nil, err
 	}
+	sum := sha256.Sum256(data)
+	rules.Hash = hex.EncodeToString(sum[:8])
 	return rules, nil
 }
 

@@ -210,7 +210,7 @@ func TestWrite(t *testing.T) {
 	var buf bytes.Buffer
 	err := Write(&buf, "my`db",
 		"CREATE DATABASE `my``db` /*!40100 DEFAULT CHARACTER SET utf8mb4 */",
-		[]Table{{"b", "CREATE TABLE `b` (x int)"}, {"a", "CREATE TABLE `a` (x int)"}})
+		[]Table{{"b", "CREATE TABLE `b` (x int)"}, {"a", "CREATE TABLE `a` (x int)"}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestWriteViews(t *testing.T) {
 	err := WriteViews(&buf, "my`db", []View{
 		{Name: "b", Create: "CREATE VIEW `b` AS select * from `a`"},
 		{Name: "a", Create: "CREATE VIEW `a` AS select 1"},
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
