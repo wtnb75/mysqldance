@@ -684,8 +684,9 @@ func sampleFake() *fakeReader {
 			{Name: "users", OrderBy: []string{"id"}, Columns: cols("id", "INT", "mail", "VARCHAR", "raw", "BLOB")},
 			{Name: "nokey", Columns: cols("mail", "VARCHAR", "raw", "BLOB")},
 			{Name: "blobkey", OrderBy: []string{"raw"}, Columns: cols("mail", "VARCHAR", "raw", "BLOB")},
+			{Name: "halfkey", OrderBy: []string{"id", "raw"}, Columns: cols("id", "INT", "mail", "VARCHAR", "raw", "BLOB")},
 		}},
-		rows: map[string][][]sql.RawBytes{"shop.users": rows, "shop.nokey": nil, "shop.blobkey": nil},
+		rows: map[string][][]sql.RawBytes{"shop.users": rows, "shop.nokey": nil, "shop.blobkey": nil, "shop.halfkey": nil},
 	}
 }
 

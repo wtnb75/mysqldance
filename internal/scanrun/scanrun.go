@@ -249,7 +249,7 @@ func (c *colScan) findings() []Finding {
 
 // sampleOf returns the sample of a table: the rows are chosen by the key when the
 // table has one, else by every column that is read. A column that is not scanned
-// (a BLOB, say) is left out of the key; when none is left, the columns read decide.
+// (a BLOB, say) makes the key unusable; the columns read decide then.
 func sampleOf(t source.TableInfo, names []string, percent int) source.Sample {
 	if percent <= 0 || percent >= 100 {
 		return source.Sample{}
@@ -258,10 +258,13 @@ func sampleOf(t source.TableInfo, names []string, percent int) source.Sample {
 	for _, c := range t.Columns {
 		types[c.Name] = c.TypeName
 	}
-	var by []string
-	for _, k := range t.OrderBy {
-		if typ, ok := types[k]; ok && Scannable(typ) {
-			by = append(by, k)
+	// A key with a column that is not scanned is not used as a whole: a part of a
+	// composite key would keep or drop together every row that shares that part.
+	by := append([]string(nil), t.OrderBy...)
+	for _, k := range by {
+		if typ, ok := types[k]; !ok || !Scannable(typ) {
+			by = nil
+			break
 		}
 	}
 	if len(by) == 0 {
@@ -296,7 +299,7 @@ func scanTable(ctx context.Context, r Reader, cfg *scan.Config, db string, t sou
 	for _, c := range cols {
 		out = append(out, c.findings()...)
 	}
-	if percent > 0 {
+	if percent > 0 && percent < 100 {
 		for i := range out {
 			out[i].SamplePercent = percent
 		}

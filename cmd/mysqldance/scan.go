@@ -65,7 +65,7 @@ func runScan(args []string, getenv func(string) string, stdout, stderr io.Writer
 // a finding is not covered by the masking rules.
 func reportScan(opt scanOptions, findings []scanrun.Finding, stdout io.Writer) int {
 	var err error
-	if opt.SamplePercent > 0 {
+	if opt.SamplePercent > 0 && opt.SamplePercent < 100 {
 		if opt.check {
 			opt.Log.Warn("a sample can miss a rare value, so a clean --check does not mean every row is free of findings",
 				"sample_percent", opt.SamplePercent)
