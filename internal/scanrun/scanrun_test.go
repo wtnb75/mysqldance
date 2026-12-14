@@ -754,3 +754,25 @@ func TestWriteJSONSampledHasSamplePercent(t *testing.T) {
 		t.Errorf("JSON = %q, want %q", b.String(), want)
 	}
 }
+
+func TestRunFindsURLHostsInEveryLeafOfAJSONColumn(t *testing.T) {
+	c, err := scan.WithBuiltin("urls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := jsonTable(`{"hook":"https://a.prod.com/x","list":["http://b.prod.com",{"u":"https://c.prod.com"}],"ok":"http://localhost/"}`)
+	got, err := Run(context.Background(), f, c, []string{"shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, g := range got {
+		if g.Rule == "url-non-test-host" {
+			paths = append(paths, g.Path)
+		}
+	}
+	want := []string{`$.hook`, `$.list[*]`, `$.list[*].u`}
+	if !slices.Equal(paths, want) {
+		t.Errorf("paths = %q, want %q", paths, want)
+	}
+}

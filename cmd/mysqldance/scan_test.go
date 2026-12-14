@@ -46,6 +46,9 @@ func TestParseScanDefaultsToTheBuiltinPII(t *testing.T) {
 	if m := got.Config.Scan("shop.users.last_name", "hunter2"); len(m) != 0 {
 		t.Errorf("pii-columns is on by default: %+v", m)
 	}
+	if m := got.Config.Scan("shop.t.c", "https://hooks.slack.com/x"); len(m) != 0 {
+		t.Errorf("urls is on by default: %+v", m)
+	}
 	def, err := parseScan([]string{"shop"}, noEnv, io.Discard)
 	if err != nil || def.format != "table" {
 		t.Errorf("default: %+v, %v", def, err)

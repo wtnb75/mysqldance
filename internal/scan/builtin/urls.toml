@@ -1,0 +1,46 @@
+# Built-in rule that finds URLs of hosts that are not test hosts in the VALUE of
+# a cell (B-186): a webhook, S3 bucket or payment API URL left in a settings
+# table would be called by the test environment. Use it with:
+#
+#   [extend]
+#   useBuiltin = ["urls"]
+#
+# It is off unless a config asks for it, so the report of an existing scan does
+# not grow by itself.
+#
+# The rule finds http://, https://, ftp://, s3://, gs://, ws:// and wss:// URLs.
+# The finding is the host part (the host in brackets for an IPv6 address); the
+# match is the scheme, the user info if any, and the host. The built-in
+# allowlist drops the hosts that can never be a real service: localhost,
+# 127.0.0.0/8, ::1, and the reserved names of RFC 2606 / 6761 (*.localhost,
+# *.test, *.example, *.invalid, *.local, example.com, example.net, example.org
+# and the subdomains of the last three). The allowlist is anchored on the whole
+# host, so https://example.com.evil.net/ is still found.
+#
+# To allow more hosts, add a global allowlist to your own file. With
+# regexTarget = "match" the regex sees "https://user@host"; with the default
+# target "secret" it sees the host alone:
+#
+#   [allowlist]
+#   regexTarget = "match"
+#   regexes = ['''^https://hooks\.test\.internal$''']
+#
+# This is a hint, not a guarantee: a URL without a scheme, a URL written in a
+# form this pattern does not know, and a host that looks like a test host but is
+# not (a real server under .local) are not found or are dropped. A scan that
+# finds nothing does not prove that no real URL is left.
+#
+# The pattern is RE2 (no look-ahead). The host stops at the first character that
+# is not a letter, digit, hyphen or dot (so the port, path and query are not
+# part of it). No allowlist here has paths.
+
+[[rules]]
+id = "url-non-test-host"
+description = "URL of a host that is not a test host"
+regex = '''(?i)\b(?:https?|ftp|s3|gs|wss?)://(?:[^\s/?#"'<>,;]*@)?(\[[0-9a-f:.]+\]|[a-z0-9_\-]+(?:\.[a-z0-9_\-]+)*\.?)'''
+secretGroup = 1
+keywords = ["://"]
+
+[[rules.allowlists]]
+description = "Loopback and reserved names (RFC 2606 / 6761)"
+regexes = ['''(?i)^(?:localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\]|(?:.+\.)?(?:localhost|test|example|invalid|local)|(?:.+\.)?example\.(?:com|net|org))\.?$''']

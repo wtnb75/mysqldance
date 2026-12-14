@@ -146,7 +146,7 @@ password of --defaults-file.
       --scan-config FILE     a gitleaks-compatible TOML rule file. Without it,
                              only the built-in "pii" rules are used. With it,
                              the file decides (add [extend] useBuiltin to use
-                             the built-in sets "pii" and "pii-columns")
+                             the built-in sets "pii", "pii-columns" and "urls")
       --mask-rules FILE      a masking rule file: adds the column MASKED (key
                              "masked" in json), whether a dump with the rules
                              would mask each finding. keep, quasi-only rules

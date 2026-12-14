@@ -21,6 +21,7 @@ var builtinFS embed.FS
 var builtinSets = map[string]string{
 	"pii":         "builtin/pii.toml",
 	"pii-columns": "builtin/pii-columns.toml",
+	"urls":        "builtin/urls.toml",
 }
 
 // BuiltinNames returns the names useBuiltin accepts, sorted.
