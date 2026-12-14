@@ -116,11 +116,16 @@ func run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string, percent 
 			out = append(out, found...)
 		}
 	}
-	slices.SortFunc(out, func(a, b Finding) int {
+	sortFindings(out)
+	return out, nil
+}
+
+// sortFindings orders findings by database, table, column, path and rule (bytewise).
+func sortFindings(fs []Finding) {
+	slices.SortFunc(fs, func(a, b Finding) int {
 		return strings.Compare(a.DB+"\x00"+a.Table+"\x00"+a.Column+"\x00"+a.Path+"\x00"+a.Rule,
 			b.DB+"\x00"+b.Table+"\x00"+b.Column+"\x00"+b.Path+"\x00"+b.Rule)
 	})
-	return out, nil
 }
 
 // ruleState is what one (column, rule) has found so far.
@@ -336,11 +341,21 @@ type Options struct {
 	// Rules, when set, are the masking rules (B-179): they are checked against the
 	// catalog before any row is read, and every finding is marked Masked or not.
 	Rules *mask.Rules
+	// SuggestPath, when set, is a new file that Execute writes a draft of masking
+	// rules to (B-183, see Suggest). An existing file is an error.
+	SuggestPath string
 	// SamplePercent, when 1 to 100, reads only that share of the rows of each table
 	// (B-182); 0 reads every row.
 	SamplePercent int
 	Log           *slog.Logger
 }
+
+// SuggestWriteError is the error of Execute when only the draft of --suggest could
+// not be written. The findings returned with it are complete.
+type SuggestWriteError struct{ Err error }
+
+func (e *SuggestWriteError) Error() string { return "--suggest: " + e.Err.Error() }
+func (e *SuggestWriteError) Unwrap() error { return e.Err }
 
 // Execute scans the databases in one snapshot, as of the same point in time as a
 // dump of the same databases would show.
@@ -360,11 +375,13 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 	}
 	defer func() { err = errors.Join(err, snap.Close()) }()
 	var cov *mask.Coverage
-	if opt.Rules != nil {
-		var cat mask.Catalog
+	var cat mask.Catalog
+	if opt.Rules != nil || opt.SuggestPath != "" {
 		if cat, err = snap.MaskCatalog(ctx, opt.DBs); err != nil {
 			return nil, err
 		}
+	}
+	if opt.Rules != nil {
 		// A rule for a database that is not scanned is an error, as in scan-k and a
 		// dump, never ignored (B-179, review ledger R-252).
 		if cov, err = opt.Rules.Coverage(cat, mask.DefaultRegistry()); err != nil {
@@ -377,6 +394,17 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 	}
 	if cov != nil {
 		Mark(findings, cov)
+	}
+	if opt.SuggestPath != "" {
+		draft, err := Suggest(findings, cat, opt.Rules)
+		if err != nil {
+			return nil, err
+		}
+		if err := WriteSuggestFile(opt.SuggestPath, draft); err != nil {
+			// The scan itself succeeded: the findings are returned with the error, so
+			// that the caller can still print the report.
+			return findings, &SuggestWriteError{Err: err}
+		}
 	}
 	return findings, nil
 }
