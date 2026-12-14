@@ -42,7 +42,8 @@ func TestWriteEmptyTableWritesHeaderOnly(t *testing.T) {
 }
 
 func TestHeaderQuotesDatabaseName(t *testing.T) {
-	want := "SET NAMES utf8mb4;\n" +
+	want := "\\C utf8mb4\n" +
+		"SET NAMES utf8mb4;\n" +
 		"SET TIME_ZONE='+00:00';\n" +
 		"SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n" +
 		"SET FOREIGN_KEY_CHECKS=0;\n" +

@@ -33,8 +33,17 @@ func Header(db string) string {
 // HeaderSettings returns the session settings of the header. They come first
 // in every file, so SET NAMES precedes any non-ASCII name (the schema file
 // puts CREATE DATABASE between this part and HeaderUse).
+//
+// The first line is the mysql client command \C (charset): it switches the
+// character set the client parses the file with to utf8mb4. SET NAMES does
+// not change that, and with a cp932, sjis or gbk client a backslash after some
+// non-ASCII characters would be read as the second byte of the character, so
+// a value could end a string early and run a client command such as \!. The
+// line has no trailing semicolon, because the client takes it as part of the
+// name. It is ASCII only, so it reads the same under any client character set.
 func HeaderSettings() string {
-	return "SET NAMES utf8mb4;\n" +
+	return "\\C utf8mb4\n" +
+		"SET NAMES utf8mb4;\n" +
 		"SET TIME_ZONE='+00:00';\n" +
 		"SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n" +
 		"SET FOREIGN_KEY_CHECKS=0;\n" +

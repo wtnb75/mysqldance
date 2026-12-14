@@ -26,10 +26,15 @@ const mysqlCLISkip = "mysql client is not available"
 // but a warning-free run must also leave stderr empty, so anything on stderr
 // counts as a failure along with the exit status.
 func runMySQLCLI(container, user, password string, script io.Reader) error {
+	return runMySQLCLICharset(container, user, password, "utf8mb4", script)
+}
+
+// runMySQLCLICharset is runMySQLCLI with the given --default-character-set.
+func runMySQLCLICharset(container, user, password, charset string, script io.Reader) error {
 	// The password goes through MYSQL_PWD: -p on the command line makes the
 	// client print a warning to stderr.
 	cmd := exec.Command("docker", "exec", "-i", "-e", "MYSQL_PWD="+password, container,
-		"mysql", "-u"+user, "--default-character-set=utf8mb4")
+		"mysql", "-u"+user, "--default-character-set="+charset)
 	cmd.Stdin = script
 	var stderr bytes.Buffer
 	cmd.Stdout = io.Discard

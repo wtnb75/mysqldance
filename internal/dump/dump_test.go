@@ -273,9 +273,10 @@ func (e *env) tryRestore(t *testing.T, dir string) error {
 	return nil
 }
 
-// clientStatements splits a script the way the mysql client does for the one
-// command the dump uses: DELIMITER. Text under the default ";" delimiter is
-// kept as one chunk (the multi-statement connection runs it), and each
+// clientStatements splits a script the way the mysql client does for the
+// commands the dump uses: DELIMITER, and \C (the first line of every file,
+// which only sets the client's character set and is dropped here). Text under
+// the default ";" delimiter is kept as one chunk (the multi-statement connection runs it), and each
 // statement under another delimiter is its own chunk without the delimiter.
 func clientStatements(script string) []string {
 	var out []string
@@ -288,6 +289,9 @@ func clientStatements(script string) []string {
 		cur.Reset()
 	}
 	for _, line := range strings.SplitAfter(script, "\n") {
+		if strings.HasPrefix(line, "\\C ") {
+			continue
+		}
 		if rest, ok := strings.CutPrefix(line, "DELIMITER "); ok {
 			flush()
 			delim = strings.TrimSpace(rest)
@@ -306,7 +310,7 @@ func clientStatements(script string) []string {
 }
 
 func TestClientStatements(t *testing.T) {
-	script := "SET a=1;\nSET b=2;\nDELIMITER $$\n\nDROP TRIGGER IF EXISTS `t`$$\nCREATE TRIGGER x BEGIN\n SET @a=1;\nEND$$\n\nDELIMITER ;\nSET c=3;\n"
+	script := "\\C utf8mb4\nSET a=1;\nSET b=2;\nDELIMITER $$\n\nDROP TRIGGER IF EXISTS `t`$$\nCREATE TRIGGER x BEGIN\n SET @a=1;\nEND$$\n\nDELIMITER ;\nSET c=3;\n"
 	want := []string{"SET a=1;\nSET b=2;", "DROP TRIGGER IF EXISTS `t`", "CREATE TRIGGER x BEGIN\n SET @a=1;\nEND", "SET c=3;"}
 	if got := clientStatements(script); !reflect.DeepEqual(got, want) {
 		t.Errorf("clientStatements = %q, want %q", got, want)

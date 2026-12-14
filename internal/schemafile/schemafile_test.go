@@ -220,7 +220,7 @@ func TestWrite(t *testing.T) {
 	prefix := datafile.HeaderSettings() + "\n" +
 		"CREATE DATABASE IF NOT EXISTS `my``db` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;\n" +
 		"USE `my``db`;\n"
-	if !strings.HasPrefix(out, "SET NAMES utf8mb4;\n") || !strings.HasPrefix(out, prefix) {
+	if !strings.HasPrefix(out, "\\C utf8mb4\nSET NAMES utf8mb4;\n") || !strings.HasPrefix(out, prefix) {
 		t.Errorf("unexpected prefix:\n got %q\nwant %q", out, prefix)
 	}
 	ia := strings.Index(out, "DROP TABLE IF EXISTS `a`;\nCREATE TABLE `a` (x int);")
