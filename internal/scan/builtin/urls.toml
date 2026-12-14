@@ -37,7 +37,7 @@
 [[rules]]
 id = "url-non-test-host"
 description = "URL of a host that is not a test host"
-regex = '''(?i)\b(?:https?|ftp|s3|gs|wss?)://(?:[^\s/?#]*@)?(\[[0-9a-f:.]+\]|[a-z0-9_\-]+(?:\.[a-z0-9_\-]+)*\.?)'''
+regex = '''(?i)\b(?:https?|ftp|s3|gs|wss?)://(?:[^\s/?#"'<>,;]*@)?(\[[0-9a-f:.]+\]|[a-z0-9_\-]+(?:\.[a-z0-9_\-]+)*\.?)'''
 secretGroup = 1
 keywords = ["://"]
 

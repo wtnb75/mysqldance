@@ -112,12 +112,34 @@ regexes = ['''://staging\.''']
 	}
 }
 
-func TestURLRuleFindsInEveryLeafOfJSON(t *testing.T) {
+func TestURLRuleDoesNotSwallowALaterHost(t *testing.T) {
 	c := urlsConfig(t, "")
-	// The scan sees each string leaf of a JSON cell as a value of its own.
-	for _, leaf := range []string{"https://a.prod.com/x", "http://b.prod.com"} {
-		if got := secrets(c, "url-non-test-host", leaf); len(got) != 1 {
-			t.Errorf("%q: found %v", leaf, got)
+	for value, want := range map[string][]string{
+		`https://evil.net","o":"x@corp.com`:      {"evil.net"},
+		`https://evil.net;a@example.com`:         {"evil.net"},
+		`<a href="https://evil.net">m@x.com`:     {"evil.net"},
+		`{"u":"https://evil.net","m":"a@b.com"}`: {"evil.net"},
+		`https://evil.net, mail me@example.com`:  {"evil.net"},
+		`https://user:pw@pay.vendor.com/x`:       {"pay.vendor.com"},
+		`https://user@example.com@evil.net/`:     {"evil.net"},
+	} {
+		got := secrets(c, "url-non-test-host", value)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: found %v, want %v", value, got, want)
+		}
+	}
+}
+
+func TestURLRuleIsNotInThePIIOrDefaultSets(t *testing.T) {
+	for _, names := range [][]string{{"pii"}, {"pii", "pii-columns"}} {
+		c, err := WithBuiltin(names...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range ruleIDs(c) {
+			if id == "url-non-test-host" {
+				t.Errorf("useBuiltin %v includes the urls rule", names)
+			}
 		}
 	}
 }
