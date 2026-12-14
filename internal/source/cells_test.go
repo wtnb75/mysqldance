@@ -10,7 +10,7 @@ import (
 )
 
 func TestCellsQueryHasNoOrderByAndNamesOnlyTheColumns(t *testing.T) {
-	q := cellsQuery("`shop`.`users`", []string{"email", "we`ird"})
+	q := cellsQuery("`shop`.`users`", []string{"email", "we`ird"}, Sample{})
 	if want := "SELECT `email`, `we``ird` FROM `shop`.`users`"; q != want {
 		t.Errorf("query = %q, want %q", q, want)
 	}
@@ -62,5 +62,19 @@ func TestEachCellsOfStopsOnTheCallbackError(t *testing.T) {
 	})
 	if !errors.Is(err, boom) || calls != 1 {
 		t.Errorf("err = %v after %d calls", err, calls)
+	}
+}
+
+func TestCellsQuerySample(t *testing.T) {
+	cols := []string{"email"}
+	for _, m := range []Sample{{}, {Percent: 100, By: []string{"id"}}, {Percent: 10}} {
+		if q := cellsQuery("`d`.`t`", cols, m); q != "SELECT `email` FROM `d`.`t`" {
+			t.Errorf("Sample %+v: query = %q, want no WHERE", m, q)
+		}
+	}
+	got := cellsQuery("`d`.`t`", cols, Sample{Percent: 25, By: []string{"id", "we`ird"}})
+	want := "SELECT `email` FROM `d`.`t` WHERE MOD(CRC32(CONCAT_WS(',', CAST(`id` AS BINARY), CAST(`we``ird` AS BINARY))), 100) < 25"
+	if got != want {
+		t.Errorf("query = %q, want %q", got, want)
 	}
 }

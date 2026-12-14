@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"strings"
 
 	"mysqldance/internal/sqlvalue"
@@ -20,11 +21,14 @@ import (
 // the read stops and EachCells returns its error. A read that ends early is an
 // error, never a short table. The table must be one of Tables for the database
 // currently selected by Use.
-func (s *Snapshot) EachCells(ctx context.Context, table string, columns []string, fn func(cells []sql.RawBytes) error) (err error) {
+//
+// A Sample with a Percent below 100 keeps only the rows whose hash falls in that
+// share, chosen by the server (B-182); the zero Sample reads every row.
+func (s *Snapshot) EachCells(ctx context.Context, table string, columns []string, sample Sample, fn func(cells []sql.RawBytes) error) (err error) {
 	defer func() { err = s.hint(err) }()
 	// No query arguments: the text protocol delivers the values as the server
 	// formats them, and sql.RawBytes keeps them unconverted.
-	rows, err := s.conn.QueryContext(ctx, cellsQuery(s.qualified(table), columns))
+	rows, err := s.conn.QueryContext(ctx, cellsQuery(s.qualified(table), columns, sample))
 	if err != nil {
 		return err
 	}
@@ -34,14 +38,44 @@ func (s *Snapshot) EachCells(ctx context.Context, table string, columns []string
 	return s.eachCellsOf(rows, len(columns), fn)
 }
 
+// Sample says which rows of a table a scan reads (B-182). The zero value, and a
+// Percent of 100, read every row.
+type Sample struct {
+	// Percent is the share of the rows to read, 1 to 100 (0 means every row).
+	Percent int
+	// By are the columns whose values decide whether a row is read: the same
+	// values give the same choice, whatever the order or the server. It must not be
+	// empty when Percent is below 100.
+	By []string
+}
+
+// all reports whether every row is read.
+func (m Sample) all() bool { return m.Percent <= 0 || m.Percent >= 100 || len(m.By) == 0 }
+
+// condition returns the WHERE clause of the sample, or "" for every row. The
+// columns are cast to binary and joined (a NULL is skipped by CONCAT_WS, so the
+// result is never NULL and no row is lost to a NULL), so the choice does not
+// depend on the collations of the columns. The server still reads every row to
+// compute the hash: only the transfer shrinks.
+func (m Sample) condition() string {
+	if m.all() {
+		return ""
+	}
+	terms := make([]string, len(m.By))
+	for i, c := range m.By {
+		terms[i] = "CAST(" + sqlvalue.QuoteIdent(c) + " AS BINARY)"
+	}
+	return " WHERE MOD(CRC32(CONCAT_WS(',', " + strings.Join(terms, ", ") + ")), 100) < " + strconv.Itoa(m.Percent)
+}
+
 // cellsQuery returns the statement that reads columns of a table. It has no
 // ORDER BY: the order of the rows is of no use to a scan.
-func cellsQuery(qualifiedTable string, columns []string) string {
+func cellsQuery(qualifiedTable string, columns []string, sample Sample) string {
 	terms := make([]string, len(columns))
 	for i, c := range columns {
 		terms[i] = sqlvalue.QuoteIdent(c)
 	}
-	return "SELECT " + strings.Join(terms, ", ") + " FROM " + qualifiedTable
+	return "SELECT " + strings.Join(terms, ", ") + " FROM " + qualifiedTable + sample.condition()
 }
 
 // eachCellsOf is the part of EachCells after the query.

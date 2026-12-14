@@ -49,6 +49,9 @@ type Finding struct {
 	Rule    string `json:"rule"`
 	Rows    int64  `json:"rows"`
 	Scanned int64  `json:"scanned"`
+	// SamplePercent is the share of the rows that were read (B-182), 1 to 100. It
+	// is 0, and not in the JSON, for a scan of every row.
+	SamplePercent int `json:"sample_percent,omitempty"`
 	// Masked is set by Mark: the rules of a dump would mask the finding (B-179).
 	// It is not part of the output unless the writers for it are used.
 	Masked bool `json:"-"`
@@ -62,8 +65,9 @@ type Reader interface {
 	// Tables returns the base tables of the selected database.
 	Tables(ctx context.Context) ([]source.TableInfo, error)
 	// EachCells reads the named columns of the rows of a table, unsorted and
-	// without scratch files. The cells are valid until fn returns.
-	EachCells(ctx context.Context, table string, columns []string, fn func(cells []sql.RawBytes) error) error
+	// without scratch files. The cells are valid until fn returns. A sample limits
+	// the rows to a share chosen by the values of its columns.
+	EachCells(ctx context.Context, table string, columns []string, sample source.Sample, fn func(cells []sql.RawBytes) error) error
 }
 
 // A denylist on purpose (B-177, review ledger R-239): a type that is not listed is
@@ -89,11 +93,12 @@ func Scannable(typeName string) bool { return !notText[strings.ToUpper(typeName)
 // A failure names the table and never carries a value. Run logs nothing: Execute
 // is the one that warns about a (column, rule) with too many JSON paths.
 func Run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string) ([]Finding, error) {
-	return run(ctx, r, cfg, dbs, slog.New(slog.DiscardHandler))
+	return run(ctx, r, cfg, dbs, 0, slog.New(slog.DiscardHandler))
 }
 
-// run is Run with a logger for the warnings.
-func run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string, log *slog.Logger) ([]Finding, error) {
+// run is Run with a share of the rows to read (0 or 100: every row) and a logger
+// for the warnings.
+func run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string, percent int, log *slog.Logger) ([]Finding, error) {
 	var out []Finding
 	for _, db := range dbs {
 		if err := r.Use(ctx, db); err != nil {
@@ -104,7 +109,7 @@ func run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string, log *slo
 			return nil, fmt.Errorf("database %q: %w", db, err)
 		}
 		for _, t := range tables {
-			found, err := scanTable(ctx, r, cfg, db, t, log)
+			found, err := scanTable(ctx, r, cfg, db, t, percent, log)
 			if err != nil {
 				return nil, fmt.Errorf("table %s.%s: %w", db, t.Name, err)
 			}
@@ -242,8 +247,31 @@ func (c *colScan) findings() []Finding {
 	return out
 }
 
+// sampleOf returns the sample of a table: the rows are chosen by the key when the
+// table has one, else by every column that is read. A column that is not scanned
+// (a BLOB, say) is left out of the key; when none is left, the columns read decide.
+func sampleOf(t source.TableInfo, names []string, percent int) source.Sample {
+	if percent <= 0 || percent >= 100 {
+		return source.Sample{}
+	}
+	types := make(map[string]string, len(t.Columns))
+	for _, c := range t.Columns {
+		types[c.Name] = c.TypeName
+	}
+	var by []string
+	for _, k := range t.OrderBy {
+		if typ, ok := types[k]; ok && Scannable(typ) {
+			by = append(by, k)
+		}
+	}
+	if len(by) == 0 {
+		by = names
+	}
+	return source.Sample{Percent: percent, By: by}
+}
+
 // scanTable reads the scannable columns of one table.
-func scanTable(ctx context.Context, r Reader, cfg *scan.Config, db string, t source.TableInfo, log *slog.Logger) ([]Finding, error) {
+func scanTable(ctx context.Context, r Reader, cfg *scan.Config, db string, t source.TableInfo, percent int, log *slog.Logger) ([]Finding, error) {
 	var names []string
 	var cols []*colScan
 	for _, c := range t.Columns {
@@ -255,7 +283,7 @@ func scanTable(ctx context.Context, r Reader, cfg *scan.Config, db string, t sou
 	if len(names) == 0 {
 		return nil, nil
 	}
-	err := r.EachCells(ctx, t.Name, names, func(cells []sql.RawBytes) error {
+	err := r.EachCells(ctx, t.Name, names, sampleOf(t, names, percent), func(cells []sql.RawBytes) error {
 		for i, cell := range cells {
 			cols[i].cell(cell)
 		}
@@ -267,6 +295,11 @@ func scanTable(ctx context.Context, r Reader, cfg *scan.Config, db string, t sou
 	var out []Finding
 	for _, c := range cols {
 		out = append(out, c.findings()...)
+	}
+	if percent > 0 {
+		for i := range out {
+			out[i].SamplePercent = percent
+		}
 	}
 	return out, nil
 }
@@ -300,7 +333,10 @@ type Options struct {
 	// Rules, when set, are the masking rules (B-179): they are checked against the
 	// catalog before any row is read, and every finding is marked Masked or not.
 	Rules *mask.Rules
-	Log   *slog.Logger
+	// SamplePercent, when 1 to 100, reads only that share of the rows of each table
+	// (B-182); 0 reads every row.
+	SamplePercent int
+	Log           *slog.Logger
 }
 
 // Execute scans the databases in one snapshot, as of the same point in time as a
@@ -332,7 +368,7 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 			return nil, fmt.Errorf("mask rules: %w", err)
 		}
 	}
-	findings, err = run(ctx, snapshotReader{snap: snap, log: opt.Log}, opt.Config, opt.DBs, opt.Log)
+	findings, err = run(ctx, snapshotReader{snap: snap, log: opt.Log}, opt.Config, opt.DBs, opt.SamplePercent, opt.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -384,8 +420,8 @@ func (r snapshotReader) Tables(ctx context.Context) ([]source.TableInfo, error) 
 	return tables, err
 }
 
-func (r snapshotReader) EachCells(ctx context.Context, table string, columns []string, fn func([]sql.RawBytes) error) error {
-	return r.snap.EachCells(ctx, table, columns, fn)
+func (r snapshotReader) EachCells(ctx context.Context, table string, columns []string, sample source.Sample, fn func([]sql.RawBytes) error) error {
+	return r.snap.EachCells(ctx, table, columns, sample, fn)
 }
 
 // WriteTable writes the findings as a table of text.

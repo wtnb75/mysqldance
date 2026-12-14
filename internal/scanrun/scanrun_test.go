@@ -5,7 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"hash/crc32"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +25,8 @@ type fakeReader struct {
 	cur    string
 	read   []string // "db.table(col,col)" for each read
 	failOn string   // table whose read fails
+	// samples holds the Sample of each read, as "db.table".
+	samples map[string]source.Sample
 }
 
 func (f *fakeReader) Use(_ context.Context, db string) error { f.cur = db; return nil }
@@ -31,7 +35,11 @@ func (f *fakeReader) Tables(context.Context) ([]source.TableInfo, error) {
 	return f.tables[f.cur], nil
 }
 
-func (f *fakeReader) EachCells(_ context.Context, table string, cols []string, fn func([]sql.RawBytes) error) error {
+func (f *fakeReader) EachCells(_ context.Context, table string, cols []string, sample source.Sample, fn func([]sql.RawBytes) error) error {
+	if f.samples == nil {
+		f.samples = map[string]source.Sample{}
+	}
+	f.samples[f.cur+"."+table] = sample
 	f.read = append(f.read, f.cur+"."+table+"("+strings.Join(cols, ",")+")")
 	if table == f.failOn {
 		return errors.New("connection lost")
@@ -39,6 +47,20 @@ func (f *fakeReader) EachCells(_ context.Context, table string, cols []string, f
 	// The fake keeps the full rows; it hands over only the columns asked for.
 	info := f.table(table)
 	for _, row := range f.rows[f.cur+"."+table] {
+		if sample.Percent > 0 && sample.Percent < 100 {
+			// The server's choice, as the fake sees it: a hash of the By columns.
+			var key []string
+			for _, b := range sample.By {
+				for j, col := range info.Columns {
+					if col.Name == b {
+						key = append(key, string(row[j]))
+					}
+				}
+			}
+			if crc32.ChecksumIEEE([]byte(strings.Join(key, ",")))%100 >= uint32(sample.Percent) {
+				continue
+			}
+		}
 		cells := make([]sql.RawBytes, len(cols))
 		for i, c := range cols {
 			for j, col := range info.Columns {
@@ -346,7 +368,7 @@ func TestRunPathLimitIsExactlyMaxPaths(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	f := jsonTable(manyPaths(maxPaths+1, "k"), manyPaths(2, "k"), `{"other":"nothing"}`)
-	got, err = run(context.Background(), f, piiConfig(t), []string{"shop"}, log)
+	got, err = run(context.Background(), f, piiConfig(t), []string{"shop"}, 0, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,5 +671,85 @@ func TestOutputNeverHoldsTheValue(t *testing.T) {
 	_ = WriteJSON(&b, got)
 	if strings.Contains(b.String(), "alice") || strings.Contains(b.String(), "example.com") {
 		t.Errorf("output holds the value: %s", b.String())
+	}
+}
+
+func sampleFake() *fakeReader {
+	var rows [][]sql.RawBytes
+	for i := range 200 {
+		rows = append(rows, row(strconv.Itoa(i), "u"+strconv.Itoa(i)+"@example.com", "blob"))
+	}
+	return &fakeReader{
+		tables: map[string][]source.TableInfo{"shop": {
+			{Name: "users", OrderBy: []string{"id"}, Columns: cols("id", "INT", "mail", "VARCHAR", "raw", "BLOB")},
+			{Name: "nokey", Columns: cols("mail", "VARCHAR", "raw", "BLOB")},
+			{Name: "blobkey", OrderBy: []string{"raw"}, Columns: cols("mail", "VARCHAR", "raw", "BLOB")},
+		}},
+		rows: map[string][][]sql.RawBytes{"shop.users": rows, "shop.nokey": nil, "shop.blobkey": nil},
+	}
+}
+
+func TestRunSampleReadsAShareAndMarksTheFindings(t *testing.T) {
+	var runs [2][]Finding
+	for i := range runs {
+		f := sampleFake()
+		got, err := run(context.Background(), f, piiConfig(t), []string{"shop"}, 25, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs[i] = got
+		if s := f.samples["shop.users"]; s.Percent != 25 || strings.Join(s.By, ",") != "id" {
+			t.Errorf("users sample = %+v, want 25%% by id", s)
+		}
+		if s := f.samples["shop.nokey"]; strings.Join(s.By, ",") != "mail" {
+			t.Errorf("nokey sample = %+v, want by the columns read", s)
+		}
+		if s := f.samples["shop.blobkey"]; strings.Join(s.By, ",") != "mail" {
+			t.Errorf("blobkey sample = %+v, want the BLOB left out of the key", s)
+		}
+	}
+	if !reflect.DeepEqual(runs[0], runs[1]) {
+		t.Errorf("two runs differ: %v vs %v", runs[0], runs[1])
+	}
+	if len(runs[0]) != 1 {
+		t.Fatalf("findings = %v", runs[0])
+	}
+	g := runs[0][0]
+	if g.SamplePercent != 25 || g.Scanned == 0 || g.Scanned >= 200 || g.Rows != g.Scanned {
+		t.Errorf("finding = %+v, want a sample of the 200 rows marked 25", g)
+	}
+}
+
+func TestRunWithoutASampleReadsEveryRowAndLeavesNoMark(t *testing.T) {
+	for _, p := range []int{0, 100} {
+		f := sampleFake()
+		got, err := run(context.Background(), f, piiConfig(t), []string{"shop"}, p, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := f.samples["shop.users"]; s.Percent != 0 || len(s.By) != 0 {
+			t.Errorf("percent %d: sample = %+v, want none", p, s)
+		}
+		if len(got) != 1 || got[0].Scanned != 200 {
+			t.Errorf("percent %d: findings = %+v", p, got)
+		}
+	}
+	var b strings.Builder
+	f := sampleFake()
+	got, _ := Run(context.Background(), f, piiConfig(t), []string{"shop"})
+	_ = WriteJSON(&b, got)
+	if strings.Contains(b.String(), "sample_percent") {
+		t.Errorf("JSON of a full scan has sample_percent: %s", b.String())
+	}
+}
+
+func TestWriteJSONSampledHasSamplePercent(t *testing.T) {
+	var b strings.Builder
+	fs := []Finding{{DB: "d", Table: "t", Column: "c", Rule: "r", Rows: 1, Scanned: 2, SamplePercent: 10}}
+	if err := WriteJSON(&b, fs); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"database":"d","table":"t","column":"c","path":"","rule":"r","rows":1,"scanned":2,"sample_percent":10}` + "\n"; b.String() != want {
+		t.Errorf("JSON = %q, want %q", b.String(), want)
 	}
 }

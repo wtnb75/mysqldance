@@ -221,3 +221,75 @@ func TestExecuteMarksWhatTheRulesCoverOnAServer(t *testing.T) {
 		t.Error("a rule for a column that does not exist was accepted")
 	}
 }
+
+// A sample on a server: the same data gives the same report, a share of the rows
+// is read (by the key, or by the columns when there is none), and 100 reads all.
+func TestExecuteSampleOnAServer(t *testing.T) {
+	cfg, dsn := testServer(t)
+	admin, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	db := "mysqldance_test_" + hex.EncodeToString(buf)
+	ctx := context.Background()
+	conn, err := admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.ExecContext(context.Background(), "DROP DATABASE IF EXISTS `"+db+"`")
+		_ = conn.Close()
+	})
+	for _, stmt := range []string{
+		"CREATE DATABASE `" + db + "`",
+		"USE `" + db + "`",
+		"CREATE TABLE keyed (id INT PRIMARY KEY, mail VARCHAR(60), raw BLOB)",
+		"CREATE TABLE nokey (mail VARCHAR(60), n INT)",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	for i := range 400 {
+		n := strconv.Itoa(i)
+		for _, stmt := range []string{
+			"INSERT INTO keyed VALUES (" + n + ", 'user" + n + ".secret@example.com', 'x')",
+			"INSERT INTO nokey VALUES ('user" + n + ".secret@example.com', " + n + ")",
+		} {
+			if _, err := conn.ExecContext(ctx, stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	scanned := func(percent int) []Finding {
+		got, err := Execute(ctx, Options{Source: cfg, DBs: []string{db}, Config: piiConfig(t), SamplePercent: percent})
+		if err != nil {
+			t.Fatalf("Execute(%d): %v", percent, err)
+		}
+		return got
+	}
+	a, b := scanned(20), scanned(20)
+	if len(a) != 2 || len(b) != 2 {
+		t.Fatalf("findings = %v, %v", a, b)
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			t.Errorf("two runs differ: %+v vs %+v", a[i], b[i])
+		}
+		if a[i].SamplePercent != 20 || a[i].Scanned < 20 || a[i].Scanned > 160 || a[i].Rows != a[i].Scanned {
+			t.Errorf("finding = %+v, want about 20%% of 400 rows", a[i])
+		}
+	}
+	for _, p := range []int{0, 100} {
+		for _, f := range scanned(p) {
+			if f.Scanned != 400 {
+				t.Errorf("percent %d: %+v, want every row", p, f)
+			}
+		}
+	}
+}
