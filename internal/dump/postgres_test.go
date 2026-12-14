@@ -593,6 +593,53 @@ func TestPostgresLongColumnNames(t *testing.T) {
 	}
 }
 
+// A view that reads a table and a column over 63 bytes, with an alias over the
+// limit, is output under the shortened names and gives back the rows.
+func TestPostgresViewOfLongNames(t *testing.T) {
+	e := newEnv(t)
+	pg := newPGEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	table := strings.Repeat("t", 64)
+	col := strings.Repeat("あ", 22) // 22 characters, 66 bytes
+	alias := strings.Repeat("a", 64)
+	view := strings.Repeat("v", 64)
+	e.exec(t,
+		"CREATE TABLE `"+table+"` (id INT NOT NULL PRIMARY KEY, `"+col+"` VARCHAR(10) NOT NULL)",
+		"INSERT INTO `"+table+"` VALUES (1, 'a'), (2, 'b')",
+		"CREATE VIEW `"+view+"` AS SELECT id, `"+col+"` AS `"+alias+"` FROM `"+table+"`",
+	)
+	dir := t.TempDir()
+	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
+	if strings.Contains(log, "view `"+view+"` is not output") {
+		t.Fatalf("the view is not output:\n%s", log)
+	}
+	if !strings.Contains(log, "names over 63 bytes are shortened (`"+view+"` to `") {
+		t.Errorf("no caution about the shortened names:\n%s", log)
+	}
+	pg.restore(t, dir)
+	conn := pg.connect(t)
+	views := pgCells(t, conn, db, "SELECT viewname::text FROM pg_views WHERE schemaname = current_schema()")
+	if len(views) != 1 {
+		t.Fatalf("views = %q, want 1", views)
+	}
+	name := strings.Trim(views[0], `"`)
+	if len(name) > 63 || name == view {
+		t.Errorf("view name %q is not a shortened name", name)
+	}
+	shortAlias := ""
+	for _, c := range pgCells(t, conn, db, "SELECT column_name::text FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = '"+name+"' AND column_name <> 'id'") {
+		shortAlias = strings.Trim(c, `"`)
+	}
+	if len(shortAlias) == 0 || len(shortAlias) > 63 || shortAlias == alias {
+		t.Fatalf("alias %q is not a shortened name", shortAlias)
+	}
+	rows := pgCells(t, conn, db, "SELECT id::text, "+pgx.Identifier{shortAlias}.Sanitize()+" FROM "+pgx.Identifier{name}.Sanitize()+" ORDER BY id")
+	if !reflect.DeepEqual(rows, []string{`"1","a"`, `"2","b"`}) {
+		t.Errorf("rows = %q", rows)
+	}
+}
+
 // MySQL allows 64 characters in a table name and in an index name; PostgreSQL
 // allows 63 bytes in table__index. Such an index is restored under a shortened
 // name, and the same name every run.
