@@ -202,15 +202,17 @@ func OrderViews(views []string, deps map[string][]string) []string {
 	return out
 }
 
-// Write writes the schema file. createDatabase is the result of
+// Write writes the schema file. mark is the masked-output line (B-175) that
+// follows the header settings, or "". createDatabase is the result of
 // SHOW CREATE DATABASE; IF NOT EXISTS is inserted into it. It goes between
 // the header's settings (so SET NAMES applies to the database name) and its
 // USE statement. Tables are written sorted by name. The views are not here:
 // CREATE VIEW fails when the view calls a stored function that does not exist
 // yet, so they go to a file after the routines (see WriteViews, B-116).
-func Write(w io.Writer, db, createDatabase string, tables []Table) error {
+func Write(w io.Writer, db, createDatabase string, tables []Table, mark string) error {
 	var b strings.Builder
 	b.WriteString(datafile.HeaderSettings())
+	b.WriteString(datafile.MarkLine(mark))
 	b.WriteString("\n")
 	b.WriteString(strings.Replace(createDatabase, "CREATE DATABASE ", "CREATE DATABASE IF NOT EXISTS ", 1))
 	b.WriteString(";\n")
@@ -228,9 +230,9 @@ func Write(w io.Writer, db, createDatabase string, tables []Table) error {
 // WriteViews writes the views file: the fixed header, then a DROP and the
 // CREATE of each view in the given order (the caller puts them in dependency
 // order, see OrderViews).
-func WriteViews(w io.Writer, db string, views []View) error {
+func WriteViews(w io.Writer, db string, views []View, mark string) error {
 	var b strings.Builder
-	b.WriteString(datafile.Header(db))
+	b.WriteString(datafile.HeaderMarked(db, mark))
 	for _, v := range views {
 		fmt.Fprintf(&b, "\nDROP VIEW IF EXISTS %s;\n%s;\n", sqlvalue.QuoteIdent(v.Name), v.Create)
 	}

@@ -96,6 +96,15 @@ type Writer interface {
 	NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowWriter, error)
 }
 
+// Marked is implemented by a writer that can put the masked-output line (B-175)
+// at the top of every file it writes, right after the header settings (the
+// session settings of the file). mark is the whole line without its newline; ""
+// writes none, which leaves every file as it is without masking. Every writer of
+// this package implements it.
+type Marked interface {
+	SetMarker(mark string)
+}
+
 // Warning is a message about something that was not carried over. Table is the
 // table it concerns, or empty when it concerns no one table (a view, say).
 type Warning = source.Warning

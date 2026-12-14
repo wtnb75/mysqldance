@@ -27,7 +27,22 @@ type Options struct {
 // Header returns the fixed preamble of every dump file for the given database:
 // HeaderSettings followed by HeaderUse.
 func Header(db string) string {
-	return HeaderSettings() + HeaderUse(db)
+	return HeaderMarked(db, "")
+}
+
+// HeaderMarked is Header with the masked-output marker line (B-175) between the
+// settings and the USE statement; mark is the line without its newline, and ""
+// leaves the header as Header returns it.
+func HeaderMarked(db, mark string) string {
+	return HeaderSettings() + MarkLine(mark) + HeaderUse(db)
+}
+
+// MarkLine returns mark as a line of its own, or "" for no mark.
+func MarkLine(mark string) string {
+	if mark == "" {
+		return ""
+	}
+	return mark + "\n"
 }
 
 // HeaderSettings returns the session settings of the header. They come first

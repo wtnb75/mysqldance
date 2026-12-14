@@ -16,7 +16,7 @@ func TestWriteRoutines(t *testing.T) {
 			Create: "CREATE PROCEDURE `fill`()\nBEGIN\n  SET @a = 1;\n  SET @b = 2;\nEND"},
 	}
 	var buf bytes.Buffer
-	if err := WriteRoutines(&buf, "db", routines); err != nil {
+	if err := WriteRoutines(&buf, "db", routines, ""); err != nil {
 		t.Fatal(err)
 	}
 	want := datafile.Header("db") + "DELIMITER $$\n" +
@@ -36,7 +36,7 @@ func TestWriteRoutinesDelimiterAvoidsBody(t *testing.T) {
 	routines := []Routine{{Name: "p", Type: "PROCEDURE",
 		Create: "CREATE PROCEDURE `p`() SELECT '$$ and $$$'"}}
 	var buf bytes.Buffer
-	if err := WriteRoutines(&buf, "db", routines); err != nil {
+	if err := WriteRoutines(&buf, "db", routines, ""); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -48,7 +48,7 @@ func TestWriteRoutinesDelimiterAvoidsBody(t *testing.T) {
 func TestWriteRoutinesRefusesDelimiterLine(t *testing.T) {
 	body := "CREATE PROCEDURE `p`()\nBEGIN\nDELIMITER ;\nEND"
 	var buf bytes.Buffer
-	err := WriteRoutines(&buf, "db", []Routine{{Name: "p", Type: "PROCEDURE", Create: body}})
+	err := WriteRoutines(&buf, "db", []Routine{{Name: "p", Type: "PROCEDURE", Create: body}}, "")
 	if err == nil || !strings.Contains(err.Error(), "DELIMITER") {
 		t.Errorf("WriteRoutines error = %v, want one naming DELIMITER", err)
 	}
@@ -56,7 +56,7 @@ func TestWriteRoutinesRefusesDelimiterLine(t *testing.T) {
 
 func TestWriteRoutinesRefusesUnknownType(t *testing.T) {
 	var buf bytes.Buffer
-	err := WriteRoutines(&buf, "db", []Routine{{Name: "p", Type: "PACKAGE", Create: "CREATE PACKAGE `p` AS END"}})
+	err := WriteRoutines(&buf, "db", []Routine{{Name: "p", Type: "PACKAGE", Create: "CREATE PACKAGE `p` AS END"}}, "")
 	if err == nil || !strings.Contains(err.Error(), "PACKAGE") {
 		t.Errorf("WriteRoutines error = %v, want one naming the type", err)
 	}
@@ -66,7 +66,7 @@ func TestWriteRoutinesDeterministic(t *testing.T) {
 	routines := []Routine{{Name: "p", Type: "PROCEDURE", SQLMode: "ANSI", Create: "CREATE PROCEDURE `p`() SET @x = 1"}}
 	var a, b bytes.Buffer
 	for _, w := range []*bytes.Buffer{&a, &b} {
-		if err := WriteRoutines(w, "db", routines); err != nil {
+		if err := WriteRoutines(w, "db", routines, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

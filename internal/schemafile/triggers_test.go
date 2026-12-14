@@ -16,7 +16,7 @@ func TestWriteTriggers(t *testing.T) {
 			Create: "CREATE TRIGGER `b_upd` AFTER UPDATE ON `b` FOR EACH ROW BEGIN\n  SET @a = 1;\n  SET @b = 2;\nEND"},
 	}
 	var buf bytes.Buffer
-	if err := WriteTriggers(&buf, "db", triggers); err != nil {
+	if err := WriteTriggers(&buf, "db", triggers, ""); err != nil {
 		t.Fatal(err)
 	}
 	want := datafile.Header("db") + "DELIMITER $$\n" +
@@ -37,7 +37,7 @@ func TestWriteTriggersDelimiterAvoidsBody(t *testing.T) {
 	triggers := []Trigger{{Name: "t",
 		Create: "CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW SET NEW.s = '$$ and $$$'"}}
 	var buf bytes.Buffer
-	if err := WriteTriggers(&buf, "db", triggers); err != nil {
+	if err := WriteTriggers(&buf, "db", triggers, ""); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -55,7 +55,7 @@ func TestWriteTriggersDelimiterAvoidsBody(t *testing.T) {
 func TestWriteTriggersDelimiterNotGluedToBody(t *testing.T) {
 	triggers := []Trigger{{Name: "t", Create: "CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW SET @a$"}}
 	var buf bytes.Buffer
-	if err := WriteTriggers(&buf, "db", triggers); err != nil {
+	if err := WriteTriggers(&buf, "db", triggers, ""); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -80,7 +80,7 @@ func TestWriteTriggersRefusesDelimiterLine(t *testing.T) {
 		"CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\n  delimiter //\nEND",
 	} {
 		var buf bytes.Buffer
-		err := WriteTriggers(&buf, "db", []Trigger{{Name: "t", Create: body}})
+		err := WriteTriggers(&buf, "db", []Trigger{{Name: "t", Create: body}}, "")
 		if err == nil || !strings.Contains(err.Error(), "DELIMITER") {
 			t.Errorf("WriteTriggers(%q) error = %v, want one naming DELIMITER", body, err)
 		}
@@ -91,7 +91,7 @@ func TestWriteTriggersDeterministic(t *testing.T) {
 	triggers := []Trigger{{Name: "t", SQLMode: "ANSI", Create: "CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW SET @x = 1"}}
 	var a, b bytes.Buffer
 	for _, w := range []*bytes.Buffer{&a, &b} {
-		if err := WriteTriggers(w, "db", triggers); err != nil {
+		if err := WriteTriggers(w, "db", triggers, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

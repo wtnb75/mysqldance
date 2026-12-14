@@ -50,7 +50,7 @@ func TestMySQLSchemaWithoutLatin1ColumnsIsUnchanged(t *testing.T) {
 	}
 	var want bytes.Buffer
 	err := schemafile.Write(&want, "d", "CREATE DATABASE `d`", []schemafile.Table{
-		{Name: "t", Create: latin1TableCreate}, {Name: "u", Create: latin1TableCreate}})
+		{Name: "t", Create: latin1TableCreate}, {Name: "u", Create: latin1TableCreate}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
