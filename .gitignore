@@ -13,5 +13,7 @@
 .superpowers/
 # Run state of the deskil flow engine (.claude/scripts/flow.py).
 .flow/
+# Texts cached by the solo CLI.
+.solo/cache/
 # Python caches of scripts/.
 __pycache__/
