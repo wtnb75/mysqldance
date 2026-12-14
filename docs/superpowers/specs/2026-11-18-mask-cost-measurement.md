@@ -70,11 +70,30 @@ B-188 で、自由記述の列の中の一致した部分だけを置き換え�
 - **並列**（1 KB、一致 1 個、`GOMAXPROCS` を 1・2・4・8）: 153 → 80 → 44 → 31 µs。ほぼ並列数に比例して伸びる（割り当てが小さいので GC の競合が出ない）。CPU で律速するので、`--jobs` を増やすと効く。
 - **見積もり**: 1 KB の自由記述 1 列を持つ表は、1 行あたり約 77〜150 µs の追加（1 コア）。100 万行で 77〜150 秒、`--jobs` 4 で約 20〜40 秒。「変換ありのダンプ時間の見積もり」の基準（`str_large` 27.2 秒 / 100 万行）の約 3〜6 倍で、目標（行サイズが同程度の表で、変換なしの 3 倍以内）を、`--jobs` が 1 のままでは満たさないことがある。対策は、`keywords` を持つ規則に絞る（走査を飛ばせる）、`config` の規則を減らす、`--jobs` を増やす。ダンプ全体の実測はしていない。
 
+## B-173 の実測（本物の `shift_number`）
+
+B-173 で、数値に ±n% のノイズを足す `shift_number` を実装し、`internal/maskbench` に `BenchmarkShiftNumber`（`mask.DefaultRegistry()` の `shift_number` の `Func`、`percent: 10`）を足した。同じ機材、`-count=3` の中央値付近。
+
+| 型と値 | ns/セル | B/op、allocs/op |
+| --- | --- | --- |
+| `INT`（1234567） | 4,490 | 2,811、102 |
+| `BIGINT`（9007199254740993） | 4,690 | 2,883、103 |
+| `DECIMAL(10,2)`（12345.67） | 4,590 | 2,883、111 |
+| `DECIMAL(30,10)`（20 桁 + 10 桁） | 5,900 | 3,596、120 |
+| `DOUBLE`（1234.5678） | 2,610 | 1,577、50 |
+
+- **`hash_keep_shape` の約 10 倍**（32 B の ASCII で約 460 ns）。HMAC は 1 回で同じだが、`float64` で桁を落とさないために、計算を全て `math/big`（`big.Rat`）で行い、約束された範囲（元の値の ±n%）への丸め直しの境界も `big.Rat` で作るため、割り当てが 100 回前後になる。`DOUBLE` は境界が要らないので、約半分。
+- **見積もり**（外挿。1 列 = 約 4.6 µs/行、3 列 = 約 13.8 µs/行。基準は「ダンプ全体の基準（変換なし）」）: 1 列で `int_short` 約 7.4 倍、`str_short` 約 3.5 倍、`int_large` 約 1.23 倍、`str_large` 約 1.17 倍。3 列で `int_large` 約 1.7 倍、`str_large` 約 1.5 倍。目標（行サイズが同程度の表で、変換なしの 2 倍以内）は、行が大きい表では満たす。行が極端に小さい表（`*_short`）は目標の対象外（元が速すぎて倍率が意味を持たない）で、絶対値は約 4.6 µs/セル（100 万行で約 4.6 秒 / 列）。ダンプに組み込んだ実測は未確認。
+- 速くする余地: 値が `int64` に収まるときの 128 ビットの整数演算、`big.Int` だけの計算（`big.Rat` の約分を避ける）。目標を満たしているので、B-173 では行わない。
+
 ## 再現手順
 
 ```sh
 # (a)〜(c) 変換の計測（DB は不要）
 go test ./internal/maskbench -run '^$' -bench . -benchmem -count=3
+
+# shift_number（B-173）
+go test ./internal/maskbench -run '^$' -bench 'ShiftNumber' -benchmem -count=3
 
 # scan_replace（B-188）
 go test ./internal/maskbench -run '^$' -bench 'ScanReplace' -benchmem -count=3

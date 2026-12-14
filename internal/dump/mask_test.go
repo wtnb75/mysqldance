@@ -474,6 +474,97 @@ func TestMaskDumpHashEmail(t *testing.T) {
 	}
 }
 
+// shift_number in a dump (B-173): every target gets the same bytes in every run,
+// no raw value is in the files, and a restore changes only the transformed
+// columns: the values stay within percent of the old ones, 0 and NULL stay, and
+// one value gives one output in two columns.
+func TestMaskDumpShiftNumber(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE prices (id INT PRIMARY KEY, qty INT NULL, amount DECIMAL(12,2) NULL, ratio DOUBLE NULL, plain INT NULL, qty2 INT NULL)",
+		"INSERT INTO prices VALUES (1,1000,1234567.89,1500.5,7,1000),(2,0,0.00,0,8,0),(3,NULL,NULL,NULL,NULL,NULL),(4,-2000,-999.99,-3.25,9,-2000),(5,1000,50.10,1500.5,10,1000)",
+	)
+	plainBefore := queryRows(t, e, "SELECT id, plain FROM prices ORDER BY id")
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := mask.Parse(fmt.Appendf(nil, "version: 1\nrules:\n  %[1]s.prices.qty:\n    use: shift_number\n    percent: 10\n  %[1]s.prices.qty2:\n    use: shift_number\n    percent: 10\n  %[1]s.prices.amount:\n    use: shift_number\n    percent: 5\n  %[1]s.prices.ratio:\n    use: shift_number\n    percent: 20.5\n", db), mask.DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(jobs int, tgt writer.Writer) (map[string]string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		cfg := e.cfg
+		cfg.Jobs = jobs
+		var log bytes.Buffer
+		opt := Options{Source: cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&log), Mask: rules, MaskSalt: &salt, Writer: tgt}
+		if err := Run(context.Background(), opt); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return readFiles(t, dir), log.String()
+	}
+	for name, mk := range map[string]func() writer.Writer{
+		"mysql":    func() writer.Writer { return writer.NewMySQL(datafile.Options{}) },
+		"sqlite":   func() writer.Writer { return writer.NewSQLite(datafile.Options{}) },
+		"postgres": func() writer.Writer { return writer.NewPostgres(datafile.Options{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, log := run(1, mk())
+			if got, _ := run(1, mk()); !reflect.DeepEqual(got, first) {
+				t.Error("two runs differ")
+			}
+			if got, _ := run(2, mk()); !reflect.DeepEqual(got, first) {
+				t.Error("--jobs 2 differs from --jobs 1")
+			}
+			for file, text := range first {
+				for _, raw := range []string{"1234567.89", "1500.5", "-999.99"} {
+					if strings.Contains(text, raw) {
+						t.Errorf("%s holds the raw value %q", file, raw)
+					}
+				}
+			}
+			if strings.Contains(log, "1234567") {
+				t.Errorf("the log holds a value:\n%s", log)
+			}
+		})
+	}
+
+	files, _ := run(1, writer.NewMySQL(datafile.Options{}))
+	dir := t.TempDir()
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.restore(t, dir)
+	if got := queryRows(t, e, "SELECT id, plain FROM prices ORDER BY id"); !reflect.DeepEqual(got, plainBefore) {
+		t.Errorf("a column without a rule changed: %v, want %v", got, plainBefore)
+	}
+	// Every result is within the percent of its rule (qty 10%, amount 5%, ratio 20.5%).
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM prices WHERE (id=1 AND qty BETWEEN 900 AND 1100) OR (id=4 AND qty BETWEEN -2200 AND -1800) OR (id=5 AND qty BETWEEN 900 AND 1100) OR (id=2 AND qty=0) OR (id=3 AND qty IS NULL)"); !reflect.DeepEqual(got, []string{"5"}) {
+		t.Errorf("qty is not within 10%% of the old value: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM prices WHERE (id=1 AND amount BETWEEN 1172839.50 AND 1296295.38) OR (id=2 AND amount=0) OR (id=3 AND amount IS NULL) OR (id=4 AND amount BETWEEN -1049.99 AND -949.99) OR (id=5 AND amount BETWEEN 47.59 AND 52.60)"); !reflect.DeepEqual(got, []string{"5"}) {
+		t.Errorf("amount is not within 5%% of the old value: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM prices WHERE (id=1 AND ratio BETWEEN 1192 AND 1809) OR (id=2 AND ratio=0) OR (id=3 AND ratio IS NULL) OR (id=4 AND ratio BETWEEN -3.92 AND -2.58) OR (id=5 AND ratio BETWEEN 1192 AND 1809)"); !reflect.DeepEqual(got, []string{"5"}) {
+		t.Errorf("ratio is not within 20.5%% of the old value: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM prices WHERE qty <> qty2 OR (qty IS NULL) <> (qty2 IS NULL)"); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Errorf("one value gave two outputs in two columns: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM prices WHERE (id=1 AND qty=1000 AND amount=1234567.89) OR (id=4 AND qty=-2000)"); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Errorf("a value did not change: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT (SELECT qty FROM prices WHERE id=1) = (SELECT qty FROM prices WHERE id=5)"); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Errorf("rows 1 and 5 hold one value, but got different outputs: %v", got)
+	}
+}
+
 // A rule per JSON path (B-169) changes only the values the paths reach: in the
 // files of every target, the same bytes come out of every run (twice, with one
 // reader and with two), the files hold no raw value of a path, and a restore
