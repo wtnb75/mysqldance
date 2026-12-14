@@ -42,7 +42,8 @@ func TestWriteEmptyTableWritesHeaderOnly(t *testing.T) {
 }
 
 func TestHeaderQuotesDatabaseName(t *testing.T) {
-	want := "SET NAMES utf8mb4;\n" +
+	want := "\\C utf8mb4\n" +
+		"SET NAMES utf8mb4;\n" +
 		"SET TIME_ZONE='+00:00';\n" +
 		"SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n" +
 		"SET FOREIGN_KEY_CHECKS=0;\n" +
@@ -264,5 +265,21 @@ func TestDeterministic(t *testing.T) {
 	b := write(t, rows, true, Options{})
 	if a != b {
 		t.Fatal("output differs between runs")
+	}
+}
+
+// Every file starts with the client command \C utf8mb4 and a newline: it is
+// spelled out here, not taken from Header, so removing it fails the test.
+func TestFilesStartWithCharsetCommand(t *testing.T) {
+	const first = "\\C utf8mb4\nSET NAMES utf8mb4;\n"
+	for name, got := range map[string]string{
+		"HeaderSettings": HeaderSettings(),
+		"Header":         Header("db"),
+		"data file":      write(t, makeRows(2), false, Options{}),
+		"empty table":    write(t, nil, false, Options{}),
+	} {
+		if !strings.HasPrefix(got, first) {
+			t.Errorf("%s starts with %q, want %q", name, got[:min(len(got), 40)], first)
+		}
 	}
 }
