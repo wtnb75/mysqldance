@@ -86,6 +86,24 @@ B-173 で、数値に ±n% のノイズを足す `shift_number` を実装し、`
 - **見積もり**（外挿。1 列 = 約 4.6 µs/行、3 列 = 約 13.8 µs/行。基準は「ダンプ全体の基準（変換なし）」）: 1 列で `int_short` 約 7.4 倍、`str_short` 約 3.5 倍、`int_large` 約 1.23 倍、`str_large` 約 1.17 倍。3 列で `int_large` 約 1.7 倍、`str_large` 約 1.5 倍。目標（行サイズが同程度の表で、変換なしの 2 倍以内）は、行が大きい表では満たす。行が極端に小さい表（`*_short`）は目標の対象外（元が速すぎて倍率が意味を持たない）で、絶対値は約 4.6 µs/セル（100 万行で約 4.6 秒 / 列）。ダンプに組み込んだ実測は未確認。
 - 速くする余地: 値が `int64` に収まるときの 128 ビットの整数演算、`big.Int` だけの計算（`big.Rat` の約分を避ける）。目標を満たしているので、B-173 では行わない。
 
+## B-189 の実測（本物の `hash_bytes`）
+
+B-189 で、BLOB・BINARY を同じバイト長の決定的なバイト列に置き換える `hash_bytes` を実装し、`internal/maskbench` に `BenchmarkHashBytes`（`mask.DefaultRegistry()` の `hash_bytes` の `Func`）を足した。値は `0x00 0xff 0x10 0x7f` の繰り返し。同じ機材（linux/arm64、8 コア）、`-count=3` の中央値付近。
+
+| セルの大きさ | ns/セル | MB/s | B/op、allocs/op |
+| --- | --- | --- | --- |
+| 16 B | 270 | 59 | 32、2 |
+| 256 B | 1,240 | 207 | 512、2 |
+| 4 KB | 17,500 | 234 | 8,196、2 |
+| 64 KB | 275,000 | 238 | 131,130、2 |
+| 1 MB | 4,730,000 | 222 | 2,097,980、3 |
+| 8 MB | 31,000,000 | 270 | 16,778,400、4 |
+
+- **計算量は値の大きさに比例**する。値全体への HMAC が 1 回と、出力 32 バイトごとに 36 バイトへの HMAC が 1 回で、約 220〜270 MB/s（1 コア）。小さい値（16 B）は 1 回の HMAC と 1 ブロックで約 0.27 µs で、`hash_keep_shape` の 32 B の ASCII（約 0.46 µs）と同程度。
+- **メモリ**: 作業用のバッファは固定（状態は `sync.Pool` の HMAC の状態 1 つ）で、値の大きさに伴って増えるのは出力の 1 コピーと、`sqlvalue.NewValue` が作るコピー（B/op がセルの約 2 倍）だけ。8 MB のセルで約 16 MB。これは `--jobs` 本の読み出しがそれぞれ 1 セルを処理する分だけ増える。
+- **見積もり**（外挿）: 4 KB の BLOB 1 列の表は 1 行あたり約 17.5 µs の追加。100 万行で約 17.5 秒、`--jobs` 4 で約 5 秒。`str_large` の基準（27.2 秒 / 100 万行）の約 1.6 倍で、目標（行サイズが同程度の表で、変換なしの 2 倍以内）の範囲。値が数 MB の表は時間の大半が変換になり、1 行あたり 4〜5 ms / MB。ダンプ全体の実測はしていない。
+- 速くする余地: 出力のブロックを SHA-256 の 1 回（HMAC の外側の鍵を省く）にすると約半分になる。目標を満たしているので、B-189 では行わない。
+
 ## 再現手順
 
 ```sh
@@ -97,6 +115,9 @@ go test ./internal/maskbench -run '^$' -bench 'ShiftNumber' -benchmem -count=3
 
 # scan_replace（B-188）
 go test ./internal/maskbench -run '^$' -bench 'ScanReplace' -benchmem -count=3
+
+# hash_bytes（B-189）
+go test ./internal/maskbench -run '^$' -bench 'HashBytes' -benchmem -count=3
 
 # JSON の並列の伸びと GC の関係
 go test ./internal/maskbench -run '^$' -bench 'Parallel/json' -benchmem -count=5

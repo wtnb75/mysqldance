@@ -1116,3 +1116,92 @@ func TestMaskWithSeveralDatabases(t *testing.T) {
 		t.Errorf("the rows are not masked as the rules say:\n%s", all)
 	}
 }
+
+// hash_bytes in a dump (B-189): every target gets the same bytes in every run,
+// no raw byte string is in the files, and a restore keeps the length in bytes of
+// every BINARY / BLOB value, NULL and the empty value, and changes only the
+// transformed column. One value gives one output in two columns.
+func TestMaskDumpHashBytes(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE blobs (id INT PRIMARY KEY, b BLOB NULL, vb VARBINARY(40) NULL, fx BINARY(8) NULL, mb MEDIUMBLOB NULL, plain BLOB NULL)",
+		"INSERT INTO blobs VALUES (1,0x52415741424344,0x5241572D31,0x0102030405,REPEAT(0x52,100000),0x01),(2,0x00,'','','',0x02),(3,NULL,NULL,NULL,NULL,NULL),(4,0x52415741424344,0x52415732,0xFFFFFFFFFFFFFFFF,REPEAT(0x41,70),0x04)",
+	)
+	const lengths = "SELECT id, LENGTH(b), LENGTH(vb), LENGTH(fx), LENGTH(mb), b IS NULL, vb IS NULL FROM blobs ORDER BY id"
+	want := queryRows(t, e, lengths)
+	plainBefore := queryRows(t, e, "SELECT id, HEX(plain) FROM blobs ORDER BY id")
+	before := queryRows(t, e, "SELECT id, MD5(b), MD5(vb), MD5(fx), MD5(mb) FROM blobs ORDER BY id")
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := mask.Parse(fmt.Appendf(nil, "version: 1\nrules:\n  %[1]s.blobs.b:\n    use: hash_bytes\n  %[1]s.blobs.vb:\n    use: hash_bytes\n  %[1]s.blobs.fx:\n    use: hash_bytes\n  %[1]s.blobs.mb:\n    use: hash_bytes\n", db), mask.DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(jobs int, tgt writer.Writer) (map[string]string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		cfg := e.cfg
+		cfg.Jobs = jobs
+		var log bytes.Buffer
+		opt := Options{Source: cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&log), Mask: rules, MaskSalt: &salt, Writer: tgt}
+		if err := Run(context.Background(), opt); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return readFiles(t, dir), log.String()
+	}
+	for name, mk := range map[string]func() writer.Writer{
+		"mysql":    func() writer.Writer { return writer.NewMySQL(datafile.Options{}) },
+		"sqlite":   func() writer.Writer { return writer.NewSQLite(datafile.Options{}) },
+		"postgres": func() writer.Writer { return writer.NewPostgres(datafile.Options{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, log := run(1, mk())
+			if got, _ := run(1, mk()); !reflect.DeepEqual(got, first) {
+				t.Error("two runs differ")
+			}
+			if got, _ := run(2, mk()); !reflect.DeepEqual(got, first) {
+				t.Error("--jobs 2 differs from --jobs 1")
+			}
+			for file, text := range first {
+				// 0x52415741424344 is "RAWABCD" and 0x5241572D31 is "RAW-1".
+				for _, raw := range []string{"52415741424344", "5241572D31", "0102030405"} {
+					if strings.Contains(strings.ToUpper(text), raw) {
+						t.Errorf("%s holds the raw value %q", file, raw)
+					}
+				}
+			}
+			if strings.Contains(log, "RAW") || strings.Contains(strings.ToUpper(log), "52415741424344") {
+				t.Errorf("the log holds a value:\n%s", log)
+			}
+		})
+	}
+
+	files, _ := run(1, writer.NewMySQL(datafile.Options{}))
+	dir := t.TempDir()
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.restore(t, dir)
+	if got := queryRows(t, e, lengths); !reflect.DeepEqual(got, want) {
+		t.Errorf("lengths = %v, want %v", got, want)
+	}
+	if got := queryRows(t, e, "SELECT id, HEX(plain) FROM blobs ORDER BY id"); !reflect.DeepEqual(got, plainBefore) {
+		t.Errorf("a column without a rule changed: %v, want %v", got, plainBefore)
+	}
+	after := queryRows(t, e, "SELECT id, MD5(b), MD5(vb), MD5(fx), MD5(mb) FROM blobs ORDER BY id")
+	if reflect.DeepEqual(after, before) {
+		t.Error("the values did not change")
+	}
+	// The same value gives the same value, in a column and across rows (rows 1 and 4
+	// hold one value in b).
+	same := queryRows(t, e, "SELECT COUNT(DISTINCT HEX(b)) FROM blobs WHERE id IN (1,4)")
+	if len(same) != 1 || same[0] != "1" {
+		t.Errorf("rows 1 and 4 hold one value, but got %v", same)
+	}
+}
