@@ -647,7 +647,7 @@ The report has one line per table, in the order of the database names, then of t
 
 ### Scanning for sensitive values
 
-`mysqldance scan [flags] DB [DB...]` reads the values of the columns and reports where a rule matches: which database, table and column, which rule, and how many rows. It reports counts only. It never prints, logs or returns a value, a part of one, or the position of a row; the output and the logs hold the names of databases, tables, columns and rules (the `id` of a rule), which you may want to keep in mind when you paste them somewhere. It writes no file (there is no `-o`). It reads the values in the server in the same kind of snapshot as a dump (same `--exclude-table`, `--no-lock` and connection flags), before any masking.
+`mysqldance scan [flags] DB [DB...]` reads the values of the columns and reports where a rule matches: which database, table and column, which rule, and how many rows. It reports counts only. It never prints, logs or returns a value, a part of one, or the position of a row; the output and the logs hold the names of databases, tables, columns and rules (the `id` of a rule), which you may want to keep in mind when you paste them somewhere. It writes no file (there is no `-o`), except the draft of masking rules that `--suggest` asks for. It reads the values in the server in the same kind of snapshot as a dump (same `--exclude-table`, `--no-lock` and connection flags), before any masking.
 
 | Flag | Description |
 | --- | --- |
@@ -656,6 +656,7 @@ The report has one line per table, in the order of the database names, then of t
 | `--mask-rules FILE` | A masking rule file, as for the dump. Adds the column `MASKED` (`yes` or `no`; the key `masked` with `--format json`) that says whether a dump with these rules would mask each finding. See "Unmasked findings" below. The rules are checked against the databases first, as a dump does, but no salt is needed. A rule for a database that is not scanned, or a table left out by `--exclude-table`, is an error, as in `scan-k` |
 | `--check` | With `--mask-rules` only (otherwise a usage error): exit with status 1 if a finding is not masked. The report is written first |
 | `--sample-percent P` | Read only about `P` percent of the rows of each table (an integer from 1 to 100; anything else is a usage error; `100` reads every row). Default: every row. See "How it reads" below |
+| `--suggest FILE` | Writes a **draft** of masking rules for what was found to `FILE` (see "Drafting masking rules" below). `FILE` must not exist: an existing file is an error and is never overwritten. The report goes to standard output as before; the flag does not depend on `--format` |
 | `--format table\|json` | `table` (default) is a text table; `json` is one JSON object per finding, one per line |
 | `--exclude-table DB.TABLE`, `--no-lock`, `--log-level`, `--log-format` | As for the dump |
 
@@ -683,6 +684,22 @@ The rules see the path `DB.TABLE.COLUMN` as the `path` of a rule and of an allow
 Everything else is unmasked: a column with no rule; `use: keep` (a recorded decision, but the finding stays); a rule that has only `quasi: true`; a `DB.TABLE.*` rule (it can only be `keep`); a value of a `JSON` column that is not JSON (empty `PATH`) when only paths have rules; and the finding with the path `*` (beyond 100 paths), which is always unmasked unless the whole column has a transform (more than 100 paths cannot be checked one by one).
 
 This is a check of the rules: "would a dump with these rules cover what the scan finds in the server". It is not a check that the files of a dump hold nothing sensitive (it reads the server, not the files), and a finding is a hint (see above). Without `--mask-rules` the output is as it was.
+
+**Drafting masking rules (`--suggest FILE`).** The draft is a rule file in the format of `--mask-rules` (see "Masking rows"), so that you start from it instead of an empty file. It is a **draft, not a guarantee**: the transform of each rule is a first guess from the rule that matched, a finding is a hint (see above), and a column with no finding gets no rule although it may hold sensitive values. Read every line, and change what does not fit, before you use the file with `--mask-rules`. The file starts with comments that say so. It holds the names of databases, tables, columns and JSON paths, never a value, a count or the position of a row, and the same findings give the same bytes (the columns are in the order of the report).
+
+The transform is chosen from the `id` of the rule that matched:
+
+| Rule | Transform |
+| --- | --- |
+| `pii-email`, `pii-column-email` | `hash_email` |
+| `pii-phone-jp`, `pii-phone-intl`, `pii-postal-jp`, `pii-credit-card`, `pii-my-number`, `pii-ipv4`, `pii-ipv6`, `pii-column-person-name`, `pii-column-phone`, `pii-column-address`, `pii-column-postal`, `pii-column-gov-id`, `pii-column-name-generic` | `hash_keep_shape` |
+| `pii-column-freetext` | `scan_replace` with `builtin: [pii]` |
+| `pii-column-birth`, a rule of your own, a standard gitleaks rule | none: a comment `# DB.TABLE.COLUMN: <rule id> was found; choose a transform` |
+
+- When several rules matched in one column, the transform of the strongest kind wins, in the order `scan_replace`, `hash_email`, `hash_keep_shape` (a phone number found in free text still gives `scan_replace`). A rule that has no transform is then mentioned in a comment (`was also found`).
+- A `JSON` column gets a `paths` entry for each path that was found. `hash_email` and `scan_replace` cannot be used below a path, so an address there becomes `hash_keep_shape`, and a path that only free text matched is a comment. A finding of the whole value (an empty path) or beyond 100 paths (the path `*`) is a comment that asks you to decide for the whole column.
+- Every candidate is checked as a dump checks the rules (the same check as `--mask-rules`, against the catalog of the databases, with no salt), together with the rules of `--mask-rules` when it is also given. A column for which the check fails is not given a rule: the reason is a comment `# DB.TABLE.COLUMN: <reason>` (a transform that does not apply to the type of the column, the key of the rows, a unique key that the transform could break, a foreign key whose other side has no same rule, a JSON path that overlaps one already chosen, a column that already has a rule, and so on). A name that cannot be written as `DB.TABLE.COLUMN` (a dot in the database or the column name) is a comment too. So the lines that are not comments always load as `--mask-rules`.
+- With `--mask-rules`, a column whose findings are all masked already is left out; of a `JSON` column, only the paths that are not masked are drafted. A column with no finding is never written.
 
 **Exit status**: 0 when the scan ran, also when something was found; 1 with `--check` when at least one finding is unmasked (the report is written before exit); 2 when it could not run (a wrong flag, a connection that fails, a rule file that is wrong or does not fit the databases, a query that fails).
 

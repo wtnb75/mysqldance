@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"mysqldance/internal/mask"
 	"mysqldance/internal/scan"
@@ -152,6 +153,14 @@ password of --defaults-file.
                              can be missed. The server still reads every row.
                              A table starts with a line "sampled: P%"; json has
                              sample_percent. Default: every row
+      --suggest FILE         write a DRAFT of masking rules (the format of
+                             --mask-rules) for what was found, to a new FILE;
+                             an existing FILE is an error. Each transform is a
+                             first guess from the rule that matched, and a
+                             column with none is a comment. Check it before
+                             use: it is a hint, not a guarantee. With
+                             --mask-rules, a finding that is already masked is
+                             left out
       --format FORMAT        table or json (one JSON object per line); default
                              table
       --exclude-table DB.TABLE
@@ -164,7 +173,7 @@ password of --defaults-file.
 `)
 	}
 	var rf readFlags
-	var scanConfig, format, maskRules string
+	var scanConfig, format, maskRules, suggest string
 	var check bool
 	var samplePercent int
 	rf.register(fs)
@@ -172,6 +181,7 @@ password of --defaults-file.
 	fs.StringVar(&maskRules, "mask-rules", "", "")
 	fs.BoolVar(&check, "check", false, "")
 	fs.IntVar(&samplePercent, "sample-percent", 0, "")
+	fs.StringVar(&suggest, "suggest", "", "")
 	fs.StringVar(&format, "format", scanKFormatText, "")
 	dbs, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -188,8 +198,20 @@ password of --defaults-file.
 		return scanOptions{}, usage("--check needs --mask-rules")
 	case samplePercentSet(fs) && (samplePercent < 1 || samplePercent > 100):
 		return scanOptions{}, usage("--sample-percent must be an integer from 1 to 100, not %d", samplePercent)
+	case flagSet(fs, "suggest") && suggest == "":
+		return scanOptions{}, usage("--suggest needs a file name")
 	case format != scanKFormatText && format != scanKFormatJSON:
 		return scanOptions{}, usage("--format must be %s or %s, not %q", scanKFormatText, scanKFormatJSON, format)
+	}
+	// A file that is already there is refused before anything is read; the file is
+	// created without overwriting at the end, so a file that appears meanwhile is
+	// refused too.
+	if suggest != "" {
+		if _, err := os.Lstat(suggest); err == nil {
+			return scanOptions{}, fmt.Errorf("--suggest: %s already exists; it is not overwritten", suggest)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return scanOptions{}, fmt.Errorf("--suggest: %w", err)
+		}
 	}
 	src, logger, err := rf.resolve(fs, getenv, stderr, usage)
 	if err != nil {
@@ -211,7 +233,7 @@ password of --defaults-file.
 		}
 	}
 	return scanOptions{
-		Options: scanrun.Options{Source: src, DBs: dbs, ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, SamplePercent: samplePercent, Log: logger},
+		Options: scanrun.Options{Source: src, DBs: dbs, ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, SuggestPath: suggest, SamplePercent: samplePercent, Log: logger},
 		format:  format,
 		check:   check,
 	}, nil
@@ -219,10 +241,13 @@ password of --defaults-file.
 
 // samplePercentSet reports whether --sample-percent was given, so that 0 and a
 // negative number are an error and not the default.
-func samplePercentSet(fs *flag.FlagSet) bool {
+func samplePercentSet(fs *flag.FlagSet) bool { return flagSet(fs, "sample-percent") }
+
+// flagSet reports whether the flag was given on the command line.
+func flagSet(fs *flag.FlagSet, name string) bool {
 	set := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "sample-percent" {
+		if f.Name == name {
 			set = true
 		}
 	})

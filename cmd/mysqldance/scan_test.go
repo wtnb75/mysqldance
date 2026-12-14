@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -222,5 +223,34 @@ func TestReportScanWarnsOnceWithCheckAndASample(t *testing.T) {
 		if n := strings.Count(logs.String(), "can miss a rare value"); n != tt.want {
 			t.Errorf("%s: %d warnings, want %d: %s", tt.name, n, tt.want, logs.String())
 		}
+	}
+}
+
+func TestParseScanSuggest(t *testing.T) {
+	dir := t.TempDir()
+	draft := filepath.Join(dir, "draft.yml")
+	got, err := parseScan([]string{"--suggest", draft, "shop"}, noEnv, io.Discard)
+	if err != nil || got.SuggestPath != draft {
+		t.Fatalf("--suggest: %+v, %v", got, err)
+	}
+	// A format of its own does not change it.
+	if got, err = parseScan([]string{"--suggest", draft, "--format", "json", "shop"}, noEnv, io.Discard); err != nil || got.SuggestPath != draft {
+		t.Fatalf("--suggest with --format: %+v, %v", got, err)
+	}
+	existing := writeFile(t, "existing.yml", "keep me\n", 0o600)
+	for name, args := range map[string][]string{
+		"existing file": {"--suggest", existing, "shop"},
+		"empty name":    {"--suggest", "", "shop"},
+	} {
+		if _, err := parseScan(args, noEnv, io.Discard); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if data, err := os.ReadFile(existing); err != nil || string(data) != "keep me\n" {
+		t.Errorf("the existing file changed: %q, %v", data, err)
+	}
+	// A flag without a value is a usage error.
+	if _, err := parseScan([]string{"--suggest"}, noEnv, io.Discard); err == nil {
+		t.Error("--suggest without a value was accepted")
 	}
 }

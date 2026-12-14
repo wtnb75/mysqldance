@@ -293,3 +293,90 @@ func TestExecuteSampleOnAServer(t *testing.T) {
 		}
 	}
 }
+
+// B-183: the draft of masking rules for what a scan found on a server is a rule
+// file that the same server accepts (Execute checks it against the catalog), the
+// same data gives the same draft, and a file that is there is not overwritten.
+func TestExecuteSuggestOnAServer(t *testing.T) {
+	cfg, dsn := testServer(t)
+	admin, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	if isMySQLBefore57(t, admin) {
+		t.Skip("MySQL 5.5 and 5.6 have no JSON type, which this test reads by path")
+	}
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	db := "mysqldance_test_" + hex.EncodeToString(buf)
+	ctx := context.Background()
+	conn, err := admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.ExecContext(context.Background(), "DROP DATABASE IF EXISTS `"+db+"`")
+		_ = conn.Close()
+	})
+	for _, stmt := range []string{
+		"CREATE DATABASE `" + db + "`",
+		"USE `" + db + "`",
+		"CREATE TABLE users (id INT PRIMARY KEY, mail VARCHAR(60), memo VARCHAR(60), num INT, doc JSON)",
+		"INSERT INTO users VALUES (1,'alice.secret@example.com','carol.secret@example.net',3," +
+			"'{\"a\":{\"mail\":\"dave.secret@example.com\"},\"b\":\"erin.secret@example.com\"}')",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	dir := t.TempDir()
+	first := dir + "/first.yml"
+	opt := Options{Source: cfg, DBs: []string{db}, Config: piiConfig(t), SuggestPath: first}
+	if _, err := Execute(ctx, opt); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	draft, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\"" + db + ".users.mail\":\n    use: hash_email\n",
+		"\"" + db + ".users.memo\":\n    use: hash_email\n",
+		"\"" + db + ".users.doc\":\n    paths:\n",
+	} {
+		if !strings.Contains(string(draft), want) {
+			t.Errorf("the draft lacks %q:\n%s", want, draft)
+		}
+	}
+	// The server accepts the draft as masking rules, and every finding is then masked.
+	rules, err := mask.Load(first, mask.DefaultRegistry())
+	if err != nil {
+		t.Fatalf("the draft does not load: %v\n%s", err, draft)
+	}
+	opt.SuggestPath, opt.Rules = dir+"/second.yml", rules
+	found, err := Execute(ctx, opt)
+	if err != nil {
+		t.Fatalf("the server does not accept the draft: %v\n%s", err, draft)
+	}
+	if n := Unmasked(found); n != 0 {
+		t.Errorf("%d findings are not masked by their own draft:\n%s", n, draft)
+	}
+	// With the rules, nothing is left to suggest.
+	if second, err := os.ReadFile(opt.SuggestPath); err != nil || strings.Contains(string(second), "use:") {
+		t.Errorf("the second draft = %q, %v", second, err)
+	}
+	// The same data gives the same draft, and a file that is there is not overwritten.
+	opt.Rules, opt.SuggestPath = nil, dir+"/third.yml"
+	if _, err := Execute(ctx, opt); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := os.ReadFile(opt.SuggestPath); err != nil || !bytes.Equal(again, draft) {
+		t.Errorf("the draft is not the same (%v):\n%s", err, again)
+	}
+	if _, err := Execute(ctx, opt); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("an existing file: %v", err)
+	}
+}
