@@ -57,26 +57,15 @@ task fmt                # go fmt と go fix
 
 ## バックログ
 
-`BACKLOG.md`（リポジトリ直下）で管理する。操作は専用スキルを使う。項目の status は `todo`（仕様が未確定）→ `ready`（仕様を確定済み）→ `done`。
+`docs/backlog/B-NNN.md`（1 項目 1 ファイル）で管理する。設定は `.solo/config.toml`。操作は `deskil solo` と solo のスキルを使う。項目の status は `todo`（仕様が未確定）→ `ready`（仕様を確定済み）→ `done`（または `dropped`）。
 
-- 追加 / 削除 / 更新 / 一覧: `mgmt-backlog`
-- 仕様の確定: `refine-backlog`（調べて、ユーザーにまとめて聞き、`ready` にする。コードは変えない。指定が無ければ todo の上位 3 件をまとめて提案する）
-- 実装: `impl-backlog`（ブランチ名は `backlog/B-NNN-<slug>`。PR タイトルの先頭に `B-NNN:` を付ける）
-  - `ready` の項目は、質問なしで commit・push・PR の作成まで自動で進める。`todo` の項目は、先に仕様の確定だけユーザーに聞く。マージはしない。
-  - コードレビューの指摘は自動で受け入れ・範囲外・却下を判断する。仕様や挙動の確認を根拠に却下した指摘は `docs/review-decisions.md` に残し、同じ指摘を繰り返さない。
+- 追加 / 優先度の見直し: `solo:idea`、`solo:prio`
+- 仕様の確定: `solo:refine`（`ready` にする。コードは変えない）
+- 実装: `solo:impl`（ブランチ名は `solo/B-NNN`。マージはしない）。`solo:loop` は ready の項目を順に実装してマージする
+- 一覧・件数・詳細: `deskil solo list`、`deskil solo stats`、`deskil solo show B-NNN`。検査は `deskil solo lint`
+- コードレビューの指摘は自動で受け入れ・範囲外・却下を判断する。仕様や挙動の確認を根拠に却下した指摘は `docs/review-decisions.md` に残し、同じ指摘を繰り返さない。
 
 大きい文書は全文を読まない。必要な項目だけを `rg` で読む。
 
-- `BACKLOG.md`: `# Done` 節は見出しの 1 行だけ。完了した項目の本文は `docs/backlog-done.md` にある。
+- `docs/backlog/`: 項目ごとのファイル。全体を読まず、`deskil solo show B-NNN` か `rg` で必要な項目だけを読む。
 - `docs/review-decisions.md`（台帳）: レビューに関わるコードを書くときは、触るファイル名や関数名で `rg` し、当たった項目を読む。
-
-補助タスク（`scripts/backlog.awk`、`scripts/backlog_done.py` を使う）:
-
-```sh
-task backlog:done ID=B-NNN  # ready の項目を done にする（見出しは # Done 節、本文は docs/backlog-done.md、どちらも ID 昇順）。NOTE='...' で「結果」の行を足す
-                            # 未チェックの条件が残っているとエラー。全部を満たしているときだけ ALL=1 で全部を [x] にする
-task test:scripts           # scripts/*.py の単体テスト（pytest が要る。task check には含めない）
-task backlog:stats   # priority × status の件数表
-task backlog:next    # 着手可能な候補（ready 欄、todo 欄。N=5 で件数変更）と、依存が未完了の blocked 項目
-                     # REF=origin/main を付けると、手元でなく origin/main の BACKLOG.md を見る
-```

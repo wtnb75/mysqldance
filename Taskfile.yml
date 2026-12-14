@@ -85,11 +85,10 @@ tasks:
       - go fix ./...
 
   check:
-    desc: Run fmt (go fmt, go fix), lint, flow:lint, unit tests and build in order
+    desc: Run fmt (go fmt, go fix), lint, ledger:lint, unit tests and build in order
     cmds:
       - task: fmt
       - task: lint
-      - task: flow:lint
       - task: ledger:lint
       - task: test
       - task: build
@@ -152,62 +151,13 @@ tasks:
     cmds:
       - go get -u ./...
 
-  # Backlog helpers. BACKLOG.md format: see .claude/skills/mgmt-backlog.
-  #   FILE  backlog file (default BACKLOG.md)
-  #   REF   git ref to read FILE from instead of the working tree, e.g.
-  #         REF=origin/main (an unmerged branch can show a dependency as done)
-  #   N     number of candidates shown per status by backlog:next (default 5)
-
-  # flow:lint needs the deskil CLI: uv tool install git+https://github.com/wtnb75/deskil
-  flow:lint:
-    desc: Lint every skill's flow.toml with the deskil CLI
-    cmds:
-      - for f in .claude/skills/*/flow.toml; do deskil flow lint "$f" || exit 1; done
-
-  backlog:stats:
-    desc: Show backlog item counts per priority and status
-    vars:
-      FILE: '{{.FILE | default "BACKLOG.md"}}'
-      SRC: '{{if .REF}}git show {{.REF}}:{{.FILE}}{{else}}cat {{.FILE}}{{end}}'
-    preconditions:
-      - sh: "{{.SRC}} > /dev/null"
-        msg: "{{.FILE}} not found{{if .REF}} in {{.REF}}{{end}}"
-    cmds:
-      - "{{.SRC}} | awk -v mode=stats -f scripts/backlog.awk"
-
-  # Moves ID (B-NNN) to Done: BACKLOG.md keeps the heading, docs/backlog-done.md
-  # gets the whole block, both in ID order. NOTE is added as a "- 結果:" line.
-  # An item with an unchecked "- [ ]" is refused; ALL=1 marks every one [x], for
-  # when all the conditions hold.
-  backlog:done:
-    desc: Mark a ready backlog item done (ID=B-NNN, optional ALL=1, NOTE=...)
-    requires:
-      vars: [ID]
-    cmds:
-      - python3 -I scripts/backlog_done.py {{.ID}}{{if .ALL}} --all{{end}}{{if .NOTE}} --note {{.NOTE | squote}}{{end}}
+  # The backlog is managed with `deskil solo` (docs/backlog/, .solo/config.toml).
 
   # Needs pytest (not part of check, which has no Python dependency).
   test:scripts:
     desc: Run the tests of the helper scripts (scripts/*.py)
     cmds:
       - python3 -B -m pytest -q -p no:cacheprovider scripts
-
-  backlog:next:
-    desc: Show the top candidates (ready, then todo; highest priority, lowest ID first) and items blocked by dependencies
-    vars:
-      FILE: '{{.FILE | default "BACKLOG.md"}}'
-      N: '{{.N | default "5"}}'
-      SRC: '{{if .REF}}git show {{.REF}}:{{.FILE}}{{else}}cat {{.FILE}}{{end}}'
-    preconditions:
-      - sh: "{{.SRC}} > /dev/null"
-        msg: "{{.FILE}} not found{{if .REF}} in {{.REF}}{{end}}"
-    cmds:
-      - echo "== ready (spec confirmed; impl-backlog picks the first one without asking) =="
-      - "{{.SRC}} | awk -v mode=next -v want=ready -f scripts/backlog.awk | sort | head -n {{.N}}"
-      - echo "== todo (spec not confirmed; refine-backlog first) =="
-      - "{{.SRC}} | awk -v mode=next -v want=todo -f scripts/backlog.awk | sort | head -n {{.N}}"
-      - echo "== blocked (unmet dependencies) =="
-      - "{{.SRC}} | awk -v mode=blocked -f scripts/backlog.awk | sort"
 
   # Containers of other DBMSs, for checking by hand whether mysqldance reads
   # from or restores into them (they are not part of test:integration).
