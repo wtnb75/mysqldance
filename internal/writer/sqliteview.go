@@ -141,12 +141,26 @@ func writeViews(out *strings.Builder, sc Schema, d *viewDialect, env *pgViewEnv,
 		}
 		out.WriteString(stmt)
 		shortOf[key] = v.Name
-		if len(caution) > 0 {
+		// Shortening a name does not change the result, so it gets a notice of
+		// its own instead of the "may differ" caution.
+		var differs []string
+		for _, c := range caution {
+			if strings.HasPrefix(c, shortenedNotePrefix) {
+				warnf("view %s is output under shortened names: %s", name, c)
+			} else {
+				differs = append(differs, c)
+			}
+		}
+		if len(differs) > 0 {
 			warnf("view %s is output, but its result may differ from MySQL: %s (%s)",
-				name, strings.Join(caution, ", "), d.note)
+				name, strings.Join(differs, ", "), d.note)
 		}
 	}
 }
+
+// shortenedNotePrefix starts the note convertView appends to caution when a
+// name was shortened; writeViews reports it apart from the cautions.
+const shortenedNotePrefix = "names over "
 
 // viewHeader is what SHOW CREATE VIEW writes before the SELECT, once the
 // DEFINER clause is gone. The view name is quoted in backticks.
@@ -208,7 +222,7 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 		}
 	}
 	if len(c.shortened) > 0 {
-		caution = append(caution, fmt.Sprintf("names over %d bytes are shortened (%s)", pgMaxIdent, strings.Join(c.shortened, ", ")))
+		caution = append(caution, fmt.Sprintf("%s%d bytes are shortened (%s)", shortenedNotePrefix, pgMaxIdent, strings.Join(c.shortened, ", ")))
 	}
 	return "CREATE VIEW " + qname + " AS " + strings.TrimSpace(out) + ";\n", caution, ""
 }
