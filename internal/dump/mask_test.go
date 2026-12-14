@@ -1120,14 +1120,15 @@ func TestMaskWithSeveralDatabases(t *testing.T) {
 // hash_bytes in a dump (B-189): every target gets the same bytes in every run,
 // no raw byte string is in the files, and a restore keeps the length in bytes of
 // every BINARY / BLOB value, NULL and the empty value, and changes only the
-// transformed column. One value gives one output in two columns.
+// transformed column. One value gives one output in two columns (row 4 holds the
+// value of its b in its vb too).
 func TestMaskDumpHashBytes(t *testing.T) {
 	e := newEnv(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
 	e.exec(t,
 		"CREATE TABLE blobs (id INT PRIMARY KEY, b BLOB NULL, vb VARBINARY(40) NULL, fx BINARY(8) NULL, mb MEDIUMBLOB NULL, plain BLOB NULL)",
-		"INSERT INTO blobs VALUES (1,0x52415741424344,0x5241572D31,0x0102030405,REPEAT(0x52,100000),0x01),(2,0x00,'','','',0x02),(3,NULL,NULL,NULL,NULL,NULL),(4,0x52415741424344,0x52415732,0xFFFFFFFFFFFFFFFF,REPEAT(0x41,70),0x04)",
+		"INSERT INTO blobs VALUES (1,0x52415741424344,0x5241572D31,0x0102030405,REPEAT(0x52,100000),0x01),(2,0x00,'','','',0x02),(3,NULL,NULL,NULL,NULL,NULL),(4,0x52415741424344,0x52415741424344,0xFFFFFFFFFFFFFFFF,REPEAT(0x41,70),0x04)",
 	)
 	const lengths = "SELECT id, LENGTH(b), LENGTH(vb), LENGTH(fx), LENGTH(mb), b IS NULL, vb IS NULL FROM blobs ORDER BY id"
 	want := queryRows(t, e, lengths)
@@ -1195,13 +1196,30 @@ func TestMaskDumpHashBytes(t *testing.T) {
 		t.Errorf("a column without a rule changed: %v, want %v", got, plainBefore)
 	}
 	after := queryRows(t, e, "SELECT id, MD5(b), MD5(vb), MD5(fx), MD5(mb) FROM blobs ORDER BY id")
-	if reflect.DeepEqual(after, before) {
-		t.Error("the values did not change")
+	if len(after) != len(before) {
+		t.Fatalf("rows = %d, want %d", len(after), len(before))
 	}
-	// The same value gives the same value, in a column and across rows (rows 1 and 4
-	// hold one value in b).
+	// Each transformed column changed on its own (a row with a value, not NULL).
+	for _, c := range []struct {
+		name string
+		col  int
+	}{{"b", 1}, {"vb", 2}, {"fx", 3}, {"mb", 4}} {
+		if strings.Split(after[0], "|")[c.col] == strings.Split(before[0], "|")[c.col] {
+			t.Errorf("row 1: column %s did not change", c.name)
+		}
+	}
+	// Row 2: fx was '' padded to 8 zero bytes in BINARY(8), so it holds a value
+	// that is replaced, and keeps its 8 bytes (checked with the lengths above).
+	if got := queryRows(t, e, "SELECT HEX(fx) FROM blobs WHERE id = 2"); len(got) != 1 || got[0] == "0000000000000000" {
+		t.Errorf("row 2: fx = %v, want 8 bytes other than zeros", got)
+	}
 	same := queryRows(t, e, "SELECT COUNT(DISTINCT HEX(b)) FROM blobs WHERE id IN (1,4)")
 	if len(same) != 1 || same[0] != "1" {
 		t.Errorf("rows 1 and 4 hold one value, but got %v", same)
+	}
+	// ... and in another column: b and vb of row 4 held one value.
+	cross := queryRows(t, e, "SELECT HEX(b) = HEX(vb) FROM blobs WHERE id = 4")
+	if len(cross) != 1 || cross[0] != "1" {
+		t.Errorf("b and vb of row 4 held one value, but got %v", cross)
 	}
 }
