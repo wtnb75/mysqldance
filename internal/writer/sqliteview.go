@@ -3,6 +3,7 @@ package writer
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"mysqldance/internal/schemafile"
@@ -94,6 +95,7 @@ func writeViews(out *strings.Builder, sc Schema, d *viewDialect, env *pgViewEnv,
 		names[i] = v.Name
 	}
 	skipped := map[string]bool{}
+	shortOf := map[string]string{} // the PostgreSQL name of an output view -> its MySQL name
 	for _, n := range schemafile.OrderViews(names, sc.ViewDeps) {
 		v := sc.Views[byName[n]]
 		name := sqlvalue.QuoteIdent(v.Name)
@@ -120,8 +122,16 @@ func writeViews(out *strings.Builder, sc Schema, d *viewDialect, env *pgViewEnv,
 			notOutput("it reads the view " + sqlvalue.QuoteIdent(dep) + ", which is not output")
 			continue
 		}
-		if what, ok := taken[v.Name]; ok {
+		key := v.Name
+		if d.postgresql {
+			key = pgShortName(v.Name)
+		}
+		if what, ok := taken[key]; ok {
 			notOutput("its name is already used by " + what)
+			continue
+		}
+		if prev, ok := shortOf[key]; ok && d.postgresql {
+			notOutput("its name is shortened to " + sqlvalue.QuotePGIdent(key) + ", which the view " + sqlvalue.QuoteIdent(prev) + " has")
 			continue
 		}
 		stmt, caution, reason := convertView(d, env, sc.Defs, v.Name, v.Create)
@@ -130,12 +140,27 @@ func writeViews(out *strings.Builder, sc Schema, d *viewDialect, env *pgViewEnv,
 			continue
 		}
 		out.WriteString(stmt)
-		if len(caution) > 0 {
+		shortOf[key] = v.Name
+		// Shortening a name does not change the result, so it gets a notice of
+		// its own instead of the "may differ" caution.
+		var differs []string
+		for _, c := range caution {
+			if strings.HasPrefix(c, shortenedNotePrefix) {
+				warnf("view %s is output under shortened names: %s", name, c)
+			} else {
+				differs = append(differs, c)
+			}
+		}
+		if len(differs) > 0 {
 			warnf("view %s is output, but its result may differ from MySQL: %s (%s)",
-				name, strings.Join(caution, ", "), d.note)
+				name, strings.Join(differs, ", "), d.note)
 		}
 	}
 }
+
+// shortenedNotePrefix starts the note convertView appends to caution when a
+// name was shortened; writeViews reports it apart from the cautions.
+const shortenedNotePrefix = "names over "
 
 // viewHeader is what SHOW CREATE VIEW writes before the SELECT, once the
 // DEFINER clause is gone. The view name is quoted in backticks.
@@ -171,8 +196,9 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 	if reason != "" {
 		return "", nil, reason
 	}
-	// The name of the view goes through the same check as any identifier.
-	qname, reason := d.ident(sqlvalue.QuoteIdent(name))
+	c := &viewConv{d: d, env: env, caution: map[string]bool{}, shorten: d.postgresql}
+	// The name of the view goes through the same conversion as any identifier.
+	qname, reason := c.ident(sqlvalue.QuoteIdent(name))
 	if reason != "" {
 		return "", nil, reason
 	}
@@ -181,7 +207,6 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 			return "", nil, reason
 		}
 	}
-	c := &viewConv{d: d, env: env, caution: map[string]bool{}}
 	out := c.convert(toks)
 	if c.reason != "" {
 		return "", nil, c.reason
@@ -195,6 +220,9 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 		if c.caution[k] {
 			caution = append(caution, k)
 		}
+	}
+	if len(c.shortened) > 0 {
+		caution = append(caution, fmt.Sprintf("%s%d bytes are shortened (%s)", shortenedNotePrefix, pgMaxIdent, strings.Join(c.shortened, ", ")))
 	}
 	return "CREATE VIEW " + qname + " AS " + strings.TrimSpace(out) + ";\n", caution, ""
 }
@@ -346,9 +374,29 @@ type viewConv struct {
 	// table (a view always writes `alias`.`column`).
 	bare    bool
 	caution map[string]bool
-	reason  string
-	prev    string   // the last word or operator that was converted, lower case
-	calls   []string // the functions around the tokens being converted, innermost last
+	// shorten makes an identifier over PostgreSQL's limit the name pgShortName
+	// gives it (the name CREATE TABLE has) instead of refusing it; shortened
+	// lists "`name` to `short`" for each such name, once, in token order.
+	shorten   bool
+	shortened []string
+	reason    string
+	prev      string   // the last word or operator that was converted, lower case
+	calls     []string // the functions around the tokens being converted, innermost last
+}
+
+// ident converts the identifier token tok. In a view (shorten is set) a name
+// over the limit is shortened and noted for the caution.
+func (c *viewConv) ident(tok string) (string, string) {
+	if c.shorten {
+		if name := unquoteIdent(tok); len(name) > pgMaxIdent {
+			note := "`" + name + "` to `" + pgShortName(name) + "`"
+			if !slices.Contains(c.shortened, note) {
+				c.shortened = append(c.shortened, note)
+			}
+			return sqlvalue.QuotePGIdent(pgShortName(name)), ""
+		}
+	}
+	return c.d.ident(tok)
 }
 
 func (c *viewConv) fail(format string, a ...any) {
@@ -374,7 +422,7 @@ func (c *viewConv) convert(toks []viewTok) string {
 		case tokSpace, tokNumber:
 			out.WriteString(t.text)
 		case tokIdent:
-			s, reason := c.d.ident(t.text)
+			s, reason := c.ident(t.text)
 			if reason != "" {
 				c.reason = reason
 				return ""

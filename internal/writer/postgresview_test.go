@@ -10,19 +10,106 @@ import (
 	"mysqldance/internal/source"
 )
 
-// A view that reads a table whose name is shortened is not output: its text
-// names the table as MySQL has it, which PostgreSQL does not have.
-func TestPostgresViewOfTableWithLongNameIsNotOutput(t *testing.T) {
+// A view that reads a table, a column or an alias over the limit is output with
+// the shortened names, the ones CREATE TABLE has, and carries one caution that
+// names every shortened name in the order of the tokens.
+func TestPostgresViewOfLongNamesIsShortened(t *testing.T) {
 	long := strings.Repeat("t", 64)
+	longCol := strings.Repeat("c", 64)
+	longAlias := strings.Repeat("a", 70)
+	longView := strings.Repeat("v", 65)
 	s := pgSchema()
 	renameTable(&s, "parent", long)
-	s.Views = []schemafile.View{{Name: "v_long", Create: viewHead + "select `" + long + "`.`id` AS `id` from `" + long + "`"}}
+	s.Views = []schemafile.View{{Name: longView, Create: viewHead + "select `" + long + "`.`" + longCol + "` AS `" + longAlias +
+		"` from `" + long + "`"}}
 	got, warns := writeSchemaText(t, s)
-	if strings.Contains(got, "VIEW") {
+	q := func(n string) string { return `"` + pgShortName(n) + `"` }
+	want := "CREATE VIEW " + q(longView) + " AS select " + q(long) + "." + q(longCol) + " AS " + q(longAlias) + " from " + q(long) + ";\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("no shortened view, want %s in:\n%s", want, got)
+	}
+	if containsAny(warns, "over PostgreSQL's 63-byte limit") || containsAny(warns, "view `"+longView+"` is not output") {
+		t.Errorf("the view was refused: %q", warns)
+	}
+	var cautions []string
+	for _, w := range warns {
+		if strings.Contains(w, "is output under shortened names") {
+			cautions = append(cautions, w)
+		}
+	}
+	if len(cautions) != 1 {
+		t.Fatalf("want one notice, got %q", warns)
+	}
+	if containsAny(warns, "may differ from MySQL") {
+		t.Errorf("shortening is reported as a difference of the result: %q", warns)
+	}
+	wantNames := "names over 63 bytes are shortened (`" + longView + "` to `" + pgShortName(longView) + "`, `" + long + "` to `" +
+		pgShortName(long) + "`, `" + longCol + "` to `" + pgShortName(longCol) + "`, `" + longAlias + "` to `" + pgShortName(longAlias) + "`)"
+	if !strings.Contains(cautions[0], wantNames) {
+		t.Errorf("caution = %q, want it to hold %q", cautions[0], wantNames)
+	}
+}
+
+// A name within the limit is not changed and gives no caution, and the output
+// of a view is the same bytes as before names could be shortened.
+func TestPostgresViewShortNamesUnchanged(t *testing.T) {
+	_, caution, reason := convertPostgresView("v", viewHead+"select `child`.`id` AS `id` from `child`", pgViewEnv{})
+	if reason != "" || len(caution) != 0 {
+		t.Errorf("caution = %q, reason = %q", caution, reason)
+	}
+	name63 := strings.Repeat("n", 63)
+	s := pgSchema()
+	s.Views = []schemafile.View{{Name: name63, Create: viewHead + "select `child`.`id` AS `" + name63 + "` from `child`"}}
+	got, warns := writeSchemaText(t, s)
+	want := "CREATE VIEW \"" + name63 + "\" AS select \"child\".\"id\" AS \"" + name63 + "\" from \"child\";\n"
+	if !strings.HasSuffix(got, want) {
+		t.Errorf("want the file to end with %q, got:\n%s", want, got)
+	}
+	if containsAny(warns, "shortened") {
+		t.Errorf("a 63-byte name gave a notice: %q", warns)
+	}
+}
+
+// A view whose shortened name is the name of a table, or of another view that
+// is output, is not output; the other one is.
+func TestPostgresViewShortenedNameCollides(t *testing.T) {
+	longView := strings.Repeat("v", 65)
+	short := pgShortName(longView)
+
+	s := pgSchema()
+	renameTable(&s, "parent", short)
+	s.Views = []schemafile.View{{Name: longView, Create: viewHead + "select 1 AS `a`"}}
+	got, warns := writeSchemaText(t, s)
+	if !containsAny(warns, "view `"+longView+"` is not output: its name is already used by") {
+		t.Errorf("no refusal for the table name, warnings %q", warns)
+	}
+	if strings.Contains(got, "CREATE VIEW") {
 		t.Errorf("the view is in the output:\n%s", got)
 	}
-	if !containsAny(warns, "view `v_long` is not output: the name `"+long+"` is 64 bytes, over PostgreSQL's 63-byte limit") {
-		t.Errorf("no warning about the view: %q", warns)
+
+	s = pgSchema()
+	s.Views = []schemafile.View{
+		{Name: short, Create: viewHead + "select 1 AS `a`"},
+		{Name: longView, Create: viewHead + "select 2 AS `a`"},
+	}
+	got, warns = writeSchemaText(t, s)
+	if n := strings.Count(got, "CREATE VIEW"); n != 1 {
+		t.Errorf("%d views in the output, want 1:\n%s", n, got)
+	}
+	if !containsAny(warns, "its name is shortened to \""+short+"\", which the view `"+short+"` has") {
+		t.Errorf("no refusal for the shortened name, warnings %q", warns)
+	}
+}
+
+// A CHECK constraint still refuses a name over the limit (a view shortens it).
+func TestPostgresIdentOverLimitRefused(t *testing.T) {
+	long := strings.Repeat("c", 64)
+	_, reason := pgDialect.ident("`" + long + "`")
+	if !strings.Contains(reason, "over PostgreSQL's 63-byte limit") {
+		t.Errorf("reason = %q", reason)
+	}
+	if got, reason := pgDialect.ident("`" + long[:63] + "`"); reason != "" || got != `"`+long[:63]+`"` {
+		t.Errorf("63 bytes: got %q, reason %q", got, reason)
 	}
 }
 
@@ -138,9 +225,6 @@ func TestConvertPostgresView(t *testing.T) {
 		{name: "a string with a NUL byte",
 			body:   "select 'a\\0b' AS `a` from `t`",
 			reason: "NUL"},
-		{name: "a name over the identifier limit",
-			body:   "select `t`.`" + strings.Repeat("a", 64) + "` AS `a` from `t`",
-			reason: "63"},
 		{name: "boolean column compared with a number",
 			body:   "select `t`.`id` AS `id` from `t` where (`t`.`flag` = 1)",
 			reason: "boolean"},
