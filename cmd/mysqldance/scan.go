@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"mysqldance/internal/mask"
 	"mysqldance/internal/scan"
@@ -57,6 +58,11 @@ func runScan(args []string, getenv func(string) string, stdout, stderr io.Writer
 	findings, err := scanrun.Execute(ctx, opt.Options)
 	if err != nil {
 		opt.Log.Error("scan failed", "error", err)
+		var we *scanrun.SuggestWriteError
+		if errors.As(err, &we) {
+			// The scan succeeded; keep the report, but the run did not do what was asked.
+			reportScan(opt, findings, stdout)
+		}
 		return scanCannotRun
 	}
 	return reportScan(opt, findings, stdout)
@@ -211,6 +217,11 @@ password of --defaults-file.
 			return scanOptions{}, fmt.Errorf("--suggest: %s already exists; it is not overwritten", suggest)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return scanOptions{}, fmt.Errorf("--suggest: %w", err)
+		}
+		if st, err := os.Stat(filepath.Dir(suggest)); err != nil {
+			return scanOptions{}, fmt.Errorf("--suggest: %w", err)
+		} else if !st.IsDir() {
+			return scanOptions{}, fmt.Errorf("--suggest: %s is not a directory", filepath.Dir(suggest))
 		}
 	}
 	src, logger, err := rf.resolve(fs, getenv, stderr, usage)

@@ -350,6 +350,13 @@ type Options struct {
 	Log           *slog.Logger
 }
 
+// SuggestWriteError is the error of Execute when only the draft of --suggest could
+// not be written. The findings returned with it are complete.
+type SuggestWriteError struct{ Err error }
+
+func (e *SuggestWriteError) Error() string { return "--suggest: " + e.Err.Error() }
+func (e *SuggestWriteError) Unwrap() error { return e.Err }
+
 // Execute scans the databases in one snapshot, as of the same point in time as a
 // dump of the same databases would show.
 func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
@@ -394,7 +401,9 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 			return nil, err
 		}
 		if err := WriteSuggestFile(opt.SuggestPath, draft); err != nil {
-			return nil, fmt.Errorf("--suggest: %w", err)
+			// The scan itself succeeded: the findings are returned with the error, so
+			// that the caller can still print the report.
+			return findings, &SuggestWriteError{Err: err}
 		}
 	}
 	return findings, nil

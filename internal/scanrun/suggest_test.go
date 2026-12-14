@@ -246,3 +246,25 @@ func TestWriteSuggestFileDoesNotOverwrite(t *testing.T) {
 		t.Errorf("file = %q, %v", data, err)
 	}
 }
+
+func TestSuggestInvalidUTF8NameIsAComment(t *testing.T) {
+	cat := suggestCatalog()
+	draft, err := Suggest([]Finding{f("users", "bad\xffname", "", "email")}, cat, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(draft), "not valid UTF-8") || strings.Contains(string(draft), "use:") {
+		t.Fatalf("want a comment only:\n%s", draft)
+	}
+}
+
+func TestWriteSuggestFileIsPrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "d.yml")
+	if err := WriteSuggestFile(path, []byte("x\n")); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("mode %v, err %v", st.Mode(), err)
+	}
+}

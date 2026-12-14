@@ -254,3 +254,10 @@ func TestParseScanSuggest(t *testing.T) {
 		t.Error("--suggest without a value was accepted")
 	}
 }
+
+func TestParseScanSuggestNeedsADirectory(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "nodir", "draft.yml")
+	if _, err := parseScan([]string{"--suggest", missing, "shop"}, noEnv, io.Discard); err == nil {
+		t.Fatal("a missing directory must be refused before the scan")
+	}
+}

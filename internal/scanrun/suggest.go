@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"mysqldance/internal/mask"
 )
@@ -57,6 +58,11 @@ version: 1
 // existing are the rules of --mask-rules, when given: each candidate is checked
 // together with them, as a dump would. A finding that is Masked (see Mark) is left
 // out, and so is a column that has no finding.
+//
+// Every rule is checked together with the rules accepted before it, so the lines
+// that are not comments load together. A rule that passes alone but conflicts with
+// an earlier one (for example the two sides of a foreign key, where the first side
+// fails alone) becomes a comment.
 func Suggest(findings []Finding, cat mask.Catalog, existing *mask.Rules) ([]byte, error) {
 	var base mask.Rules
 	if existing != nil {
@@ -78,7 +84,7 @@ func Suggest(findings []Finding, cat mask.Catalog, existing *mask.Rules) ([]byte
 		for j < len(open) && sameColumn(open[i], open[j]) {
 			j++
 		}
-		d := &drafter{cat: cat, base: base, body: &body}
+		d := &drafter{cat: cat, base: base, prior: accepted, body: &body}
 		d.column(open[i:j])
 		accepted = append(accepted, d.accepted...)
 		i = j
@@ -103,6 +109,7 @@ func sameColumn(a, b Finding) bool {
 type drafter struct {
 	cat      mask.Catalog
 	base     mask.Rules
+	prior    []mask.Entry // rules accepted for the columns before this one
 	body     *bytes.Buffer
 	accepted []mask.Entry
 }
@@ -113,6 +120,10 @@ func (d *drafter) column(fs []Finding) {
 	if k, err := mask.SplitKey(key.String()); err != nil || k != key {
 		// A name with a dot in the database or the column cannot be written as DB.TABLE.COLUMN.
 		d.comment(key.String(), "the name cannot be written as DB.TABLE.COLUMN in a rule file; write the rule by hand")
+		return
+	}
+	if !utf8.ValidString(key.String()) {
+		d.comment(key.String(), "the name is not valid UTF-8 and cannot be written in a rule file; write the rule by hand")
 		return
 	}
 	if d.isJSON(key) {
@@ -219,7 +230,9 @@ func ruleOf(kind int) mask.Rule {
 // a dump would (Rules.Resolve, with an empty salt as Rules.Coverage does).
 func (d *drafter) check(key mask.Key, rule mask.Rule) error {
 	rules := d.base
-	rules.Entries = append(slices.Clone(d.base.Entries), mask.Entry{Spec: key.String(), Key: key, Rule: rule})
+	rules.Entries = append(slices.Clone(d.base.Entries), d.prior...)
+	rules.Entries = append(rules.Entries, d.accepted...)
+	rules.Entries = append(rules.Entries, mask.Entry{Spec: key.String(), Key: key, Rule: rule})
 	_, err := rules.Resolve(d.cat, mask.DefaultRegistry(), &mask.Salt{})
 	return err
 }
@@ -282,13 +295,14 @@ func commentText(s string) string {
 }
 
 // yamlQuote writes s as a double-quoted YAML scalar. Go's quoting uses only
-// escapes that YAML knows.
+// escapes that YAML knows; a name that is not valid UTF-8 is never quoted (the
+// callers write a comment for it), because \xNN would mean a code point in YAML.
 func yamlQuote(s string) string { return strconv.Quote(s) }
 
 // WriteSuggestFile writes the draft to a new file; an existing file is an error
 // and is never overwritten. A file that could not be written completely is removed.
 func WriteSuggestFile(path string, draft []byte) (err error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("%s already exists; it is not overwritten", path)
