@@ -190,21 +190,27 @@ func (s *shapeState) shape(raw []byte, wideOK bool) ([]byte, error) {
 		if r >= utf8.RuneSelf && !wideOK {
 			return nil, errShapeCharset
 		}
-		if r < utf8.RuneSelf && !isASCIIAlnum(r) {
-			out = append(out, byte(r)) // punctuation, spaces, control characters
-			continue
-		}
-		lo, hi := shapeRange(r)
-		// Two bytes pick a character of a small range (at most 128 characters, so the
-		// bias of the remainder is at most 0.2%); a kanji takes three (about 0.13%).
-		width := 2
-		if hi-lo > 1<<12 {
-			width = 3
-		}
-		k := s.number(raw, width)
-		out = utf8.AppendRune(out, lo+rune(k%uint64(hi-lo+1)))
+		out = s.appendShaped(out, r, raw)
 	}
 	return out, nil
+}
+
+// appendShaped appends the replacement of r to out: another character of its class,
+// chosen from the key stream of value, or r itself for the ASCII that is not a letter
+// or a digit.
+func (s *shapeState) appendShaped(out []byte, r rune, value []byte) []byte {
+	if r < utf8.RuneSelf && !isASCIIAlnum(r) {
+		return append(out, byte(r)) // punctuation, spaces, control characters
+	}
+	lo, hi := shapeRange(r)
+	// Two bytes pick a character of a small range (at most 128 characters, so the
+	// bias of the remainder is at most 0.2%); a kanji takes three (about 0.13%).
+	width := 2
+	if hi-lo > 1<<12 {
+		width = 3
+	}
+	k := s.number(value, width)
+	return utf8.AppendRune(out, lo+rune(k%uint64(hi-lo+1)))
 }
 
 func isASCIIAlnum(r rune) bool {
