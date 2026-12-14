@@ -1223,3 +1223,83 @@ func TestMaskDumpHashBytes(t *testing.T) {
 		t.Errorf("b and vb of row 4 held one value, but got %v", cross)
 	}
 }
+
+// hash_uuid and hash_ulid in a dump (B-191): a BINARY(16) column is written as a
+// hex literal, a restore gives the transformed values, one UUID gives one output
+// in a CHAR(36) and a BINARY(16) column, the version and variant stay, and the
+// time of a ULID stays only with keep_time.
+func TestMaskDumpHashUUIDAndULID(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	const (
+		u1 = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+		u2 = "017f22e2-79b0-7cc3-98c4-dc0c0c07398f"
+	)
+	e.exec(t,
+		"CREATE TABLE ids (id INT PRIMARY KEY, u CHAR(36) NULL, ub BINARY(16) NULL, l CHAR(26) NULL, lb BINARY(16) NULL, lt CHAR(26) NULL, UNIQUE KEY uq_ub (ub))",
+		fmt.Sprintf("INSERT INTO ids VALUES (1,'%[1]s',UNHEX(REPLACE('%[1]s','-','')),'01ARZ3NDEKTSV4RRFFQ69G5FAV',UNHEX('01864B0F0A5EC5D28D3160307B9E6F11'),'01ARZ3NDEKTSV4RRFFQ69G5FAV'),(2,'%[2]s',UNHEX(REPLACE('%[2]s','-','')),'01BX5ZZKBKACTAV9WEVGEMMVRY',UNHEX('01864B0F0A5EC5D28D3160307B9E6F12'),'01BX5ZZKBKACTAV9WEVGEMMVRY'),(3,NULL,NULL,NULL,NULL,NULL),(4,'',NULL,'',NULL,'')", u1, u2),
+	)
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := mask.Parse(fmt.Appendf(nil, "version: 1\nrules:\n  %[1]s.ids.u:\n    use: hash_uuid\n  %[1]s.ids.ub:\n    use: hash_uuid\n  %[1]s.ids.l:\n    use: hash_ulid\n  %[1]s.ids.lb:\n    use: hash_ulid\n  %[1]s.ids.lt:\n    use: hash_ulid\n    keep_time: true\n", db), mask.DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	opt := Options{Source: e.cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(io.Discard), Mask: rules, MaskSalt: &salt, Writer: writer.NewMySQL(datafile.Options{})}
+	if err := Run(context.Background(), opt); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	files := readFiles(t, dir)
+	var all string
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		all += files[name]
+	}
+	if !strings.Contains(all, "0x") {
+		t.Errorf("a BINARY(16) column is not a hex literal:\n%s", all)
+	}
+	for _, raw := range []string{u1, strings.ReplaceAll(u1, "-", ""), u2, strings.ToUpper(strings.ReplaceAll(u2, "-", "")), "01ARZ3NDEKTSV4RRFFQ69G5FAV"[10:], "01864B0F0A5EC5D28D3160307B9E6F11"[12:]} {
+		if raw == "01ARZ3NDEKTSV4RRFFQ69G5FAV"[10:] && strings.Contains(all, raw) {
+			t.Errorf("the files hold the random part of a ULID: %s", raw)
+		}
+		if raw != "01ARZ3NDEKTSV4RRFFQ69G5FAV"[10:] && strings.Contains(strings.ToLower(all), strings.ToLower(raw)) {
+			t.Errorf("the files hold the raw value %s", raw)
+		}
+	}
+	e.restore(t, dir)
+	rows := queryRows(t, e, "SELECT id, u, HEX(ub), l, HEX(lb), lt, ub IS NULL FROM ids ORDER BY id")
+	if len(rows) != 4 {
+		t.Fatalf("rows = %v", rows)
+	}
+	for i, in := range []string{u1, u2} {
+		f := strings.Split(rows[i], "|")
+		u, ub, l, lb, lt := f[1], f[2], f[3], f[4], f[5]
+		if u == in || len(u) != 36 || u[14] != in[14] {
+			t.Errorf("row %d: u = %s (was %s)", i+1, u, in)
+		}
+		if strings.ToUpper(strings.ReplaceAll(u, "-", "")) != ub {
+			t.Errorf("row %d: ub = %s, u = %s: one UUID must give one output", i+1, ub, u)
+		}
+		if ub[12] != strings.ToUpper(in)[14] {
+			t.Errorf("row %d: the version of ub changed: %s", i+1, ub)
+		}
+		if len(l) != 26 || l[0] > '7' || len(lb) != 32 {
+			t.Errorf("row %d: l = %s, lb = %s", i+1, l, lb)
+		}
+		if lt[:10] != []string{"01ARZ3NDEK", "01BX5ZZKBK"}[i] || lt[10:] == []string{"01ARZ3NDEKTSV4RRFFQ69G5FAV", "01BX5ZZKBKACTAV9WEVGEMMVRY"}[i][10:] {
+			t.Errorf("row %d: lt = %s (keep_time)", i+1, lt)
+		}
+		if l[:10] == lt[:10] {
+			t.Errorf("row %d: the time of l is kept: %s", i+1, l)
+		}
+	}
+	if f := strings.Split(rows[2], "|"); f[1] != "NULL" || f[6] != "1" {
+		t.Errorf("row 3 = %s", rows[2])
+	}
+	if f := strings.Split(rows[3], "|"); f[1] != "" || f[3] != "" {
+		t.Errorf("row 4 = %s", rows[3])
+	}
+}
