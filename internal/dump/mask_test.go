@@ -474,6 +474,94 @@ func TestMaskDumpHashEmail(t *testing.T) {
 	}
 }
 
+// hash_keep_part in a dump (B-174): every target gets the same bytes in every
+// run, the replaced part is gone from the files, and a restore keeps the length
+// in bytes of every value (a CHAR(n) / VARCHAR(n) column still holds it), keeps
+// the part the rule says, and changes only the transformed columns.
+func TestMaskDumpHashKeepPart(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE cards (id INT PRIMARY KEY, card VARCHAR(24) CHARACTER SET utf8mb4 NULL, mail VARCHAR(40) CHARACTER SET utf8mb4 NULL, fix CHAR(8) CHARACTER SET utf8mb4 NULL, plain VARCHAR(10) NULL)",
+		"INSERT INTO cards VALUES (1,'4111-1111-1111-5678','alice-RAW@corp.example.org','12345678','p1'),(2,'4111-1111-1111-9999','山田太郎RAW@x.example.co.jp','123','p2'),(3,NULL,NULL,NULL,NULL),(4,'12','bob-RAW@corp.example.org','','p4')",
+	)
+	const lengths = "SELECT id, LENGTH(card), LENGTH(mail), LENGTH(fix), card IS NULL FROM cards ORDER BY id"
+	want := queryRows(t, e, lengths)
+	plainBefore := queryRows(t, e, "SELECT id, plain FROM cards ORDER BY id")
+	before := queryRows(t, e, "SELECT id, card, mail, fix FROM cards ORDER BY id")
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := mask.Parse(fmt.Appendf(nil, "version: 1\nrules:\n  %[1]s.cards.card:\n    use: hash_keep_part\n    keep_last: 4\n  %[1]s.cards.mail:\n    use: hash_keep_part\n    keep_domain: true\n  %[1]s.cards.fix:\n    use: hash_keep_part\n    keep_first: 2\n    keep_last: 2\n", db), mask.DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(jobs int, tgt writer.Writer) (map[string]string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		cfg := e.cfg
+		cfg.Jobs = jobs
+		var log bytes.Buffer
+		opt := Options{Source: cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&log), Mask: rules, MaskSalt: &salt, Writer: tgt}
+		if err := Run(context.Background(), opt); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return readFiles(t, dir), log.String()
+	}
+	for name, mk := range map[string]func() writer.Writer{
+		"mysql":    func() writer.Writer { return writer.NewMySQL(datafile.Options{}) },
+		"sqlite":   func() writer.Writer { return writer.NewSQLite(datafile.Options{}) },
+		"postgres": func() writer.Writer { return writer.NewPostgres(datafile.Options{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, log := run(1, mk())
+			if got, _ := run(1, mk()); !reflect.DeepEqual(got, first) {
+				t.Error("two runs differ")
+			}
+			if got, _ := run(2, mk()); !reflect.DeepEqual(got, first) {
+				t.Error("--jobs 2 differs from --jobs 1")
+			}
+			for file, text := range first {
+				for _, raw := range []string{"RAW", "alice", "山田", "4111-1111"} {
+					if strings.Contains(text, raw) {
+						t.Errorf("%s holds the raw value %q", file, raw)
+					}
+				}
+			}
+			if strings.Contains(log, "RAW") || strings.Contains(log, "4111") {
+				t.Errorf("the log holds a value:\n%s", log)
+			}
+		})
+	}
+
+	files, _ := run(1, writer.NewMySQL(datafile.Options{}))
+	dir := t.TempDir()
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.restore(t, dir)
+	if got := queryRows(t, e, lengths); !reflect.DeepEqual(got, want) {
+		t.Errorf("lengths = %v, want %v", got, want)
+	}
+	if got := queryRows(t, e, "SELECT id, plain FROM cards ORDER BY id"); !reflect.DeepEqual(got, plainBefore) {
+		t.Errorf("a column without a rule changed: %v, want %v", got, plainBefore)
+	}
+	if after := queryRows(t, e, "SELECT id, card, mail, fix FROM cards ORDER BY id"); reflect.DeepEqual(after, before) {
+		t.Error("the values did not change")
+	}
+	if got := queryRows(t, e, "SELECT id FROM cards WHERE (id=1 AND RIGHT(card,4)='5678' AND mail LIKE '%@corp.example.org' AND LEFT(fix,2)='12' AND RIGHT(fix,2)='78') OR (id=2 AND RIGHT(card,4)='9999' AND mail LIKE '%@x.example.co.jp') ORDER BY id"); !reflect.DeepEqual(got, []string{"1", "2"}) {
+		t.Errorf("the kept parts are not as written: %v", got)
+	}
+	// A value with no more characters than the kept parts is replaced whole.
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM cards WHERE (id=2 AND fix='123') OR (id=4 AND card='12')"); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Errorf("a short value passed through: %v", got)
+	}
+}
+
 // shift_number in a dump (B-173): every target gets the same bytes in every run,
 // no raw value is in the files, and a restore changes only the transformed
 // columns: the values stay within percent of the old ones, 0 and NULL stay, and
