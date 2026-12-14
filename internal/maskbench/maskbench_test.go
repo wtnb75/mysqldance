@@ -303,3 +303,44 @@ func BenchmarkParallel(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkShiftNumber is the real shift_number (B-173) on the numeric types: an
+// HMAC plus exact big.Rat arithmetic, so it costs more than the string transform
+// of a short value.
+func BenchmarkShiftNumber(b *testing.B) {
+	tr, ok := mask.DefaultRegistry().Lookup("shift_number")
+	if !ok {
+		b.Fatal("shift_number is not registered")
+	}
+	cases := []struct {
+		name, typeName, columnType, dataType, value string
+	}{
+		{"int", "INT", "int", "int", "1234567"},
+		{"bigint", "BIGINT", "bigint", "bigint", "9007199254740993"},
+		{"decimal-10-2", "DECIMAL", "decimal(10,2)", "decimal", "12345.67"},
+		{"decimal-30-10", "DECIMAL", "decimal(30,10)", "decimal", "12345678901234567890.1234567891"},
+		{"double", "DOUBLE", "double", "double", "1234.5678"},
+	}
+	for _, c := range cases {
+		b.Run(c.name, func(b *testing.B) {
+			fn, err := tr.Build(mask.BuildContext{
+				Args:   map[string]any{"percent": mask.Scalar{Kind: mask.ScalarInt, Text: "10"}},
+				Column: mask.Column{Name: "c", TypeName: c.typeName, ColumnType: c.columnType, DataType: c.dataType},
+				Key:    key,
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			in := mask.Input{Value: sqlvalue.NewValue(c.typeName, []byte(c.value), false)}
+			if out, err := fn(in); err != nil || bytes.Equal(out.Bytes(), []byte(c.value)) {
+				b.Fatalf("shift: %q, %v", out.Bytes(), err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := fn(in); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
