@@ -65,6 +65,19 @@ func runScan(args []string, getenv func(string) string, stdout, stderr io.Writer
 // a finding is not covered by the masking rules.
 func reportScan(opt scanOptions, findings []scanrun.Finding, stdout io.Writer) int {
 	var err error
+	if opt.SamplePercent > 0 && opt.SamplePercent < 100 {
+		if opt.check {
+			opt.Log.Warn("a sample can miss a rare value, so a clean --check does not mean every row is free of findings",
+				"sample_percent", opt.SamplePercent)
+		}
+		// The table says it is a sample on its first line; JSON carries sample_percent on each finding.
+		if opt.format != scanKFormatJSON {
+			if _, err = fmt.Fprintf(stdout, "sampled: %d%%\n", opt.SamplePercent); err != nil {
+				opt.Log.Error("scan failed", "error", err)
+				return scanCannotRun
+			}
+		}
+	}
 	switch {
 	case opt.format == scanKFormatJSON && opt.Rules != nil:
 		err = scanrun.WriteJSONMasked(stdout, findings)
@@ -133,6 +146,12 @@ password of --defaults-file.
                              and DB.TABLE.* do not cover
       --check                with --mask-rules, exit with status 1 if a finding
                              is not masked (results are printed first)
+      --sample-percent P     read only about P percent of the rows of each
+                             table (1 to 100), chosen by a hash of the row, so
+                             the same data gives the same report. A rare value
+                             can be missed. The server still reads every row.
+                             A table starts with a line "sampled: P%"; json has
+                             sample_percent. Default: every row
       --format FORMAT        table or json (one JSON object per line); default
                              table
       --exclude-table DB.TABLE
@@ -147,10 +166,12 @@ password of --defaults-file.
 	var rf readFlags
 	var scanConfig, format, maskRules string
 	var check bool
+	var samplePercent int
 	rf.register(fs)
 	fs.StringVar(&scanConfig, "scan-config", "", "")
 	fs.StringVar(&maskRules, "mask-rules", "", "")
 	fs.BoolVar(&check, "check", false, "")
+	fs.IntVar(&samplePercent, "sample-percent", 0, "")
 	fs.StringVar(&format, "format", scanKFormatText, "")
 	dbs, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -165,6 +186,8 @@ password of --defaults-file.
 		return scanOptions{}, usage("at least one database name is required")
 	case check && maskRules == "":
 		return scanOptions{}, usage("--check needs --mask-rules")
+	case samplePercentSet(fs) && (samplePercent < 1 || samplePercent > 100):
+		return scanOptions{}, usage("--sample-percent must be an integer from 1 to 100, not %d", samplePercent)
 	case format != scanKFormatText && format != scanKFormatJSON:
 		return scanOptions{}, usage("--format must be %s or %s, not %q", scanKFormatText, scanKFormatJSON, format)
 	}
@@ -188,8 +211,20 @@ password of --defaults-file.
 		}
 	}
 	return scanOptions{
-		Options: scanrun.Options{Source: src, DBs: dbs, ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, Log: logger},
+		Options: scanrun.Options{Source: src, DBs: dbs, ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, SamplePercent: samplePercent, Log: logger},
 		format:  format,
 		check:   check,
 	}, nil
+}
+
+// samplePercentSet reports whether --sample-percent was given, so that 0 and a
+// negative number are an error and not the default.
+func samplePercentSet(fs *flag.FlagSet) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "sample-percent" {
+			set = true
+		}
+	})
+	return set
 }

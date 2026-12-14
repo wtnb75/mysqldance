@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -172,6 +173,54 @@ func TestRunScanExitCodes(t *testing.T) {
 		}
 		if tt.want != 0 && out.Len() != 0 {
 			t.Errorf("%s: a failed run wrote to standard output: %q", tt.name, out.String())
+		}
+	}
+}
+
+func TestParseScanSamplePercent(t *testing.T) {
+	none, err := parseScan([]string{"shop"}, noEnv, io.Discard)
+	if err != nil || none.SamplePercent != 0 {
+		t.Errorf("default: %+v, %v", none, err)
+	}
+	for _, p := range []string{"1", "50", "100"} {
+		got, err := parseScan([]string{"--sample-percent", p, "shop"}, noEnv, io.Discard)
+		if err != nil || strconv.Itoa(got.SamplePercent) != p {
+			t.Errorf("%s: %+v, %v", p, got, err)
+		}
+	}
+	for _, p := range []string{"0", "-1", "101", "1.5", "ten", ""} {
+		if _, err := parseScan([]string{"--sample-percent", p, "shop"}, noEnv, io.Discard); err == nil {
+			t.Errorf("--sample-percent %q accepted", p)
+		}
+	}
+}
+
+func TestReportScanSampled(t *testing.T) {
+	f := scanrun.Finding{DB: "shop", Table: "users", Column: "mail", Rule: "pii-email", Rows: 1, Scanned: 2, SamplePercent: 10}
+	var tbl bytes.Buffer
+	opt := scanOptions{Options: scanrun.Options{SamplePercent: 10, Log: slog.New(slog.DiscardHandler)}}
+	if got := reportScan(opt, []scanrun.Finding{f}, &tbl); got != 0 || !strings.HasPrefix(tbl.String(), "sampled: 10%\nDATABASE") {
+		t.Errorf("table: exit %d, %q", got, tbl.String())
+	}
+	var js bytes.Buffer
+	opt.format = "json"
+	if got := reportScan(opt, []scanrun.Finding{f}, &js); got != 0 || !strings.Contains(js.String(), `"sample_percent":10`) || strings.Contains(js.String(), "sampled:") {
+		t.Errorf("json: exit %d, %q", got, js.String())
+	}
+}
+
+func TestReportScanWarnsOnceWithCheckAndASample(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		percent int
+		check   bool
+		want    int
+	}{{"sample and check", 10, true, 1}, {"sample only", 10, false, 0}, {"check only", 0, true, 0}} {
+		var logs bytes.Buffer
+		opt := scanOptions{Options: scanrun.Options{SamplePercent: tt.percent, Rules: &mask.Rules{}, Log: slog.New(slog.NewTextHandler(&logs, nil))}, check: tt.check}
+		reportScan(opt, nil, io.Discard)
+		if n := strings.Count(logs.String(), "can miss a rare value"); n != tt.want {
+			t.Errorf("%s: %d warnings, want %d: %s", tt.name, n, tt.want, logs.String())
 		}
 	}
 }
