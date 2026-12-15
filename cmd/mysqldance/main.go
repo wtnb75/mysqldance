@@ -405,6 +405,15 @@ only as the first argument.
                              checks as --exclude-table, which it cannot be
                              combined with for one table. A --mask-rules rule
                              for the table is an error
+      --where DB.TABLE=COND  dump only the rows of a table for which the SQL
+                             condition COND holds (SELECT ... WHERE (COND)).
+                             Repeatable, one per table; the table is split at
+                             the first dot and the condition starts after the
+                             first =. The condition is checked on the server
+                             before the output is touched and run as given.
+                             It cannot be combined with --exclude-table or
+                             --no-data-table for one table. Foreign keys are
+                             not kept consistent; see the README
       --no-lock              do not take FLUSH TABLES WITH READ LOCK when a
                              table is not InnoDB (warn instead)
       --lock-timeout DUR     give up when FLUSH TABLES WITH READ LOCK has not
@@ -497,7 +506,7 @@ only as the first argument.
 `)
 	}
 
-	var excludeTables, noDataTables, pgSchemas, latin1AsUTF8 stringList
+	var excludeTables, noDataTables, whereSpecs, pgSchemas, latin1AsUTF8 stringList
 	var (
 		host, user, socket, passwordFile, defaultsFile, output string
 		sslMode, sslCA, target, definer                        string
@@ -582,6 +591,7 @@ only as the first argument.
 	fs.StringVar(&sortMemory, "sort-memory", "", "")
 	fs.Var(&excludeTables, "exclude-table", "")
 	fs.Var(&noDataTables, "no-data-table", "")
+	fs.Var(&whereSpecs, "where", "")
 	fs.Var(&pgSchemas, "pg-schema", "")
 	fs.BoolVar(&replaceUnmappable, "replace-unmappable", false, "")
 	fs.Var(&latin1AsUTF8, "latin1-as-utf8", "")
@@ -752,6 +762,17 @@ only as the first argument.
 		}
 	}
 
+	for _, spec := range whereSpecs {
+		// The error does not repeat the spec: the condition is the user's text.
+		db, table, _, err := source.ParseWhereSpec(spec)
+		if err != nil {
+			return usage("--where: %v", err)
+		}
+		if slices.Contains(excludeTables, db+"."+table) || slices.Contains(noDataTables, db+"."+table) {
+			return usage("--where: table %q is also given to --exclude-table or --no-data-table, which have no rows to filter", db+"."+table)
+		}
+	}
+
 	if _, err := latin1.ParseSpecs(latin1AsUTF8); err != nil {
 		return usage("--latin1-as-utf8: %v", err)
 	}
@@ -786,6 +807,7 @@ only as the first argument.
 		// Nil when the flag is not given, so the options stay as they were.
 		ExcludeTables: excludeTables,
 		NoDataTables:  noDataTables,
+		Where:         whereSpecs,
 		Latin1AsUTF8:  latin1AsUTF8,
 		CaseSafeNames: caseSafeNames,
 		Gzip:          compress == compressGzip,

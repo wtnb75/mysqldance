@@ -77,6 +77,10 @@ type Options struct {
 	// ask for a decision on its columns. The data file of an earlier dump is
 	// replaced.
 	NoDataTables []string
+	// Where lists conditions as DB.TABLE=CONDITION that limit the rows dumped of a
+	// table (source.Config.Where). A table in ExcludeTables or NoDataTables is an
+	// error. The condition is not written to the log or to an error.
+	Where []string
 	// CaseSafeNames escapes the ASCII upper-case letters of the database and table
 	// names in file names too (A -> %41), so names that differ only in case do not
 	// collide (see naming.EscapeNameCaseSafe). Off, the file names are unchanged.
@@ -349,6 +353,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	cfg.Log = opt.Log
 	cfg.ExcludeTables = opt.ExcludeTables
 	cfg.NoDataTables = opt.NoDataTables
+	cfg.Where = opt.Where
 	// The stage only holds settings until a file is made, so it can exist before
 	// Open; the sort of a table without a key makes its scratch files through it.
 	st := &stage{dir: opt.OutDir, mode: opt.FileMode, gzip: opt.Gzip, wrap: opt.FileWriter}
@@ -1139,6 +1144,10 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 		attrs = append(attrs, "data", "skipped")
 	}
 	opt.Log.Info("table dumped", attrs...)
+	if t.Where != "" {
+		// The condition is the user's text and stays out of the log.
+		opt.Log.Info("table rows limited by --where", "database", db, "table", t.Name, "rows", res.rows)
+	}
 	return res, nil
 }
 

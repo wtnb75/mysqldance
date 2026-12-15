@@ -243,7 +243,7 @@ func (s *Snapshot) Tables(ctx context.Context) (_ []TableInfo, _ []Warning, err 
 		if r.typ != "BASE TABLE" || s.excludes(r.name) {
 			continue
 		}
-		ti := TableInfo{Name: r.name, Engine: r.engine, ApproxRows: r.rows, NoData: s.withoutData(r.name)}
+		ti := TableInfo{Name: r.name, Engine: r.engine, ApproxRows: r.rows, NoData: s.withoutData(r.name), Where: s.whereOf(r.name)}
 		for _, c := range columns[r.name] {
 			if c.generated || c.invisible {
 				ti.ListColumns = true

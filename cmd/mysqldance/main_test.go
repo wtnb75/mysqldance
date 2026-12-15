@@ -734,3 +734,37 @@ func TestRunVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestParseArgsWhere(t *testing.T) {
+	got, err := parseArgs([]string{"--where", "db1.t=id <= 10", "--where", "db1.u=a = 'x=y'", "-o", "out", "db1"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if want := []string{"db1.t=id <= 10", "db1.u=a = 'x=y'"}; !reflect.DeepEqual(got.Where, want) {
+		t.Errorf("Where = %q, want %q", got.Where, want)
+	}
+	got, err = parseArgs([]string{"-o", "out", "db1"}, noEnv)
+	if err != nil || got.Where != nil {
+		t.Errorf("without the flag: Where = %q, %v, want nil", got.Where, err)
+	}
+}
+
+// A bad --where is a usage error that names the flag but never repeats the condition.
+func TestParseArgsWhereUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"--where", "nodot=SECRET > 1"},
+		{"--where", "db1.t"},
+		{"--where", "db1.t=  "},
+		{"--where", "db1.t=SECRET > 1", "--exclude-table", "db1.t"},
+		{"--where", "db1.t=SECRET > 1", "--no-data-table", "db1.t"},
+	} {
+		var stderr bytes.Buffer
+		_, err := parseArgsTo(append(args, "-o", "out", "db1"), noEnv, &stderr)
+		if !errors.Is(err, errUsage) {
+			t.Errorf("%q: err = %v, want errUsage", args, err)
+		}
+		if !strings.Contains(stderr.String(), "--where") || strings.Contains(stderr.String(), "SECRET") {
+			t.Errorf("%q: stderr = %s", args, stderr.String())
+		}
+	}
+}

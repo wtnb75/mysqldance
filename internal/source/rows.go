@@ -75,7 +75,11 @@ func (s *Snapshot) rowsQuery(t TableInfo) (string, error) {
 	if t.Limit > 0 && orderBy != "" {
 		limit = " LIMIT " + strconv.Itoa(t.Limit)
 	}
-	return "SELECT " + selectList(t.Columns) + " FROM " + s.qualified(t.Name) + orderBy + limit, nil
+	where := ""
+	if t.Where != "" {
+		where = " WHERE (" + t.Where + ")"
+	}
+	return "SELECT " + selectList(t.Columns) + " FROM " + s.qualified(t.Name) + where + orderBy + limit, nil
 }
 
 // rowScanner is what eachRowOf reads rows from: a *sql.Rows, or a fake in tests.

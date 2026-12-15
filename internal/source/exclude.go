@@ -106,32 +106,41 @@ func resolveExcludes(ctx context.Context, sdb *sql.DB, specs [][2]string, label 
 	set := excludeSet{}
 	checked := map[string]bool{}
 	for _, sp := range specs {
-		db, table := sp[0], sp[1]
-		spec := db + "." + table
-		if !checked[db] {
-			if err := checkDatabase(ctx, conn, db); err != nil {
-				return nil, err
-			}
-			checked[db] = true
-		}
-		var name, typ string
-		err := conn.QueryRowContext(ctx,
-			"SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-			db, table).Scan(&name, &typ)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return nil, fmt.Errorf("%s %q: no such table in database %q", label, spec, db)
-		case err != nil:
+		name, err := resolveBaseTable(ctx, conn, sp[0], sp[1], label, checked)
+		if err != nil {
 			return nil, err
-		case typ != "BASE TABLE":
-			return nil, fmt.Errorf("%s %q: it is a %s, not a base table", label, spec, strings.ToLower(typ))
 		}
-		if set[db] == nil {
-			set[db] = map[string]bool{}
+		if set[sp[0]] == nil {
+			set[sp[0]] = map[string]bool{}
 		}
-		set[db][name] = true
+		set[sp[0]][name] = true
 	}
 	return set, nil
+}
+
+// resolveBaseTable checks that db exists (once, recorded in checked) and that
+// table is a base table of it, and returns its name as the catalog spells it.
+func resolveBaseTable(ctx context.Context, conn *sql.Conn, db, table, label string, checked map[string]bool) (string, error) {
+	spec := db + "." + table
+	if !checked[db] {
+		if err := checkDatabase(ctx, conn, db); err != nil {
+			return "", err
+		}
+		checked[db] = true
+	}
+	var name, typ string
+	err := conn.QueryRowContext(ctx,
+		"SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+		db, table).Scan(&name, &typ)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", fmt.Errorf("%s %q: no such table in database %q", label, spec, db)
+	case err != nil:
+		return "", err
+	case typ != "BASE TABLE":
+		return "", fmt.Errorf("%s %q: it is a %s, not a base table", label, spec, strings.ToLower(typ))
+	}
+	return name, nil
 }
 
 // excludes reports whether the table of the current database is left out.
