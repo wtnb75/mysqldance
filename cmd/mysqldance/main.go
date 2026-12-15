@@ -109,6 +109,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	if len(args) > 0 && args[0] == subcommandMaskPreview {
 		return runMaskPreview(args[1:], getenv, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == subcommandMaskValue {
+		return runMaskValue(args[1:], getenv, stdout, stderr)
+	}
 	var sumCfg summaryConfig
 	opt, err := parseArgsInto(args, getenv, stderr, &sumCfg)
 	if errors.Is(err, flag.ErrHelp) {
@@ -310,8 +313,9 @@ Subcommand: mysqldance scan-k --help (measure k-anonymity of the columns marked
 quasi in the rule file), mysqldance scan --help (report where the values match
 rules for sensitive data), mysqldance check --help (report what a dump of the
 server would run into, without dumping), mysqldance mask-preview --help (show
-what the rules do to the first rows of a table, on the screen only). They count
-only as the first argument.
+what the rules do to the first rows of a table, on the screen only),
+mysqldance mask-value --help (mask the values read from standard input with the
+rule of a column). They count only as the first argument.
 
   -h, --host HOST            server host (default 127.0.0.1)
   -P, --port PORT            server port (default 3306)
