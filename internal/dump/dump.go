@@ -114,8 +114,15 @@ type Options struct {
 	// files of a sort, only ever see the transformed row. MaskSalt is the salt a
 	// transform may need; nil when none was given. Run checks the rules against
 	// the databases before it touches OutDir.
+	// Run also reads the masking tags of the column COMMENTs (B-194) and adds
+	// their rules to Mask (a nil Mask then holds just those); a rule of Mask for
+	// a column wins over its tag.
 	Mask     *mask.Rules
 	MaskSalt *mask.Salt
+	// MaskSaltGiven is set when the salt was asked for with --salt-file. With
+	// no rules and no tag to use it, Run refuses the run, which would look
+	// masked when nothing was.
+	MaskSaltGiven bool
 	// StrictColumns (B-184) makes a column that is output and has no decision
 	// (a rule of its own, keep included, or a DB.TABLE.* rule) an error, checked
 	// with the rules. It needs Mask.
@@ -367,10 +374,25 @@ func Run(ctx context.Context, opt Options) (err error) {
 	}
 	// The rules and the latin1 specs are checked against the databases before the
 	// output directory is touched, so a wrong one leaves it as it was.
-	if opt.Mask != nil || len(latin1Specs) > 0 {
+	tags, err := snap.MaskTags(ctx, opt.DBs)
+	if err != nil {
+		return err
+	}
+	if opt.Mask != nil || len(tags) > 0 || len(latin1Specs) > 0 {
 		var cat mask.Catalog
 		if cat, err = snap.MaskCatalog(ctx, opt.DBs); err != nil {
 			return err
+		}
+		if len(tags) > 0 {
+			merged, err := mask.WithTags(opt.Mask, tags, cat, mask.DefaultRegistry(), opt.Log)
+			if err != nil {
+				return fmt.Errorf("mask rules: %w", err)
+			}
+			// Tags that are all for tables with no rows in the output add nothing:
+			// without a rules file the run is then not a masked one.
+			if opt.Mask != nil || len(merged.Entries) > 0 {
+				opt.Mask = merged
+			}
 		}
 		if len(latin1Specs) > 0 {
 			var cols []latin1.Column
@@ -391,6 +413,9 @@ func Run(ctx context.Context, opt Options) (err error) {
 			}
 			opt.Log.Info("masking rows", "rules", len(opt.Mask.Entries))
 		}
+	}
+	if opt.MaskSaltGiven && opt.Mask == nil {
+		return errors.New("--salt-file needs --mask-rules or a masking tag (@mask:) in a column COMMENT")
 	}
 	// Every file of a masked run says so (B-175). A run without rules passes "",
 	// which resets a writer that an earlier run marked.

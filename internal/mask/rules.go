@@ -62,6 +62,9 @@ type Entry struct {
 	Key  Key
 	Rule Rule
 	Line int
+	// Tag is set for a rule that comes from a column COMMENT (B-194), not from
+	// the file; Line is then 0.
+	Tag bool
 }
 
 // Rules is a parsed rule file; the entries are in file order.
