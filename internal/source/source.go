@@ -49,6 +49,9 @@ type TableInfo struct {
 	// as for any table, but the caller must not read its rows (EachRow is for
 	// the others).
 	NoData bool
+	// Where, when set, is the condition of Config.Where for the table: EachRow
+	// reads only the rows it holds for (WHERE (Where)). Tables fills it.
+	Where string
 	// Limit, when above 0, reads only the first Limit rows of a table that has a
 	// key and is read in the key's order (the server cuts the result). A table
 	// without a key, or one whose key is transformed (Reorder), is sorted by the
@@ -102,6 +105,8 @@ type Snapshot struct {
 	// noData is the tables of Config.NoDataTables, resolved by Open, with the
 	// same properties as excluded.
 	noData excludeSet
+	// where is the conditions of Config.Where, resolved by Open.
+	where whereSet
 	// grants is the SHOW GRANTS of the account, read once by readGrants;
 	// grantsOK is false when it could not be read or understood.
 	grants     grantSet

@@ -84,6 +84,14 @@ type Config struct {
 	// lists is an error. The decision to take the global read lock still counts
 	// them.
 	NoDataTables []string
+	// Where lists conditions as DB.TABLE=CONDITION (the table split as in
+	// ExcludeTables, the condition what follows the first equals sign) that limit
+	// the rows read of a table: Tables sets TableInfo.Where and EachRow adds
+	// WHERE (CONDITION). Open checks each table like ExcludeTables does, and runs
+	// SELECT 1 FROM table WHERE (CONDITION) LIMIT 0 for it before it takes a lock.
+	// A table given twice, or also in ExcludeTables or NoDataTables, is an error.
+	// The condition is run as given, and no error repeats it.
+	Where []string
 	// Log receives how the snapshot is made: the target, the connections, the
 	// lock and how long it is awaited and held (Info), and the statements that
 	// take the lock and start the snapshots (Debug). Nil discards them. It never
@@ -162,6 +170,10 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 	if err := checkNoOverlap(excludeSpecs, noDataSpecs); err != nil {
 		return nil, err
 	}
+	whereSpecs, err := checkWhereSpecs(cfg.Where, dbs, excludeSpecs, noDataSpecs)
+	if err != nil {
+		return nil, err
+	}
 
 	mc, lg, err := driverConfig(cfg)
 	if err != nil {
@@ -186,6 +198,10 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 		// The same table spelled differently in the two lists (the server folds case).
 		err = checkNoOverlapResolved(excluded, noData)
 	}
+	var where whereSet
+	if err == nil {
+		where, err = resolveWheres(ctx, sdb, whereSpecs, excluded, noData, cfg.ConnectTimeout)
+	}
 	var s *Snapshot
 	if err == nil {
 		s, err = start(ctx, sdb, dbs, cfg.NoLock, cfg.Jobs, cfg.LockTimeout, cfg.ConnectTimeout, lg)
@@ -199,6 +215,7 @@ func Open(ctx context.Context, cfg Config, dbs ...string) (*Snapshot, error) {
 			r.largeTableRows = largeRows
 			r.excluded = excluded
 			r.noData = noData
+			r.where = where
 			r.readTimeout = cfg.ReadTimeout
 		}
 	}
