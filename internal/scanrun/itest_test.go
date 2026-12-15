@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
 
+	"mysqldance/internal/dump"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/source"
 )
@@ -378,5 +380,75 @@ func TestExecuteSuggestOnAServer(t *testing.T) {
 	}
 	if _, err := Execute(ctx, opt); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("an existing file: %v", err)
+	}
+}
+
+// B-193: the files that a dump of a database writes are scanned with the same
+// result as the database itself, down to the table, column and counts, whatever
+// the values hold: quotes and backslashes, a NULL, a binary column, a generated
+// column and an invisible one.
+func TestExecuteOnADumpDirGivesTheFindingsOfTheDatabase(t *testing.T) {
+	cfg, dsn := testServer(t)
+	admin, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	genType := "VARCHAR(60) AS (CONCAT(mail, 'x')) STORED"
+	if isMySQLBefore57(t, admin) {
+		genType = "VARCHAR(60)"
+	}
+	buf := make([]byte, 6)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	db := "mysqldance_test_" + hex.EncodeToString(buf)
+	ctx := context.Background()
+	conn, err := admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.ExecContext(context.Background(), "DROP DATABASE IF EXISTS `"+db+"`")
+		_ = conn.Close()
+	})
+	for _, stmt := range []string{
+		"CREATE DATABASE `" + db + "`",
+		"USE `" + db + "`",
+		"CREATE TABLE users (id INT PRIMARY KEY, mail VARCHAR(60), tel VARCHAR(20), memo TEXT, raw BLOB, flags BIT(8), gen " + genType + ")",
+		"INSERT INTO users (id, mail, tel, memo, raw, flags) VALUES " +
+			"(1,'alice.secret@example.com','090-1234-5678','it''s bob.secret@example.org \\\\ carol.secret@example.org\nline','dave.secret@example.net',b'1')," +
+			"(2,NULL,'not a number',NULL,'erin.secret@example.net',b'0')," +
+			"(3,'plain','03-1234-5678','',NULL,NULL)",
+		"CREATE TABLE contact (mail VARCHAR(60), kind ENUM('a','b'))",
+		"INSERT INTO contact VALUES ('frank.secret@example.com','a'),('frank.secret@example.com','b'),(NULL,'a')",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	dir := t.TempDir()
+	dcfg := cfg
+	dcfg.Jobs = 1
+	if err := dump.Run(ctx, dump.Options{Source: dcfg, DBs: []string{db}, OutDir: dir, Log: slog.New(slog.DiscardHandler)}); err != nil {
+		t.Fatalf("dump: %v", err)
+	}
+	fromDB, err := Execute(ctx, Options{Source: cfg, DBs: []string{db}, Config: piiConfig(t)})
+	if err != nil {
+		t.Fatalf("Execute on the database: %v", err)
+	}
+	fromDump, err := Execute(ctx, Options{DumpDir: dir, DBs: []string{db}, Config: piiConfig(t)})
+	if err != nil {
+		t.Fatalf("Execute on the dump: %v", err)
+	}
+	if len(fromDB) == 0 {
+		t.Fatal("the database has no finding")
+	}
+	if !reflect.DeepEqual(fromDB, fromDump) {
+		t.Errorf("findings of the dump = %+v\nwant (the database's) %+v", fromDump, fromDB)
+	}
+	all, err := Execute(ctx, Options{DumpDir: dir, Config: piiConfig(t)})
+	if err != nil || !reflect.DeepEqual(all, fromDB) {
+		t.Errorf("without a database name: %+v, %v", all, err)
 	}
 }

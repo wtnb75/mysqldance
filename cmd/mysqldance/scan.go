@@ -6,12 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 
 	"mysqldance/internal/mask"
 	"mysqldance/internal/scan"
 	"mysqldance/internal/scanrun"
+	"mysqldance/internal/source"
 )
 
 // subcommandScan is the name that makes the command scan the values of the
@@ -114,6 +116,7 @@ func parseScan(args []string, getenv func(string) string, stderr io.Writer) (sca
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		_, _ = fmt.Fprint(stderr, `usage: mysqldance scan [flags] DB [DB...]
+       mysqldance scan --dump-dir DIR [flags] [DB...]
 
 Scans the values of the columns for sensitive data with gitleaks-compatible
 rules, and reports where it found some: the database, table, column and rule,
@@ -123,11 +126,21 @@ is a database name.
 Binary columns (BINARY, VARBINARY, BLOB, BIT, spatial) are not scanned, and a
 NULL is not scanned. A finding is a hint, not a guarantee that nothing else is
 sensitive.
+With --dump-dir, it reads the files of a dump (see below) instead of a database,
+so a masked dump can be checked before it is handed over.
 Exit status: 0 scanned (also when something was found), 1 with --check and a
 finding that no masking rule covers, 2 not run.
 The password is read from --password-file, else from MYSQL_PWD, else from the
 password of --defaults-file.
 
+      --dump-dir DIR         read the .sql files (and .sql.gz) that mysqldance wrote
+                             with --target mysql into DIR, not a database. Only
+                             that output is read, not that of mysqldump. DB names
+                             are optional and pick databases of the dump; none
+                             means every one. Cannot be combined with the flags
+                             of the connection, --exclude-table, --no-lock or
+                             --sample-percent. The report is the same as for a
+                             database
   -h, --host HOST            server host (default 127.0.0.1)
   -P, --port PORT            server port (default 3306)
   -u, --user USER            user name
@@ -179,7 +192,7 @@ password of --defaults-file.
 `)
 	}
 	var rf readFlags
-	var scanConfig, format, maskRules, suggest string
+	var scanConfig, format, maskRules, suggest, dumpDir string
 	var check bool
 	var samplePercent int
 	rf.register(fs)
@@ -189,6 +202,7 @@ password of --defaults-file.
 	fs.IntVar(&samplePercent, "sample-percent", 0, "")
 	fs.StringVar(&suggest, "suggest", "", "")
 	fs.StringVar(&format, "format", scanKFormatText, "")
+	fs.StringVar(&dumpDir, "dump-dir", "", "")
 	dbs, err := parseInterspersed(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -198,8 +212,12 @@ password of --defaults-file.
 	}
 	usage := usageFunc("scan", fs, stderr)
 	switch {
-	case len(dbs) == 0:
+	case flagSet(fs, "dump-dir") && dumpDir == "":
+		return scanOptions{}, usage("--dump-dir needs a directory")
+	case len(dbs) == 0 && dumpDir == "":
 		return scanOptions{}, usage("at least one database name is required")
+	case dumpDir != "" && dumpDirConflict(fs) != "":
+		return scanOptions{}, usage("--dump-dir reads files, not a database: it cannot be combined with --%s", dumpDirConflict(fs))
 	case check && maskRules == "":
 		return scanOptions{}, usage("--check needs --mask-rules")
 	case samplePercentSet(fs) && (samplePercent < 1 || samplePercent > 100):
@@ -224,8 +242,14 @@ password of --defaults-file.
 			return scanOptions{}, fmt.Errorf("--suggest: %s is not a directory", filepath.Dir(suggest))
 		}
 	}
-	src, logger, err := rf.resolve(fs, getenv, stderr, usage)
-	if err != nil {
+	var src source.Config
+	var logger *slog.Logger
+	if dumpDir != "" {
+		// Nothing is connected to: only the log is set up.
+		if logger, err = newLogger(stderr, rf.logLevel, rf.logFormat); err != nil {
+			return scanOptions{}, usage("%v", err)
+		}
+	} else if src, logger, err = rf.resolve(fs, getenv, stderr, usage); err != nil {
 		return scanOptions{}, err
 	}
 	var cfg *scan.Config
@@ -244,10 +268,30 @@ password of --defaults-file.
 		}
 	}
 	return scanOptions{
-		Options: scanrun.Options{Source: src, DBs: dbs, ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, SuggestPath: suggest, SamplePercent: samplePercent, Log: logger},
+		Options: scanrun.Options{Source: src, DBs: dbs, ExcludeTables: rf.excludeTables, Config: cfg, Rules: rules, DumpDir: dumpDir, SuggestPath: suggest, SamplePercent: samplePercent, Log: logger},
 		format:  format,
 		check:   check,
 	}, nil
+}
+
+// dumpDirFlags are the flags that choose or tune a database to read: none of them
+// means anything for the files of a dump, so they are refused with --dump-dir and
+// not ignored.
+var dumpDirFlags = []string{
+	"h", "host", "P", "port", "u", "user", "socket", "password-file", "defaults-file",
+	"ssl-mode", "ssl-ca", "tls-min-version", "tls-legacy-ciphers",
+	"exclude-table", "no-lock", "sample-percent",
+}
+
+// dumpDirConflict returns the name of the first flag of dumpDirFlags that was
+// given, or "".
+func dumpDirConflict(fs *flag.FlagSet) string {
+	for _, name := range dumpDirFlags {
+		if flagSet(fs, name) {
+			return name
+		}
+	}
+	return ""
 }
 
 // samplePercentSet reports whether --sample-percent was given, so that 0 and a

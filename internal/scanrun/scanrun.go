@@ -17,6 +17,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"mysqldance/internal/dumpread"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/scan"
 	"mysqldance/internal/source"
@@ -344,6 +345,11 @@ type Options struct {
 	// SuggestPath, when set, is a new file that Execute writes a draft of masking
 	// rules to (B-183, see Suggest). An existing file is an error.
 	SuggestPath string
+	// DumpDir, when set, is a directory of the files of a mysqldance dump (B-193):
+	// they are read instead of a database, and Source, ExcludeTables and
+	// SamplePercent are not used. DBs may then be empty, for every database of the
+	// directory.
+	DumpDir string
 	// SamplePercent, when 1 to 100, reads only that share of the rows of each table
 	// (B-182); 0 reads every row.
 	SamplePercent int
@@ -366,18 +372,36 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
-	cfg := opt.Source
-	cfg.Log = opt.Log
-	cfg.ExcludeTables = opt.ExcludeTables
-	snap, err := source.Open(ctx, cfg, opt.DBs...)
-	if err != nil {
-		return nil, err
+	var rd Reader
+	var catalog func(dbs []string) (mask.Catalog, error)
+	dbs := opt.DBs
+	if opt.DumpDir != "" {
+		// The files of a dump (B-193): the databases are those of the directory
+		// unless some are named.
+		dr, err := dumpread.Open(opt.DumpDir, opt.Log)
+		if err != nil {
+			return nil, err
+		}
+		if len(dbs) == 0 {
+			dbs = dr.Databases()
+		}
+		rd, catalog = dr, dr.Catalog
+	} else {
+		cfg := opt.Source
+		cfg.Log = opt.Log
+		cfg.ExcludeTables = opt.ExcludeTables
+		snap, err := source.Open(ctx, cfg, dbs...)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { err = errors.Join(err, snap.Close()) }()
+		rd = snapshotReader{snap: snap, log: opt.Log}
+		catalog = func(dbs []string) (mask.Catalog, error) { return snap.MaskCatalog(ctx, dbs) }
 	}
-	defer func() { err = errors.Join(err, snap.Close()) }()
 	var cov *mask.Coverage
 	var cat mask.Catalog
 	if opt.Rules != nil || opt.SuggestPath != "" {
-		if cat, err = snap.MaskCatalog(ctx, opt.DBs); err != nil {
+		if cat, err = catalog(dbs); err != nil {
 			return nil, err
 		}
 	}
@@ -388,11 +412,14 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 			return nil, fmt.Errorf("mask rules: %w", err)
 		}
 	}
-	findings, err = run(ctx, snapshotReader{snap: snap, log: opt.Log}, opt.Config, opt.DBs, opt.SamplePercent, opt.Log)
+	findings, err = run(ctx, rd, opt.Config, dbs, opt.SamplePercent, opt.Log)
 	if err != nil {
 		return nil, err
 	}
-	if cov != nil {
+	// With the files of a dump, a value found is a value left, whatever the rules
+	// cover: the files may come from other rules or a transform that did not
+	// work, so no finding is marked Masked (B-193).
+	if cov != nil && opt.DumpDir == "" {
 		Mark(findings, cov)
 	}
 	if opt.SuggestPath != "" {
