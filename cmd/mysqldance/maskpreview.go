@@ -108,6 +108,7 @@ from the password of --defaults-file.
       --mask-rules FILE      the masking rule file (required)
       --salt-file FILE       file holding the salt, as for a dump; else
                              MYSQLDANCE_SALT
+      --mask-context NAME    derive the salt from the salt and NAME, as for a dump
       --table DB.TABLE       a table to show (required). Repeatable
       --rows N               how many rows of each table (default 5)
       --yes                  write to a file or a pipe, not only to a terminal
@@ -117,13 +118,14 @@ from the password of --defaults-file.
 `)
 	}
 	var rf readFlags
-	var maskRules, saltFile string
+	var maskRules, saltFile, maskContext string
 	var tables stringList
 	var rows int
 	var yes bool
 	rf.registerConn(fs)
 	fs.StringVar(&maskRules, "mask-rules", "", "")
 	fs.StringVar(&saltFile, "salt-file", "", "")
+	fs.StringVar(&maskContext, "mask-context", "", "")
 	fs.Var(&tables, "table", "")
 	fs.IntVar(&rows, "rows", defaultPreviewRows, "")
 	fs.BoolVar(&yes, "yes", false, "")
@@ -154,6 +156,9 @@ from the password of --defaults-file.
 	if err != nil {
 		return maskPreviewOptions{}, err
 	}
+	if err := checkMaskContext(fs, maskContext); err != nil {
+		return maskPreviewOptions{}, err
+	}
 	rules, err := mask.Load(maskRules, mask.DefaultRegistry())
 	if err != nil {
 		return maskPreviewOptions{}, fmt.Errorf("--mask-rules: %w", err)
@@ -165,6 +170,9 @@ from the password of --defaults-file.
 		salt, err := mask.LoadSalt(saltFile, getenv)
 		if err != nil {
 			return maskPreviewOptions{}, fmt.Errorf("salt: %w", err)
+		}
+		if salt, err = withMaskContext(salt, maskContext); err != nil {
+			return maskPreviewOptions{}, err
 		}
 		opt.Salt = &salt
 	}

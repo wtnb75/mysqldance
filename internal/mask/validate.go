@@ -291,12 +291,17 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 			continue
 		}
 		if len(e.Rule.Paths) > 0 {
-			fn, leaves, err := buildJSONPaths(e, *col, reg, salt)
+			fn, leaves, err := buildJSONPaths(e, *col, reg, salt, siteOf(dbName, tbl.Name, col.Name))
 			if err != nil {
 				bad("%v", err)
 				continue
 			}
 			plan.add(dbName, tbl.Name, columnOf(tableColumns(tbl), col.Name), e.Spec, "", fn, leaves)
+			for _, pr := range e.Rule.Paths {
+				if pt, ok := reg.Lookup(pr.Rule.Use); ok && pt.NeedsSalt {
+					plan.keyed = true
+				}
+			}
 			continue
 		}
 		t, _ := reg.Lookup(e.Rule.Use)
@@ -310,7 +315,7 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 				continue
 			}
 		}
-		if err := cat.checkKeys(dbName, *tbl, *col, t, e.Rule, byColumn); err != nil {
+		if err := cat.checkKeys(dbName, *tbl, *col, t, e.Rule, byColumn, salt != nil && salt.perColumn); err != nil {
 			bad("%v", err)
 			continue
 		}
@@ -322,6 +327,7 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 			continue
 		}
 		plan.add(dbName, tbl.Name, c, e.Spec, t.Name, fn, nil)
+		plan.keyed = plan.keyed || t.NeedsSalt
 		if t.OwnHits {
 			plan.markOwnHits(dbName, tbl.Name)
 		}
@@ -422,14 +428,23 @@ func (r *Rules) columnRules(cat Catalog) map[string]Rule {
 // kind of key, never a value. "The same rule" gives the same output for the same
 // bytes only; the server matches a key under the collation of the column, which
 // this does not look at (B-222).
-func (c Catalog) checkKeys(db string, tbl CatalogTable, col CatalogColumn, t Transform, rule Rule, byColumn map[string]Rule) error {
+func (c Catalog) checkKeys(db string, tbl CatalogTable, col CatalogColumn, t Transform, rule Rule, byColumn map[string]Rule, perColumn bool) error {
+	// Under a context (--mask-context) a rule without a domain gives each column
+	// a key of its own, so the two sides of a key never match: the domain is what
+	// joins them.
+	needsDomain := perColumn && t.NeedsSalt && !t.NoDomain && rule.Domain == ""
+	same := func(other Rule, has bool) bool { return !needsDomain && sameRule(rule, other, has) }
+	hint := ""
+	if needsDomain {
+		hint = "; with --mask-context a rule without a domain gives each column its own values, so give both columns the same domain"
+	}
 	refs := c.referencingKeys(db, tbl, col.Name)
 	for _, ref := range refs {
 		child := ref.fk.Columns[ref.pos]
 		other, has := byColumn[c.normKey(ref.db, ref.table.Name, child)]
-		if !sameRule(rule, other, has) {
-			return fmt.Errorf("column %q of table %q is referenced by a foreign key of table %s.%s (%q), so it can be transformed only if its child column %q has the same transform, arguments and domain (its child rows would no longer find it)",
-				col.Name, tbl.Name, ref.db, ref.table.Name, ref.fk.Name, child)
+		if !same(other, has) {
+			return fmt.Errorf("column %q of table %q is referenced by a foreign key of table %s.%s (%q), so it can be transformed only if its child column %q has the same transform, arguments and domain (its child rows would no longer find it)%s",
+				col.Name, tbl.Name, ref.db, ref.table.Name, ref.fk.Name, child, hint)
 		}
 	}
 	if len(refs) > 0 {
@@ -474,8 +489,8 @@ func (c Catalog) checkKeys(db string, tbl CatalogTable, col CatalogColumn, t Tra
 			return keyError(t, col, tbl, fmt.Sprintf("part of the foreign key %q, whose parent table %s.%s is not in the dump", fk.Name, fk.RefDB, fk.RefTable))
 		}
 		other, has := byColumn[c.normKey(parentDB, parentTable, parentCol)]
-		if !sameRule(rule, other, has) {
-			return keyError(t, col, tbl, fmt.Sprintf("part of the foreign key %q, and the column it references (%s.%s.%s) has not the same transform, arguments and domain", fk.Name, fk.RefDB, fk.RefTable, parentCol))
+		if !same(other, has) {
+			return keyError(t, col, tbl, fmt.Sprintf("part of the foreign key %q, and the column it references (%s.%s.%s) has not the same transform, arguments and domain%s", fk.Name, fk.RefDB, fk.RefTable, parentCol, hint))
 		}
 	}
 	return nil
@@ -580,29 +595,39 @@ func containsFold(list []string, s string) bool {
 }
 
 // keyOf derives the HMAC key of a transform that needs a salt, and returns nil
-// for one that does not. A rule with a domain gets the key of that domain.
-func keyOf(t Transform, salt *Salt, domain string) ([]byte, error) {
+// for one that does not. A rule with a domain gets the key of that domain. Under
+// a context (--mask-context) a rule without one gets the key of its column,
+// site ("DB.TABLE.COLUMN": no domain has a "."), unless the transform takes no
+// domain (its output does not depend on the column).
+func keyOf(t Transform, salt *Salt, domain, site string) ([]byte, error) {
 	if !t.NeedsSalt {
 		return nil, nil
 	}
 	if salt == nil {
 		return nil, fmt.Errorf("transform %q needs a salt: pass --salt-file or set %s (there is no default salt)", t.Name, SaltEnv)
 	}
+	if domain == "" && salt.perColumn && !t.NoDomain {
+		domain = site
+	}
 	return DeriveDomainKey(*salt, t.Name, t.Version, domain), nil
 }
 
 // checkDomainName checks the format of a domain: 1 to 64 characters out of the
 // ASCII letters, digits, "_" and "-". The case counts.
-func checkDomainName(s string) error {
+func checkDomainName(s string) error { return checkNameFormat("domain", s) }
+
+// checkNameFormat is the format of a domain and of a context name; what is
+// only the word the messages use.
+func checkNameFormat(what, s string) error {
 	if s == "" || len(s) > 64 {
-		return fmt.Errorf("domain must be 1 to 64 characters long (got %d)", len(s))
+		return fmt.Errorf("%s must be 1 to 64 characters long (got %d)", what, len(s))
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
 			continue
 		}
-		return errors.New("domain may hold only ASCII letters, digits, \"_\" and \"-\"")
+		return fmt.Errorf("%s may hold only ASCII letters, digits, \"_\" and \"-\"", what)
 	}
 	return nil
 }
@@ -645,7 +670,7 @@ func sameRule(a, b Rule, bHas bool) bool {
 // buildRule prepares the transform of a rule for its column. A transform that
 // is registered without a Build (tests) is checked no further.
 func buildRule(e Entry, t Transform, col Column, cols []Column, salt *Salt, where ruleSite) (Func, error) {
-	key, err := keyOf(t, salt, e.Rule.Domain)
+	key, err := keyOf(t, salt, e.Rule.Domain, siteOf(where.db, where.table, col.Name))
 	if err != nil {
 		return nil, err
 	}
@@ -662,6 +687,9 @@ func buildRule(e Entry, t Transform, col Column, cols []Column, salt *Salt, wher
 		Dir:      where.dir,
 	})
 }
+
+// siteOf names a column the way the key of a context does.
+func siteOf(db, table, column string) string { return db + "." + table + "." + column }
 
 // ruleSite is where a rule applies, as the catalog spells it, and the directory
 // of the rule file: what BuildContext has besides the column.

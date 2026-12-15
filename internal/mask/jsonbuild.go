@@ -16,7 +16,7 @@ import (
 // be used under a path, and what the transform finds wrong with its arguments
 // or its salt. What a path reaches is not known until a row is read; a value of
 // another type than the transform takes is an error then.
-func buildJSONPaths(e Entry, col CatalogColumn, reg *Registry, salt *Salt) (Func, []*pathLeaf, error) {
+func buildJSONPaths(e Entry, col CatalogColumn, reg *Registry, salt *Salt, site string) (Func, []*pathLeaf, error) {
 	var errs []error
 	type parsed struct {
 		path  string
@@ -43,7 +43,7 @@ func buildJSONPaths(e Entry, col CatalogColumn, reg *Registry, salt *Salt) (Func
 			bad(errors.New("domain is not supported in the rule of a path"))
 			continue
 		}
-		leaf, err := buildPathLeaf(pr, col, reg, salt)
+		leaf, err := buildPathLeaf(pr, col, reg, salt, site)
 		if err != nil {
 			bad(err)
 			continue
@@ -86,7 +86,7 @@ func buildJSONPaths(e Entry, col CatalogColumn, reg *Registry, salt *Salt) (Func
 // buildPathLeaf prepares the transform of one path. keep leaves the value alone
 // and gives no leaf (nil); a transform that has no BuildLeaf cannot be used
 // under a path.
-func buildPathLeaf(pr PathRule, col CatalogColumn, reg *Registry, salt *Salt) (*pathLeaf, error) {
+func buildPathLeaf(pr PathRule, col CatalogColumn, reg *Registry, salt *Salt, site string) (*pathLeaf, error) {
 	t, found := reg.Lookup(pr.Rule.Use)
 	if !found {
 		return nil, fmt.Errorf("unknown transform %q", pr.Rule.Use)
@@ -97,7 +97,7 @@ func buildPathLeaf(pr PathRule, col CatalogColumn, reg *Registry, salt *Salt) (*
 	if t.BuildLeaf == nil {
 		return nil, fmt.Errorf("transform %q cannot be used on a JSON path (usable: %s)", t.Name, strings.Join(leafTransformNames(reg), ", "))
 	}
-	key, err := keyOf(t, salt, "")
+	key, err := keyOf(t, salt, "", site)
 	if err != nil {
 		return nil, err
 	}

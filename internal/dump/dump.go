@@ -127,6 +127,9 @@ type Options struct {
 	// no rules and no tag to use it, Run refuses the run, which would look
 	// masked when nothing was.
 	MaskSaltGiven bool
+	// MaskContext is the name given with --mask-context (already applied to
+	// MaskSalt). It is kept to warn when it has no effect.
+	MaskContext string
 	// StrictColumns (B-184) makes a column that is output and has no decision
 	// (a rule of its own, keep included, or a DB.TABLE.* rule) an error, checked
 	// with the rules. It needs Mask.
@@ -418,6 +421,9 @@ func Run(ctx context.Context, opt Options) (err error) {
 			}
 			opt.Log.Info("masking rows", "rules", len(opt.Mask.Entries))
 		}
+	}
+	if opt.MaskContext != "" && !opt.maskPlan.UsesKey() {
+		opt.Log.Warn("--mask-context has no effect: no rule or masking tag uses the salt (nothing is derived from the context name)")
 	}
 	if opt.MaskSaltGiven && opt.Mask == nil {
 		return errors.New("--salt-file needs --mask-rules or a masking tag (@mask:) in a column COMMENT")
