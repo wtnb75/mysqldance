@@ -2,6 +2,8 @@ package mask
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +24,9 @@ const MinSaltLen = 16
 // an error by accident. Bytes returns the value.
 type Salt struct {
 	b []byte
+	// perColumn is set by WithContext: a rule with no domain then gets a key of
+	// its own column (see keyOf).
+	perColumn bool
 }
 
 // Bytes returns the salt.
@@ -35,6 +40,32 @@ func (Salt) GoString() string { return "mask.Salt{[salt]}" }
 
 // LogValue keeps the value out of structured logs.
 func (Salt) LogValue() slog.Value { return slog.StringValue("[salt]") }
+
+// contextLabel separates the salt of a context from every other use of the salt.
+const contextLabel = "mysqldance/mask-context/v1"
+
+// CheckContextName checks the name given to --mask-context: 1 to 64 characters
+// out of the ASCII letters, digits, "_" and "-", as for a domain. The case
+// counts.
+func CheckContextName(name string) error {
+	return checkNameFormat("context name", name)
+}
+
+// WithContext returns the salt of the context name: HMAC-SHA256(salt,
+// contextLabel NUL name). Every transform derives its keys from it, so one salt
+// gives each environment values of its own. A rule without a domain also gets a
+// key per column (keyOf), so two columns do not share a value. The name is not
+// a secret.
+func (s Salt) WithContext(name string) (Salt, error) {
+	if err := CheckContextName(name); err != nil {
+		return Salt{}, err
+	}
+	m := hmac.New(sha256.New, s.b)
+	m.Write([]byte(contextLabel))
+	m.Write([]byte{0})
+	m.Write([]byte(name))
+	return Salt{b: m.Sum(nil), perColumn: true}, nil
+}
 
 // LoadSalt reads the salt: from the file when saltFile is not empty, else from
 // the environment variable MYSQLDANCE_SALT. There is no default, and the value

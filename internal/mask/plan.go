@@ -58,7 +58,14 @@ type Plan struct {
 	// reorders are the tables whose ordering key a UniqueChecked transform
 	// changes; their rows are sorted by the new key (see Reorder).
 	reorders map[string]CatalogTable
+	// keyed is set when a planned rule uses a key (a transform that needs the
+	// salt).
+	keyed bool
 }
+
+// UsesKey reports whether some rule of the plan uses the salt, so that a
+// context (--mask-context) has an effect on the output.
+func (p *Plan) UsesKey() bool { return p != nil && p.keyed }
 
 func planKey(db, table string) string { return db + "\x00" + table }
 

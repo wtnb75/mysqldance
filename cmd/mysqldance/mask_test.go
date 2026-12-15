@@ -167,3 +167,47 @@ func TestParseArgsSaltIsAlwaysChecked(t *testing.T) {
 		}
 	}
 }
+
+// B-199: --mask-context derives the salt of the run, in a dump and in
+// mask-preview alike; a bad name is refused before anything is touched.
+func TestParseArgsMaskContext(t *testing.T) {
+	salt := writeFile(t, "salt", "0123456789abcdef\n", 0o600)
+	rules := writeFile(t, "rules.yaml", goodRules, 0o600)
+	plain, err := parseArgs([]string{"--mask-rules", rules, "--salt-file", salt, "-o", "out", "d"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := parseArgs([]string{"--mask-rules", rules, "--salt-file", salt, "--mask-context", "staging-a", "-o", "out", "d"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := parseArgs([]string{"--mask-rules", rules, "--salt-file", salt, "--mask-context", "staging-b", "-o", "out", "d"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.MaskContext != "staging-a" || a.MaskSalt == nil {
+		t.Fatalf("context = %q, salt = %v", a.MaskContext, a.MaskSalt)
+	}
+	if bytes.Equal(a.MaskSalt.Bytes(), plain.MaskSalt.Bytes()) || bytes.Equal(a.MaskSalt.Bytes(), b.MaskSalt.Bytes()) {
+		t.Error("the context did not change the salt")
+	}
+	// Without rules the salt is for the tags: the context applies there too.
+	tags, err := parseArgs([]string{"--salt-file", salt, "--mask-context", "staging-a", "-o", "out", "d"}, noEnv)
+	if err != nil || !bytes.Equal(tags.MaskSalt.Bytes(), a.MaskSalt.Bytes()) {
+		t.Errorf("tags: err = %v", err)
+	}
+	// With no salt at all it is only noted, for Run to warn about.
+	none, err := parseArgs([]string{"--mask-context", "x", "-o", "out", "d"}, noEnv)
+	if err != nil || none.MaskContext != "x" || none.MaskSalt != nil {
+		t.Errorf("no salt: err = %v, %+v", err, none.MaskContext)
+	}
+	for _, bad := range []string{"", strings.Repeat("a", 65), "a b", "a.b"} {
+		if _, err := parseArgs([]string{"--mask-rules", rules, "--salt-file", salt, "--mask-context=" + bad, "-o", "out", "d"}, noEnv); err == nil || !strings.Contains(err.Error(), "--mask-context") {
+			t.Errorf("name %q: err = %v", bad, err)
+		}
+		// A bad name alone (no rules, no salt) is refused too.
+		if _, err := parseArgs([]string{"--mask-context=" + bad, "-o", "out", "d"}, noEnv); err == nil || !strings.Contains(err.Error(), "--mask-context") {
+			t.Errorf("name %q alone: err = %v", bad, err)
+		}
+	}
+}

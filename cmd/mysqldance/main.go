@@ -468,6 +468,11 @@ only as the first argument.
                              be able to read or write it), else MYSQLDANCE_SALT.
                              Without --mask-rules it is for the @mask: tags of
                              column comments. Checked whenever it is given
+      --mask-context NAME    derive the salt of this run from the salt and NAME
+                             (1 to 64 of A-Z a-z 0-9 _ -), so that each
+                             environment gets values of its own from one salt;
+                             a rule without a domain then gives each column its
+                             own values. NAME is not a secret
       --git-commit           after the dump is in place, record it as the day's
                              generation (UTC): the branch daily/YYYY-MM-DD of
                              the git repository in the output directory, which
@@ -513,7 +518,7 @@ only as the first argument.
 		tlsMinVersion                                          string
 		tlsLegacyCiphers                                       bool
 		sqlSecurity                                            string
-		maskRules, saltFile                                    string
+		maskRules, saltFile, maskContext                       string
 		logLevel, logFormat                                    string
 		noLock, showVersion, caseSafeNames                     bool
 		strictColumns, strictRules, replaceUnmappable          bool
@@ -573,6 +578,7 @@ only as the first argument.
 	fs.IntVar(&jobs, "jobs", 1, "")
 	fs.StringVar(&maskRules, "mask-rules", "", "")
 	fs.StringVar(&saltFile, "salt-file", "", "")
+	fs.StringVar(&maskContext, "mask-context", "", "")
 	fs.BoolVar(&strictColumns, "strict-columns", false, "")
 	fs.BoolVar(&strictRules, "strict-rules", false, "")
 	fs.BoolVar(&gitCommit, "git-commit", false, "")
@@ -841,6 +847,10 @@ only as the first argument.
 		// targets and their views lose SQL SECURITY, so nothing is rewritten.
 		opt.SQLSecurityInvoker = sqlSecurity == sqlSecurityInvoker
 	}
+	if err := checkMaskContext(fs, maskContext); err != nil {
+		return dump.Options{}, err
+	}
+	opt.MaskContext = maskContext
 	if maskRules != "" {
 		rules, err := mask.Load(maskRules, mask.DefaultRegistry())
 		if err != nil {
@@ -857,6 +867,9 @@ only as the first argument.
 			if err != nil {
 				return dump.Options{}, fmt.Errorf("salt: %w", err)
 			}
+			if salt, err = withMaskContext(salt, maskContext); err != nil {
+				return dump.Options{}, err
+			}
 			opt.MaskSalt = &salt
 		}
 	} else if saltFile != "" || getenv(mask.SaltEnv) != "" {
@@ -868,6 +881,9 @@ only as the first argument.
 		salt, err := mask.LoadSalt(saltFile, getenv)
 		switch {
 		case err == nil:
+			if salt, err = withMaskContext(salt, maskContext); err != nil {
+				return dump.Options{}, err
+			}
 			opt.MaskSalt = &salt
 		case saltFile != "":
 			return dump.Options{}, fmt.Errorf("salt: %w", err)

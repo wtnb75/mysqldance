@@ -136,3 +136,27 @@ func TestRunMaskPreviewFailure(t *testing.T) {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
 	}
 }
+
+func TestParseMaskPreviewContext(t *testing.T) {
+	rules := writeFile(t, "rules.yaml", goodRules, 0o600)
+	salt := writeFile(t, "salt", "0123456789abcdef\n", 0o600)
+	args := []string{"--mask-rules", rules, "--table", "shop.users", "--salt-file", salt}
+	plain, err := parseMaskPreview(args, noEnv, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseMaskPreview(append(args, "--mask-context", "staging-a"), noEnv, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dumped, err := parseArgs([]string{"--mask-rules", rules, "--salt-file", salt, "--mask-context", "staging-a", "-o", "out", "d"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Salt.Bytes(), dumped.MaskSalt.Bytes()) || bytes.Equal(got.Salt.Bytes(), plain.Salt.Bytes()) {
+		t.Error("mask-preview does not derive the salt as a dump does")
+	}
+	if _, err := parseMaskPreview(append(args, "--mask-context", "a b"), noEnv, io.Discard); err == nil || !strings.Contains(err.Error(), "--mask-context") {
+		t.Errorf("bad name: err = %v", err)
+	}
+}
