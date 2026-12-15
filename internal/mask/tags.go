@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -169,16 +170,18 @@ func WithTags(rules *Rules, tags []ColumnTag, cat Catalog, reg *Registry, log *s
 		}
 		norm := cat.normKey(dbName, tbl.Name, t.Column)
 		i, inFile := byColumn[norm]
-		if inFile && (out.Entries[i].Rule.Use != "" || len(out.Entries[i].Rule.Paths) > 0) {
-			log.Info("mask tag ignored: the rules file has a rule for the column", "column", key.String())
-			continue
-		}
+		// The tag is read first: one that cannot be read stops the run even where
+		// the rules file wins.
 		rule, raw, found, err := ParseTag(t.Comment, reg)
 		if !found {
 			continue
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("column %s: %w", key, err))
+			continue
+		}
+		if inFile && (out.Entries[i].Rule.Use != "" || len(out.Entries[i].Rule.Paths) > 0) {
+			log.Info("mask tag ignored: the rules file has a rule for the column", "column", key.String())
 			continue
 		}
 		used = append(used, key.String()+"\x00"+raw)
@@ -195,6 +198,9 @@ func WithTags(rules *Rules, tags []ColumnTag, cat Catalog, reg *Registry, log *s
 	}
 	if len(used) > 0 {
 		// The hash in every file says which rules masked it, so a tag counts.
+		// The order of tags follows the table-name collation of the server, so the
+		// hash is made from the sorted list (determinism).
+		sort.Strings(used)
 		h := sha256.New()
 		h.Write([]byte(out.Hash))
 		for _, u := range used {

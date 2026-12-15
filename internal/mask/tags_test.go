@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"mysqldance/internal/sqlvalue"
 )
 
 func fileRule(t *testing.T, body string) Rule {
@@ -108,6 +110,72 @@ func TestWithTagsOnly(t *testing.T) {
 	// A transform that needs a salt gives the usual error without one.
 	if _, err := r.Resolve(tagCatalog(), DefaultRegistry(), nil); err == nil || !strings.Contains(err.Error(), "needs a salt") || !strings.Contains(err.Error(), "@mask tag of column shop.users.email") {
 		t.Errorf("Resolve without salt = %v", err)
+	}
+}
+
+func TestWithTagsKeepIsNotCountedByStrictRules(t *testing.T) {
+	tags := []ColumnTag{
+		{DB: "shop", Table: "users", Column: "email", Comment: "@mask:hash_email(host=example.com)"},
+		{DB: "shop", Table: "users", Column: "note", Comment: "@mask:keep"},
+	}
+	r, err := WithTags(nil, tags, tagCatalog(), DefaultRegistry(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := r.Resolve(tagCatalog(), DefaultRegistry(), shapeSaltOf(t, "tag-salt-0123456789"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols := []sqlvalue.Column{
+		{Name: "id", TypeName: "INT"},
+		{Name: "email", TypeName: "VARCHAR"},
+		{Name: "note", TypeName: "TEXT"},
+	}
+	fn, err := plan.Table("shop", "users", cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The email is NULL in every row: the tag did nothing. The kept note is no miss.
+	row := []sqlvalue.Value{
+		sqlvalue.NewValue("INT", []byte("1"), false),
+		sqlvalue.NewValue("VARCHAR", nil, true),
+		sqlvalue.NewValue("TEXT", []byte("n"), false),
+	}
+	if err := fn(row); err != nil {
+		t.Fatal(err)
+	}
+	got := plan.Usage()
+	if len(got) != 1 || got[0].Column != "email" || !got[0].Unused() {
+		t.Errorf("usage = %+v, want only the unused email tag", got)
+	}
+}
+
+func TestWithTagsHashDoesNotDependOnTagOrder(t *testing.T) {
+	a := ColumnTag{DB: "shop", Table: "users", Column: "email", Comment: "@mask:hash_email"}
+	b := ColumnTag{DB: "shop", Table: "users", Column: "note", Comment: "@mask:keep"}
+	log := slog.New(slog.DiscardHandler)
+	r1, err := WithTags(nil, []ColumnTag{a, b}, tagCatalog(), DefaultRegistry(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := WithTags(nil, []ColumnTag{b, a}, tagCatalog(), DefaultRegistry(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.Hash != r2.Hash {
+		t.Errorf("hash differs with the order of the tags: %q, %q", r1.Hash, r2.Hash)
+	}
+}
+
+func TestWithTagsBadTagOnAColumnOfTheFileStopsTheRun(t *testing.T) {
+	reg := DefaultRegistry()
+	file, err := Parse([]byte("version: 1\nrules:\n  shop.users.email:\n    use: keep\n"), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := []ColumnTag{{DB: "shop", Table: "users", Column: "email", Comment: "@mask:nope"}}
+	if _, err := WithTags(file, tags, tagCatalog(), reg, slog.New(slog.DiscardHandler)); err == nil {
+		t.Error("want an error for a tag that cannot be read, also where the file wins")
 	}
 }
 
