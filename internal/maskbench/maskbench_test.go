@@ -344,3 +344,49 @@ func BenchmarkShiftNumber(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkGeneralize is the real generalize_date, bucket and keep_prefix (B-198).
+// The first two need no key, so they cost only the parsing of the value.
+func BenchmarkGeneralize(b *testing.B) {
+	cases := []struct {
+		name, use, typeName, columnType, dataType, charset, value string
+		args                                                      map[string]any
+		withKey                                                   bool
+	}{
+		{"generalize_date-date", "generalize_date", "DATE", "date", "date", "", "2026-05-17", map[string]any{"unit": "month"}, false},
+		{"generalize_date-datetime", "generalize_date", "DATETIME", "datetime(3)", "datetime", "", "2026-05-17 12:34:56.789", map[string]any{"unit": "day"}, false},
+		{"bucket-int", "bucket", "INT", "int", "int", "", "1234567", map[string]any{"size": mask.Scalar{Kind: mask.ScalarInt, Text: "10"}}, false},
+		{"bucket-decimal-10-2", "bucket", "DECIMAL", "decimal(10,2)", "decimal", "", "12345.67", map[string]any{"size": mask.Scalar{Kind: mask.ScalarFloat, Text: "0.5"}}, false},
+		{"keep_prefix-8", "keep_prefix", "VARCHAR", "varchar(20)", "varchar", "utf8mb4", "123-4567", map[string]any{"n": int64(3)}, true},
+		{"keep_prefix-32", "keep_prefix", "VARCHAR", "varchar(64)", "varchar", "utf8mb4", "abcdefghijklmnopqrstuvwxyz012345", map[string]any{"n": int64(3)}, true},
+	}
+	for _, c := range cases {
+		b.Run(c.name, func(b *testing.B) {
+			tr, ok := mask.DefaultRegistry().Lookup(c.use)
+			if !ok {
+				b.Fatalf("%s is not registered", c.use)
+			}
+			ctx := mask.BuildContext{
+				Args:   c.args,
+				Column: mask.Column{Name: "c", TypeName: c.typeName, ColumnType: c.columnType, DataType: c.dataType, CharacterSet: c.charset},
+			}
+			if c.withKey {
+				ctx.Key = key
+			}
+			fn, err := tr.Build(ctx)
+			if err != nil {
+				b.Fatal(err)
+			}
+			in := mask.Input{Value: sqlvalue.NewValue(c.typeName, []byte(c.value), false)}
+			if out, err := fn(in); err != nil || bytes.Equal(out.Bytes(), []byte(c.value)) {
+				b.Fatalf("%s: %q, %v", c.use, out.Bytes(), err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := fn(in); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
