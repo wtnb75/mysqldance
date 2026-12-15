@@ -666,10 +666,10 @@ func TestMaskDumpGeneralize(t *testing.T) {
 		"INSERT INTO people VALUES (1,'1990-05-17','2026-05-17 12:34:56.789',37,1234.56,'123-4567',1),(2,NULL,NULL,NULL,NULL,NULL,2),(3,'1985-12-31','2025-01-02 03:04:05.006',-1,-0.01,'987-6543',3)",
 		"CREATE TABLE codes (id INT PRIMARY KEY, code INT NOT NULL, UNIQUE KEY uq_code (code))",
 		"INSERT INTO codes VALUES (1,11),(2,19),(3,25)",
-		"CREATE TABLE pdates (d DATE NOT NULL PRIMARY KEY)",
+		"CREATE TABLE pdates (id INT PRIMARY KEY, d DATE NOT NULL, UNIQUE KEY uq_d (d))",
 		"CREATE TABLE cdates (id INT PRIMARY KEY, d DATE NULL, KEY ix_d (d), CONSTRAINT fk_d FOREIGN KEY (d) REFERENCES pdates (d))",
-		"INSERT INTO pdates VALUES ('2026-05-17'),('2026-05-20'),('2026-06-01')",
-		"INSERT INTO cdates VALUES (1,'2026-05-17'),(2,'2026-05-20'),(3,NULL)",
+		"INSERT INTO pdates VALUES (1,'2026-05-17'),(2,'2026-06-20'),(3,'2026-07-01')",
+		"INSERT INTO cdates VALUES (1,'2026-05-17'),(2,'2026-06-20'),(3,NULL)",
 	)
 	plainBefore := queryRows(t, e, "SELECT id, plain FROM people ORDER BY id")
 	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
