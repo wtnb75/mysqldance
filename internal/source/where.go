@@ -100,20 +100,27 @@ func resolveWheres(ctx context.Context, sdb *sql.DB, specs []whereSpec, excluded
 	defer func() { _ = conn.Close() }()
 	set := whereSet{}
 	checked := map[string]bool{}
+	seen := map[[2]string]bool{}
 	for _, sp := range specs {
 		name, err := resolveBaseTable(ctx, conn, sp.db, sp.table, whereLabel, checked)
 		if err != nil {
 			return nil, err
 		}
+		schema, err := catalogSchema(ctx, conn, sp.db)
+		if err != nil {
+			return nil, err
+		}
 		spec := sp.db + "." + name
+		key := [2]string{schema, name}
 		switch {
-		case set[sp.db][name] != "":
+		case seen[key]:
 			return nil, fmt.Errorf("%s %q: the table is given more than once", whereLabel, spec)
 		case excluded.has(sp.db, name):
 			return nil, whereConflict(spec, excludeLabel)
 		case noData.has(sp.db, name):
 			return nil, whereConflict(spec, noDataLabel)
 		}
+		seen[key] = true
 		if err := checkCondition(ctx, conn, sp.db, name, sp.cond); err != nil {
 			return nil, err
 		}
@@ -123,6 +130,14 @@ func resolveWheres(ctx context.Context, sdb *sql.DB, specs []whereSpec, excluded
 		set[sp.db][name] = sp.cond
 	}
 	return set, nil
+}
+
+// catalogSchema returns the name of the database as the catalog spells it, so
+// that two spellings of one database (on a server that folds case) are found.
+func catalogSchema(ctx context.Context, conn *sql.Conn, db string) (string, error) {
+	var name string
+	err := conn.QueryRowContext(ctx, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", db).Scan(&name)
+	return name, err
 }
 
 // checkCondition runs the condition against the table without reading a row.

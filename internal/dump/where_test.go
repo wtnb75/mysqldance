@@ -134,12 +134,18 @@ func TestWhereWithSQLiteAndPostgres(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		var data string
-		for fname, text := range readFiles(t, dir) {
-			if strings.Contains(fname, "t") && strings.Contains(text, "'c'") {
-				data += text
+		for _, text := range readFiles(t, dir) {
+			data += text
+		}
+		// The three rows are there once each, and none of the others is.
+		bad := false
+		for i, v := range "abcdefghijkl" {
+			n := strings.Count(data, "'"+string(v)+"'")
+			if (i < 3 && n != 1) || (i >= 3 && n != 0) {
+				bad = true
 			}
 		}
-		if !strings.Contains(data, "'c'") || strings.Contains(data, "'d'") {
+		if bad {
 			t.Errorf("%s: rows not limited to 3:\n%s", name, data)
 		}
 	}

@@ -547,6 +547,11 @@ The snapshot transaction does not cover tables of non-transactional engines (MyI
 
 `--no-data-table DB.TABLE` is for a table whose definition the restore side needs but whose rows are not wanted. Its schema (`CREATE TABLE`), triggers, and the views and foreign keys that refer to it are output as for any table; only the rows are left out. The data file is written with the content of a table with no rows, and no `SELECT` is run for the table. Without the flag the output is byte for byte what it was.
 
+- **The data file is replaced.** The data file is still output, so the file of an earlier dump is overwritten with the empty content, not deleted as a stale file.
+- **The lock decision still counts it**, as for `--exclude-table`: a table that is not InnoDB takes the global read lock even if its rows are not read, so that the schema is read in the same snapshot.
+- **Masking.** A `--mask-rules` rule for the table is an error before anything is written (no row is output, so the rule would do nothing), and `--strict-columns` does not list its columns.
+- **The log.** The `table dumped` record of such a table has `rows=0` and an extra `data=skipped` attribute; the record of a table that was read has no `data` attribute.
+
 ### Limiting rows
 
 `--where DB.TABLE=CONDITION` makes the dump read only some rows of a table, for example to leave out internal accounts or to keep only the latest rows of a log table:
@@ -562,11 +567,6 @@ mysqldance --where "shop.logs=created_at >= '2026-01-01'" --where "shop.users=id
 - It works with every `--target` (`mysql`, `sqlite` and `postgres`): the rows are chosen when they are read from MySQL.
 - Masking (`--mask-rules`, `@mask:` tags) is applied to the rows that remain.
 - Without `--where` the output is byte for byte what it was.
-
-- **The data file is replaced.** The data file is still output, so the file of an earlier dump is overwritten with the empty content, not deleted as a stale file.
-- **The lock decision still counts it**, as for `--exclude-table`: a table that is not InnoDB takes the global read lock even if its rows are not read, so that the schema is read in the same snapshot.
-- **Masking.** A `--mask-rules` rule for the table is an error before anything is written (no row is output, so the rule would do nothing), and `--strict-columns` does not list its columns.
-- **The log.** The `table dumped` record of such a table has `rows=0` and an extra `data=skipped` attribute; the record of a table that was read has no `data` attribute.
 
 ### Masking rows
 
