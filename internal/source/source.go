@@ -49,6 +49,12 @@ type TableInfo struct {
 	// as for any table, but the caller must not read its rows (EachRow is for
 	// the others).
 	NoData bool
+	// Limit, when above 0, reads only the first Limit rows of a table that has a
+	// key and is read in the key's order (the server cuts the result). A table
+	// without a key, or one whose key is transformed (Reorder), is sorted by the
+	// reader after a full read, so Limit does not apply to it. Tables does not
+	// fill it; a preview (B-192) sets it.
+	Limit int
 }
 
 // Snapshot is a read-only consistent snapshot, held on a pinned connection
