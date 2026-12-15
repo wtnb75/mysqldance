@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -70,7 +71,11 @@ func (s *Snapshot) rowsQuery(t TableInfo) (string, error) {
 			return "", err
 		}
 	}
-	return "SELECT " + selectList(t.Columns) + " FROM " + s.qualified(t.Name) + orderBy, nil
+	limit := ""
+	if t.Limit > 0 && orderBy != "" {
+		limit = " LIMIT " + strconv.Itoa(t.Limit)
+	}
+	return "SELECT " + selectList(t.Columns) + " FROM " + s.qualified(t.Name) + orderBy + limit, nil
 }
 
 // rowScanner is what eachRowOf reads rows from: a *sql.Rows, or a fake in tests.

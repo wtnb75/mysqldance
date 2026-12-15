@@ -619,6 +619,29 @@ A key is `DB.TABLE.COLUMN`: the database is the part before the first dot, the c
 - **`quasi`** (`quasi: true`, a boolean) marks a column as part of the quasi-identifier that `scan-k` measures (see "Measuring k-anonymity"). It can be written together with `use`, or alone: a rule that has only `quasi: true` (no `use`, no `paths`) is allowed, and a dump does nothing for it. It does not count as a decision for `--strict-columns`. `quasi` cannot be combined with `paths` or written inside a path rule, and `quasi: false` is the same as not writing it (alone it is the error "use is required"). A column that does not exist, is generated, or is in a view or an excluded table is an error, as for any rule, and so is `quasi` on a `DB.TABLE.*` rule.
 - **Logs and errors** never show a value of a row: they name the table, the column and the rule.
 
+### Previewing what the rules do
+
+`mysqldance mask-preview --mask-rules FILE --table DB.TABLE [flags]` reads the first rows of a table and shows, for each column that has a rule, the value before the rule and the value after it, so that you can check a rule file against real data before a dump. It writes no file (there is no `-o`) and touches no output directory.
+
+**It shows the values that the rules hide.** The "before" column is the value as it is in the server, unmasked. It appears on your screen, and it can stay in the history of your shell, in a terminal's scrollback and in the log of whatever records the session. For that reason the command refuses to write to anything that is not a terminal (a redirect, a pipe) and exits with status 2 without reading the server; `--yes` lifts the refusal when you mean it, and then the values go wherever the output goes. Run it only where the person at the screen may see the data.
+
+```sh
+mysqldance mask-preview --mask-rules rules.yaml --salt-file salt --table shop.users --rows 3
+```
+
+| Flag | Description |
+| --- | --- |
+| `-h`, `-P`, `-u`, `--socket`, `--password-file`, `--defaults-file`, `--ssl-mode`, `--ssl-ca`, `--tls-min-version`, `--tls-legacy-ciphers`, `--log-level`, `--log-format` | As for the dump (the password is also read from `MYSQL_PWD` and `--defaults-file`) |
+| `--mask-rules FILE` | The rule file (required). The rules are checked against the databases as for a dump (the databases of the tables, and of every rule of the file) |
+| `--salt-file FILE` | The salt, as for the dump (else `MYSQLDANCE_SALT`). A transform that needs a salt fails without one; the same salt gives the values of the dump |
+| `--table DB.TABLE` | The table to show (required, repeatable). A table that does not exist or is a view, and a table that no rule changes a value of (it has no rule, or only `keep` or `quasi`), is an error, not an empty answer |
+| `--rows N` | How many rows of each table to show (default 5, at least 1). A table with fewer rows shows the rows it has; one with none says `no rows` |
+| `--yes` | Write to something that is not a terminal |
+
+The rows are the first ones in the order of the table's key as the server reads it (a table without a key is sorted by the text of its rows, as for the dump). A key that a rule changes is not reordered here: the dump sorts by the new key, so the rows shown are those of the original key order, with the values the dump writes for them. The transforms are the ones of the dump, applied to the same rows: an "after" value is the one in the file of a dump with the same rules and salt. A row a rule cannot handle (a `when` that does not hold for the type, a value that is not valid for the transform) stops the command with the error of the dump, which names the table, the column and the rule, never a value.
+
+The output is one block per row: a line `# DB.TABLE row N`, then a line per column that has a rule, `DB.TABLE.COLUMN`, the value before and the value after, separated by a tab. A value is written as the literal a dump writes (`'text'`, `NULL`, `X'..'`). A control character in a value (a tab, a newline, an escape sequence) is written as `\t`, `\n`, `\x1b`, so a value cannot move the cursor or change the terminal. Logs go to standard error. Exit status: 0 shown; 2 not run (a wrong flag, a refused output, a rule or table that is wrong, a failed read).
+
 ### Measuring k-anonymity
 
 `mysqldance scan-k --mask-rules FILE [flags] DB [DB...]` measures how well the rows hide among each other. For each table that has at least one column marked `quasi: true` in the rule file, all its marked columns together are the quasi-identifier, and the command counts how many rows share each combination of their values (k is the size of the group a row is in). It prints counts only, never a value, and writes no file (there is no `-o`). It runs in the same kind of snapshot as a dump, on the values in the server, before any masking; measuring the masked files is not supported yet.

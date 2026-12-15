@@ -208,3 +208,21 @@ func TestRowsQueryHasNoOrderByWhenTheKeyIsTransformed(t *testing.T) {
 		t.Errorf("without Reorder: query = %q, %v", q, err)
 	}
 }
+
+// A table with a Limit and a key is read with LIMIT after the ORDER BY, so a
+// preview does not make the server send the whole table. A table without a key
+// is sorted by the reader, so it gets no LIMIT.
+func TestRowsQueryLimit(t *testing.T) {
+	s := &Snapshot{name: "db"}
+	ti := reorderTable(nil)
+	ti.Reorder = nil
+	ti.Limit = 3
+	q, err := s.rowsQuery(ti)
+	if err != nil || !strings.HasSuffix(q, "ORDER BY CAST(`id` AS BINARY), `n` LIMIT 3") {
+		t.Errorf("query = %q, %v", q, err)
+	}
+	ti.OrderBy, ti.OrderByTypes = nil, nil
+	if q, err = s.rowsQuery(ti); err != nil || strings.Contains(q, "LIMIT") {
+		t.Errorf("without a key: query = %q, %v", q, err)
+	}
+}
