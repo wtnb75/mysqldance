@@ -154,6 +154,17 @@ func ColumnNames(createTable string) ([]string, error) {
 	return names, nil
 }
 
+// Definition takes a SHOW CREATE TABLE statement apart: the top-level items of
+// the definition list (columns, keys, constraints, as written) and the table
+// options after the closing parenthesis, up to the end of that line.
+func Definition(createTable string) (items []string, options string, err error) {
+	items, start, end, ok := createParts(createTable)
+	if !ok {
+		return nil, "", fmt.Errorf("cannot parse CREATE TABLE statement")
+	}
+	return items, createTable[start:end], nil
+}
+
 // StripDefiner removes the DEFINER=`u`@`h` clause and one following space.
 func StripDefiner(createView string) string {
 	return definerClause.ReplaceAllString(createView, "$1")
