@@ -177,7 +177,11 @@ func findColumn(cat mask.Catalog, key mask.Key) (string, *mask.CatalogTable, *ma
 }
 
 // trimEOL removes the line end: a newline, and the carriage return before it.
+// A carriage return with no newline after it is part of the value.
 func trimEOL(b []byte) []byte {
+	if !bytes.HasSuffix(b, []byte("\n")) {
+		return b
+	}
 	b = bytes.TrimSuffix(b, []byte("\n"))
 	return bytes.TrimSuffix(b, []byte("\r"))
 }
@@ -199,30 +203,37 @@ func parseValue(col mask.CatalogColumn, text []byte) ([]byte, error) {
 	bad := func(what string) error { return fmt.Errorf("the value is not %s", what) }
 	switch typeName {
 	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
+		// The server delivers an integer in its canonical form ("+5" and "007"
+		// are 5 and 7), so the text is written back that way.
 		bits := intBits[typeName]
 		if unsigned {
-			if _, err := strconv.ParseUint(string(text), 10, bits); err != nil {
+			n, err := strconv.ParseUint(strings.TrimPrefix(string(text), "+"), 10, bits)
+			if err != nil {
 				return nil, bad("an unsigned integer that fits the column type")
 			}
-		} else if _, err := strconv.ParseInt(string(text), 10, bits); err != nil {
-			return nil, bad("an integer that fits the column type")
-		}
-		// 24 bits is not a width of ParseInt: MEDIUMINT is checked as 32 above, so
-		// its own range is checked here.
-		if typeName == "MEDIUMINT" {
-			n, _ := strconv.ParseInt(string(text), 10, 64)
-			if (unsigned && n > 1<<24-1) || (!unsigned && (n < -(1<<23) || n > 1<<23-1)) {
+			text = []byte(strconv.FormatUint(n, 10))
+		} else {
+			n, err := strconv.ParseInt(string(text), 10, bits)
+			if err != nil {
 				return nil, bad("an integer that fits the column type")
 			}
+			text = []byte(strconv.FormatInt(n, 10))
 		}
 	case "YEAR":
-		if _, err := strconv.ParseUint(string(text), 10, 16); err != nil {
+		n, err := strconv.ParseUint(string(text), 10, 16)
+		if err != nil {
 			return nil, bad("a year")
 		}
+		text = []byte(strconv.FormatUint(n, 10))
 	case "DECIMAL", "NUMERIC":
 		if !decimalText.Match(text) {
 			return nil, bad("a decimal number")
 		}
+		canon, ok := canonicalDecimal(string(text), col.ColumnType)
+		if !ok {
+			return nil, bad("a decimal number that fits the precision and scale of the column")
+		}
+		text = []byte(canon)
 	case "DOUBLE":
 		if d, err := strconv.ParseFloat(string(text), 64); err != nil || math.IsNaN(d) || math.IsInf(d, 0) {
 			return nil, bad("a finite number")
@@ -263,6 +274,54 @@ func parseValue(col mask.CatalogColumn, text []byte) ([]byte, error) {
 		}
 	}
 	return text, nil
+}
+
+// canonicalDecimal writes a decimal as the server delivers it for a column of
+// the type columnType ("decimal(10,2)"): no leading zeros, no sign on a zero,
+// and exactly as many fraction digits as the scale. A value with more fraction
+// digits than the scale, or more digits than the precision, does not fit. A
+// columnType without precision and scale is the default decimal(10,0).
+func canonicalDecimal(text, columnType string) (string, bool) {
+	precision, scale := 10, 0
+	lower := strings.ToLower(columnType)
+	if i := strings.Index(lower, "("); i >= 0 {
+		if j := strings.Index(lower[i:], ")"); j > 0 {
+			parts := strings.Split(lower[i+1:i+j], ",")
+			if p, err := strconv.Atoi(strings.TrimSpace(parts[0])); err == nil {
+				precision = p
+				scale = 0
+				if len(parts) == 2 {
+					sc, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+					if err != nil {
+						return "", false
+					}
+					scale = sc
+				}
+			}
+		}
+	}
+	neg := strings.HasPrefix(text, "-")
+	text = strings.TrimPrefix(text, "-")
+	intPart, frac, _ := strings.Cut(text, ".")
+	if len(frac) > scale {
+		return "", false
+	}
+	frac += strings.Repeat("0", scale-len(frac))
+	intPart = strings.TrimLeft(intPart, "0")
+	if len(intPart) > precision-scale {
+		return "", false
+	}
+	if intPart == "" {
+		intPart = "0"
+	}
+	out := intPart
+	if scale > 0 {
+		out += "." + frac
+	}
+	if neg && strings.Trim(out, "0.") != "" {
+		out = "-" + out
+	}
+	return out, true
 }
 
 // render writes a value on one line: a NULL as NULL, and a newline, a carriage

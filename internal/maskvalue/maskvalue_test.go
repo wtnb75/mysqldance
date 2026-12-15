@@ -149,7 +149,7 @@ func TestParseValueByType(t *testing.T) {
 		{"INT", "-5", true}, {"INT", "2147483648", false}, {"UNSIGNED INT", "4294967295", true},
 		{"MEDIUMINT", "8388608", false}, {"UNSIGNED MEDIUMINT", "16777215", true}, {"UNSIGNED MEDIUMINT", "16777216", false},
 		{"BIGINT", "9223372036854775807", true}, {"UNSIGNED BIGINT", "18446744073709551615", true},
-		{"DECIMAL", "-12.50", true}, {"DECIMAL", "1e3", false}, {"DECIMAL", "", false},
+		{"DECIMAL", "-12", true}, {"DECIMAL", "1e3", false}, {"DECIMAL", "", false},
 		{"DOUBLE", "1e3", true}, {"DOUBLE", "NaN", false}, {"FLOAT", "0.1", true}, {"FLOAT", "1e50", false},
 		{"YEAR", "2024", true}, {"YEAR", "x", false},
 		{"JSON", `{"a":1}`, true}, {"JSON", `{`, false},
@@ -159,6 +159,32 @@ func TestParseValueByType(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("%s %q: err = %v, want ok = %v", tc.typ, tc.in, err, tc.ok)
 		}
+	}
+	// The text is the bytes the server delivers, in their canonical form.
+	for _, tc := range []struct{ typ, colType, in, want string }{
+		{"INT", "int", "+5", "5"}, {"INT", "int", "007", "7"}, {"INT", "int", "-0", "0"},
+		{"UNSIGNED BIGINT", "bigint unsigned", "+0012", "12"}, {"YEAR", "year", "02024", "2024"},
+		{"DECIMAL", "decimal(10,2)", "1.5", "1.50"}, {"DECIMAL", "decimal(10,2)", "-012.50", "-12.50"},
+		{"DECIMAL", "decimal(10,2)", "-0.00", "0.00"}, {"DECIMAL", "decimal(10,2)", "7", "7.00"},
+		{"DECIMAL", "decimal(5)", "00042", "42"}, {"DECIMAL", "decimal", "5", "5"},
+	} {
+		got, err := parseValue(mask.CatalogColumn{TypeName: tc.typ, ColumnType: tc.colType}, []byte(tc.in))
+		if err != nil || string(got) != tc.want {
+			t.Errorf("%s %q = %q, %v; want %q", tc.colType, tc.in, got, err, tc.want)
+		}
+	}
+	for _, tc := range []struct{ colType, in string }{
+		{"decimal(10,2)", "1.234"}, {"decimal(5,2)", "1234.5"}, {"decimal(5,2)", "1000"}, {"decimal(5)", "123456"},
+	} {
+		if _, err := parseValue(mask.CatalogColumn{TypeName: "DECIMAL", ColumnType: tc.colType}, []byte(tc.in)); err == nil {
+			t.Errorf("%s %q: no error", tc.colType, tc.in)
+		}
+	}
+	if got := trimEOL([]byte("a\r")); string(got) != "a\r" {
+		t.Errorf("a carriage return with no newline = %q", got)
+	}
+	if got := trimEOL([]byte("a\r\n")); string(got) != "a" {
+		t.Errorf("CRLF = %q", got)
 	}
 	if got, err := parseValue(mask.CatalogColumn{TypeName: "FLOAT"}, []byte("0.1")); err != nil || string(got) != "0.1" {
 		t.Errorf("FLOAT 0.1 = %q, %v", got, err)

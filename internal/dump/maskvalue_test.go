@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -90,8 +91,11 @@ func TestMaskValueMatchesTheDump(t *testing.T) {
 				t.Fatalf("got %d lines, want %d: %q", len(got), len(emails), got)
 			}
 			for i, m := range got {
-				if m == emails[i] || !strings.Contains(dumped, "'"+m+"'") {
-					t.Errorf("line %d: %q is not the dump's value of %q", i+1, m, emails[i])
+				// The record of the row with this id holds the value: the email is the
+				// second field, after the id.
+				rec := dumpRecord(dumped, i+1)
+				if m == emails[i] || !strings.Contains(rec, ",'"+m+"',") {
+					t.Errorf("line %d: %q is not the dump's value of %q (record %q)", i+1, m, emails[i], rec)
 				}
 				if strings.Contains(dumped, emails[i]) {
 					t.Errorf("the dump holds %q", emails[i])
@@ -112,6 +116,29 @@ func TestMaskValueMatchesTheDump(t *testing.T) {
 	}
 }
 
+// dumpRecord returns the record of the row with the given id (the first column)
+// from the text of the dump: one record per line, starting with "(id,".
+func dumpRecord(dumped string, id int) string {
+	prefix := "(" + strconv.Itoa(id) + ","
+	for _, line := range strings.Split(dumped, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	return ""
+}
+
+// skipOrFail skips a check that needs a privilege the server of the test does
+// not give, but fails it in CI (CI is set), where a skipped check would hide a
+// missing acceptance test.
+func skipOrFail(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
 // mask-value reads the catalog and nothing else: no statement of the run reads
 // the rows of the table (B-200).
 func TestMaskValueReadsNoRow(t *testing.T) {
@@ -124,17 +151,17 @@ func TestMaskValueReadsNoRow(t *testing.T) {
 	ctx := context.Background()
 	var oldOutput string
 	if err := e.admin.QueryRowContext(ctx, "SELECT @@GLOBAL.log_output").Scan(&oldOutput); err != nil {
-		t.Skipf("the general log cannot be read here: %v", err)
+		skipOrFail(t, "the general log cannot be read here: %v", err)
 	}
 	if _, err := e.admin.ExecContext(ctx, "SET GLOBAL log_output = 'TABLE'"); err != nil {
-		t.Skipf("the general log cannot be sent to a table here: %v", err)
+		skipOrFail(t, "the general log cannot be sent to a table here: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = e.admin.ExecContext(ctx, "SET GLOBAL general_log = 'OFF'")
 		_, _ = e.admin.ExecContext(ctx, "SET GLOBAL log_output = '"+oldOutput+"'")
 	})
 	if _, err := e.admin.ExecContext(ctx, "SET GLOBAL general_log = 'ON'"); err != nil {
-		t.Skipf("the general log cannot be turned on here: %v", err)
+		skipOrFail(t, "the general log cannot be turned on here: %v", err)
 	}
 	if _, err := maskValueOf(t, e, rules, &salt, db+".users.email", emails); err != nil {
 		t.Fatal(err)
@@ -144,12 +171,14 @@ func TestMaskValueReadsNoRow(t *testing.T) {
 	}
 	rows, err := e.admin.QueryContext(ctx, "SELECT CONVERT(argument USING utf8mb4) FROM mysql.general_log WHERE command_type = 'Query'")
 	if err != nil {
-		t.Skipf("mysql.general_log cannot be read here: %v", err)
+		skipOrFail(t, "mysql.general_log cannot be read here: %v", err)
 	}
 	defer func() { _ = rows.Close() }()
-	// A statement that reads the rows of the table: SELECT ... FROM `db`.`users` (or
-	// users alone, with the database selected), which is not the catalog's.
-	fromTable := regexp.MustCompile("(?is)^\\s*select\\b.*\\bfrom\\s+(`?" + regexp.QuoteMeta(db) + "`?\\.)?`?users`?(\\s|$)")
+	// A statement that reads the rows of the table, in any shape: FROM or JOIN
+	// followed by `db`.`users` (or users alone, with the database
+	// selected), in a subquery too. The catalog's statements name the table in a
+	// string, not as a table.
+	fromTable := regexp.MustCompile("(?is)\\b(from|join)\\s+(`?" + regexp.QuoteMeta(db) + "`?\\.)?`?users`?(\\s|$|,|\\))")
 	seen := 0
 	for rows.Next() {
 		var stmt string
