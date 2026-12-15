@@ -50,7 +50,7 @@ func TestScanDumpDirReportsLikeADatabase(t *testing.T) {
 	}
 }
 
-// A value that the rules do not cover is found in the dump, and --check fails.
+// A value found in the files fails --check, also in a column that a rule covers.
 func TestScanDumpDirCheckFailsOnAValueLeft(t *testing.T) {
 	dir := writeScanDump(t)
 	rules := writeFile(t, "rules.yml", "version: 1\nrules:\n  shop.users.mail:\n    use: nullify\n", 0o600)
@@ -63,8 +63,8 @@ func TestScanDumpDirCheckFailsOnAValueLeft(t *testing.T) {
 		t.Errorf("report: %s", out.String())
 	}
 	covered := writeFile(t, "rules.yml", "version: 1\nrules:\n  shop.users.mail:\n    use: nullify\n  shop.users.memo:\n    use: nullify\n", 0o600)
-	if code := runScan([]string{"--dump-dir", dir, "--mask-rules", covered, "--check"}, noEnv, io.Discard, io.Discard); code != scanOK {
-		t.Errorf("covered: exit %d, want %d", code, scanOK)
+	if code := runScan([]string{"--dump-dir", dir, "--mask-rules", covered, "--check"}, noEnv, io.Discard, io.Discard); code != scanUnmasked {
+		t.Errorf("covered but still in the files: exit %d, want %d", code, scanUnmasked)
 	}
 }
 

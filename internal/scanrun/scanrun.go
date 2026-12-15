@@ -416,7 +416,10 @@ func Execute(ctx context.Context, opt Options) (findings []Finding, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if cov != nil {
+	// With the files of a dump, a value found is a value left, whatever the rules
+	// cover: the files may come from other rules or a transform that did not
+	// work, so no finding is marked Masked (B-193).
+	if cov != nil && opt.DumpDir == "" {
 		Mark(findings, cov)
 	}
 	if opt.SuggestPath != "" {
