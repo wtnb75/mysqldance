@@ -211,7 +211,11 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 	byColumn := r.columnRules(cat)
 	for _, e := range r.Entries {
 		bad := func(format string, args ...any) {
-			errs = append(errs, fmt.Errorf("rule %s (line %d): %s", e.Spec, e.Line, fmt.Sprintf(format, args...)))
+			where := fmt.Sprintf("rule %s (line %d)", e.Spec, e.Line)
+			if e.Tag {
+				where = fmt.Sprintf("@mask tag of column %s", e.Spec)
+			}
+			errs = append(errs, fmt.Errorf("%s: %s", where, fmt.Sprintf(format, args...)))
 		}
 		if e.Key.Table == Wildcard {
 			bad("the table part cannot be %q: only the column part may be (DB.TABLE.%s)", Wildcard, Wildcard)

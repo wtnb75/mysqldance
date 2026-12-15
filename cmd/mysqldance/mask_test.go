@@ -115,11 +115,20 @@ func TestLogRunError(t *testing.T) {
 	}
 }
 
-func TestParseArgsSaltFileNeedsRules(t *testing.T) {
+// Without rules a salt is for the @mask: tags of column comments (B-194): the
+// flag is accepted, and Run refuses it when no tag uses it.
+func TestParseArgsSaltFileWithoutRulesIsForTags(t *testing.T) {
 	salt := writeFile(t, "salt", "0123456789abcdef\n", 0o600)
-	_, err := parseArgs([]string{"--salt-file", salt, "-o", "out", "d"}, noEnv)
-	if !errors.Is(err, errUsage) {
-		t.Fatalf("err = %v, want a usage error", err)
+	cfg, err := parseArgs([]string{"--salt-file", salt, "-o", "out", "d"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaskSalt == nil || !cfg.MaskSaltGiven || cfg.Mask != nil {
+		t.Errorf("salt = %v, given = %v, mask = %v", cfg.MaskSalt, cfg.MaskSaltGiven, cfg.Mask)
+	}
+	short := writeFile(t, "short", "tooshort\n", 0o600)
+	if _, err := parseArgs([]string{"--salt-file", short, "-o", "out", "d"}, noEnv); err == nil || !strings.Contains(err.Error(), "at least 16 bytes") {
+		t.Errorf("a short salt file: err = %v", err)
 	}
 }
 

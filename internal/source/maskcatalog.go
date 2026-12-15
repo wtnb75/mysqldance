@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"mysqldance/internal/mask"
 )
@@ -73,4 +74,37 @@ func CatalogTables(objects []Object) []mask.CatalogTable {
 		out[i] = t
 	}
 	return out
+}
+
+// MaskTags reads, for each of dbs, the columns whose COMMENT holds a masking tag
+// (mask.TagPrefix, B-194), in the order of the databases, then of the tables and
+// the columns' positions. The server may match case-insensitively, so the tag is
+// searched again in the text. It reads the catalog only.
+func (s *Snapshot) MaskTags(ctx context.Context, dbs []string) (_ []mask.ColumnTag, err error) {
+	defer func() { err = s.hint(err) }()
+	var out []mask.ColumnTag
+	for _, db := range dbs {
+		rows, err := s.conn.QueryContext(ctx, "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS"+
+			" WHERE TABLE_SCHEMA = ? AND COLUMN_COMMENT LIKE ? ORDER BY TABLE_NAME, ORDINAL_POSITION", db, "%"+mask.TagPrefix+"%")
+		if err != nil {
+			return nil, fmt.Errorf("database %q: %w", db, err)
+		}
+		for rows.Next() {
+			var t mask.ColumnTag
+			t.DB = db
+			if err := rows.Scan(&t.Table, &t.Column, &t.Comment); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("database %q: %w", db, err)
+			}
+			if strings.Contains(t.Comment, mask.TagPrefix) {
+				out = append(out, t)
+			}
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("database %q: %w", db, err)
+		}
+	}
+	return out, nil
 }

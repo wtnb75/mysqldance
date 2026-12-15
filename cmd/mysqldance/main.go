@@ -457,7 +457,8 @@ only as the first argument.
       --salt-file FILE       file holding the salt for the transforms that need
                              one (hash_keep_shape; at least 16 bytes; group and others must not
                              be able to read or write it), else MYSQLDANCE_SALT.
-                             Needs --mask-rules. Checked whenever it is given
+                             Without --mask-rules it is for the @mask: tags of
+                             column comments. Checked whenever it is given
       --git-commit           after the dump is in place, record it as the day's
                              generation (UTC): the branch daily/YYYY-MM-DD of
                              the git repository in the output directory, which
@@ -640,10 +641,6 @@ only as the first argument.
 		return usage("--archive tar cannot be combined with --compress gzip")
 	case archive == archiveTar && summaryOn:
 		return usage("--archive tar cannot be combined with --summary")
-	case saltFile != "" && maskRules == "":
-		// A salt with no rules would be read and dropped, and the run would
-		// look masked when nothing was.
-		return usage("--salt-file needs --mask-rules")
 	case strictColumns && maskRules == "":
 		// Without rules every column would be undecided; asking for the check
 		// with nothing to check is a mistake, not a request to refuse the dump.
@@ -840,7 +837,21 @@ only as the first argument.
 			}
 			opt.MaskSalt = &salt
 		}
+	} else if saltFile != "" || getenv(mask.SaltEnv) != "" {
+		// Without rules the salt is for the masking tags of column COMMENTs
+		// (B-194), which Run finds in the database. A salt that is only in the
+		// environment may be set for every run of a machine, so a bad one is not
+		// an error: it is as if there was none. A --salt-file is asked for, and
+		// Run refuses it when nothing uses it.
+		salt, err := mask.LoadSalt(saltFile, getenv)
+		switch {
+		case err == nil:
+			opt.MaskSalt = &salt
+		case saltFile != "":
+			return dump.Options{}, fmt.Errorf("salt: %w", err)
+		}
 	}
+	opt.MaskSaltGiven = saltFile != ""
 	if summaryOn {
 		*sum = summaryConfig{enabled: true, format: summaryFormat}
 	}
