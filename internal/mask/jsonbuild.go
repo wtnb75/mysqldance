@@ -110,7 +110,7 @@ func buildPathLeaf(pr PathRule, col CatalogColumn, reg *Registry, salt *Salt, si
 	if err != nil {
 		return nil, err
 	}
-	return &pathLeaf{fn: fn}, nil
+	return &pathLeaf{fn: fn, keyed: t.NeedsSalt}, nil
 }
 
 func leafTransformNames(reg *Registry) []string {

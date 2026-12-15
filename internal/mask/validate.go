@@ -297,10 +297,8 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 				continue
 			}
 			plan.add(dbName, tbl.Name, columnOf(tableColumns(tbl), col.Name), e.Spec, "", fn, leaves)
-			for _, pr := range e.Rule.Paths {
-				if pt, ok := reg.Lookup(pr.Rule.Use); ok && pt.NeedsSalt {
-					plan.keyed = true
-				}
+			for _, l := range leaves {
+				plan.keyed = plan.keyed || l.keyed
 			}
 			continue
 		}

@@ -423,7 +423,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 		}
 	}
 	if opt.MaskContext != "" && !opt.maskPlan.UsesKey() {
-		opt.Log.Warn("--mask-context has no effect: no rule or masking tag uses the salt (nothing is derived from the context name)")
+		opt.Log.Warn("--mask-context does not change any value: no rule or masking tag uses the salt (only the salt fingerprint in the masked-output marker depends on it)")
 	}
 	if opt.MaskSaltGiven && opt.Mask == nil {
 		return errors.New("--salt-file needs --mask-rules or a masking tag (@mask:) in a column COMMENT")

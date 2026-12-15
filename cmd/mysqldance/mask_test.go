@@ -205,5 +205,9 @@ func TestParseArgsMaskContext(t *testing.T) {
 		if _, err := parseArgs([]string{"--mask-rules", rules, "--salt-file", salt, "--mask-context=" + bad, "-o", "out", "d"}, noEnv); err == nil || !strings.Contains(err.Error(), "--mask-context") {
 			t.Errorf("name %q: err = %v", bad, err)
 		}
+		// A bad name alone (no rules, no salt) is refused too.
+		if _, err := parseArgs([]string{"--mask-context=" + bad, "-o", "out", "d"}, noEnv); err == nil || !strings.Contains(err.Error(), "--mask-context") {
+			t.Errorf("name %q alone: err = %v", bad, err)
+		}
 	}
 }

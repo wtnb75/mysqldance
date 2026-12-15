@@ -227,6 +227,8 @@ type pathLeaf struct {
 	// the path found a value to transform.
 	path, use string
 	hits      atomic.Int64
+	// keyed is set when the transform of the path takes a key from the salt.
+	keyed bool
 }
 
 func (n *pathNode) child(step pathStep, path string) *pathNode {
