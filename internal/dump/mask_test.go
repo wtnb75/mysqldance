@@ -653,6 +653,107 @@ func TestMaskDumpShiftNumber(t *testing.T) {
 	}
 }
 
+// generalize_date, bucket and keep_prefix in a dump (B-198): the files restore, the
+// values are cut as the rules say, a collision on a UNIQUE index stops the dump
+// (with every --jobs, without a value in the error), and a parent and child column
+// with the same rule keep their foreign key.
+func TestMaskDumpGeneralize(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE people (id INT PRIMARY KEY, born DATE NULL, seen DATETIME(3) NULL, age INT NULL, price DECIMAL(10,2) NULL, zip VARCHAR(20) NULL, plain INT NULL)",
+		"INSERT INTO people VALUES (1,'1990-05-17','2026-05-17 12:34:56.789',37,1234.56,'123-4567',1),(2,NULL,NULL,NULL,NULL,NULL,2),(3,'1985-12-31','2025-01-02 03:04:05.006',-1,-0.01,'987-6543',3)",
+		"CREATE TABLE codes (id INT PRIMARY KEY, code INT NOT NULL, UNIQUE KEY uq_code (code))",
+		"INSERT INTO codes VALUES (1,11),(2,19),(3,25)",
+		"CREATE TABLE pdates (d DATE NOT NULL PRIMARY KEY)",
+		"CREATE TABLE cdates (id INT PRIMARY KEY, d DATE NULL, KEY ix_d (d), CONSTRAINT fk_d FOREIGN KEY (d) REFERENCES pdates (d))",
+		"INSERT INTO pdates VALUES ('2026-05-17'),('2026-05-20'),('2026-06-01')",
+		"INSERT INTO cdates VALUES (1,'2026-05-17'),(2,'2026-05-20'),(3,NULL)",
+	)
+	plainBefore := queryRows(t, e, "SELECT id, plain FROM people ORDER BY id")
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(src string) *mask.Rules {
+		t.Helper()
+		rules, err := mask.Parse(fmt.Appendf(nil, "version: 1\nrules:\n"+src, db), mask.DefaultRegistry())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rules
+	}
+	run := func(jobs int, rules *mask.Rules, tgt writer.Writer, skip ...string) (string, error) {
+		dir := t.TempDir()
+		cfg := e.cfg
+		cfg.Jobs = jobs
+		var ex []string
+		for _, s := range skip {
+			ex = append(ex, db+"."+s)
+		}
+		opt := Options{Source: cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(io.Discard), Mask: rules, MaskSalt: &salt, Writer: tgt, ExcludeTables: ex}
+		return dir, Run(context.Background(), opt)
+	}
+	good := parse("  %[1]s.people.born:\n    use: generalize_date\n    unit: month\n  %[1]s.people.seen:\n    use: generalize_date\n    unit: day\n  %[1]s.people.age:\n    use: bucket\n    size: 10\n  %[1]s.people.price:\n    use: bucket\n    size: 0.5\n  %[1]s.people.zip:\n    use: keep_prefix\n    n: 3\n  %[1]s.pdates.d:\n    use: generalize_date\n    unit: month\n  %[1]s.cdates.d:\n    use: generalize_date\n    unit: month\n")
+	for name, mk := range map[string]func() writer.Writer{
+		"mysql":    func() writer.Writer { return writer.NewMySQL(datafile.Options{}) },
+		"sqlite":   func() writer.Writer { return writer.NewSQLite(datafile.Options{}) },
+		"postgres": func() writer.Writer { return writer.NewPostgres(datafile.Options{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir1, err := run(1, good, mk(), "codes")
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			dir2, err := run(2, good, mk(), "codes")
+			if err != nil {
+				t.Fatalf("Run --jobs 2: %v", err)
+			}
+			if !reflect.DeepEqual(readFiles(t, dir1), readFiles(t, dir2)) {
+				t.Error("--jobs 2 differs from --jobs 1")
+			}
+			for file, text := range readFiles(t, dir1) {
+				for _, raw := range []string{"1990-05-17", "12:34:56", "1234.56", "123-4567"} {
+					if strings.Contains(text, raw) {
+						t.Errorf("%s holds the raw value %q", file, raw)
+					}
+				}
+			}
+		})
+	}
+	dir, err := run(1, good, writer.NewMySQL(datafile.Options{}), "codes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.restore(t, dir)
+	if got := queryRows(t, e, "SELECT id, plain FROM people ORDER BY id"); !reflect.DeepEqual(got, plainBefore) {
+		t.Errorf("a column without a rule changed: %v, want %v", got, plainBefore)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM people WHERE (id=1 AND born='1990-05-01' AND seen='2026-05-17 00:00:00.000' AND age=30 AND price=1234.50 AND zip LIKE '123-%' AND zip<>'123-4567' AND CHAR_LENGTH(zip)=8) OR (id=2 AND born IS NULL AND seen IS NULL AND age IS NULL AND price IS NULL AND zip IS NULL) OR (id=3 AND born='1985-12-01' AND seen='2025-01-02 00:00:00.000' AND age=-10 AND price=-0.50 AND zip LIKE '987-%' AND CHAR_LENGTH(zip)=8)"); !reflect.DeepEqual(got, []string{"3"}) {
+		t.Errorf("a value was not cut as the rule says: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM cdates c JOIN pdates p ON p.d = c.d"); !reflect.DeepEqual(got, []string{"2"}) {
+		t.Errorf("the foreign key lost its parents: %v", got)
+	}
+
+	collide := parse("  %[1]s.codes.code:\n    use: bucket\n    size: 10\n")
+	for _, jobs := range []int{1, 2} {
+		_, err := run(jobs, collide, nil, "people", "pdates", "cdates")
+		if err == nil {
+			t.Fatalf("jobs %d: a collision did not stop the dump", jobs)
+		}
+		for _, want := range []string{db, "codes", `unique index "uq_code"`, "`code`"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("jobs %d: the error lacks %q:\n%v", jobs, want, err)
+			}
+		}
+	}
+	if _, err := run(1, parse("  %[1]s.pdates.d:\n    use: generalize_date\n    unit: month\n"), nil, "codes", "people"); err == nil {
+		t.Error("a parent column without the rule on its child was accepted")
+	}
+}
+
 // A rule per JSON path (B-169) changes only the values the paths reach: in the
 // files of every target, the same bytes come out of every run (twice, with one
 // reader and with two), the files hold no raw value of a path, and a restore

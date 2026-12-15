@@ -104,6 +104,24 @@ B-189 で、BLOB・BINARY を同じバイト長の決定的なバイト列に置
 - **見積もり**（外挿）: 4 KB の BLOB 1 列の表は 1 行あたり約 17.5 µs の追加。100 万行で約 17.5 秒、`--jobs` 4 で約 5 秒。`str_large` の基準（27.2 秒 / 100 万行）の約 1.6 倍で、目標（行サイズが同程度の表で、変換なしの 2 倍以内）の範囲。値が数 MB の表は時間の大半が変換になり、1 行あたり 4〜5 ms / MB。ダンプ全体の実測はしていない。
 - 速くする余地: 出力のブロックを SHA-256 の 1 回（HMAC の外側の鍵を省く）にすれば、ブロックごとの計算は減るはずだが、どれだけ速くなるかは計測していない。目標を満たしているので、B-189 では行わない。
 
+## B-198 の実測（`generalize_date`・`bucket`・`keep_prefix`）
+
+B-198 で、値の粒度を落とす 3 つの変換を実装し、`internal/maskbench` に `BenchmarkGeneralize`（`mask.DefaultRegistry()` の各 `Func`）を足した。同じ機材（linux/arm64、8 コア）、`-count=3` の中央値付近。
+
+| 変換と値 | ns/セル | B/op、allocs/op |
+| --- | --- | --- |
+| `generalize_date`（`DATE`、`month`） | 81 | 32、2 |
+| `generalize_date`（`DATETIME(3)`、`day`） | 114 | 48、2 |
+| `bucket`（`INT`、`size: 10`） | 1,420 | 608、31 |
+| `bucket`（`DECIMAL(10,2)`、`size: 0.5`） | 1,750 | 760、38 |
+| `keep_prefix`（8 文字、`n: 3`） | 201 | 16、2 |
+| `keep_prefix`（32 文字、`n: 3`） | 475 | 64、2 |
+
+- **日付は文字列の切り取りだけ**で、鍵も `math/big` も使わないので、1 セル 0.1 µs 前後。ダンプ全体の時間への影響はほぼない。
+- **`bucket` は `big.Rat` で厳密に計算する**ので約 1.4〜1.8 µs。`shift_number`（約 4.5 µs）の約 3 分の 1 で、HMAC がない分だけ軽い。値が `int64` に収まるときの整数演算にすれば速くなるが、目標（行サイズが同程度の表で、変換なしの 2 倍以内）を満たすので、B-198 では行わない。
+- **`keep_prefix` は `hash_keep_shape` と同じ HMAC の鍵の流れ**を、先頭 n 文字を除いた残りにだけ使う。32 文字で約 0.48 µs（`hash_keep_shape` の 32 B の ASCII は約 0.46 µs）。ダンプ全体の実測はしていない。
+- **設計の決定**: 3 つとも `BreaksKeys` と `UniqueChecked`（`hash_keep_shape` と同じ。`UNIQUE` の衝突は検査でエラー、外部キーの両側は同じ規則・引数のとき）。`paths` の中では使えない（`BuildLeaf` なし）。`bucket` は負の値を負の無限大の向きに切り捨てる（バケットの幅を全て `size` にそろえるため）。`keep_prefix` は値が `n` 文字以下のとき、残す部分が値の全体になって何も隠せないので、値の全体を置き換える。`generalize_date` の `unit` は `year` / `month` / `day` だけで、時刻の部分は常に `00:00:00`。
+
 ## 再現手順
 
 ```sh
@@ -118,6 +136,9 @@ go test ./internal/maskbench -run '^$' -bench 'ScanReplace' -benchmem -count=3
 
 # hash_bytes（B-189）
 go test ./internal/maskbench -run '^$' -bench 'HashBytes' -benchmem -count=3
+
+# generalize_date、bucket、keep_prefix（B-198）
+go test ./internal/maskbench -run '^$' -bench 'Generalize' -benchmem -count=3
 
 # JSON の並列の伸びと GC の関係
 go test ./internal/maskbench -run '^$' -bench 'Parallel/json' -benchmem -count=5
