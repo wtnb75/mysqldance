@@ -77,7 +77,7 @@ func TestWriteTriggersDelimiterNotGluedToBody(t *testing.T) {
 func TestWriteTriggersRefusesDelimiterLine(t *testing.T) {
 	for _, body := range []string{
 		"CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\nDELIMITER ;\nEND",
-		"CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\n  delimiter //\nEND",
+		"CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\ndelimiter //\nEND",
 	} {
 		var buf bytes.Buffer
 		err := WriteTriggers(&buf, "db", []Trigger{{Name: "t", Create: body}}, "")

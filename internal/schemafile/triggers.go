@@ -206,19 +206,6 @@ func writeDelimited(w io.Writer, db string, groups [][]string, mark string) erro
 	return err
 }
 
-// hasDelimiterLine reports whether a line of s starts with the client command
-// DELIMITER (in any case), which the client would run even inside a statement.
-func hasDelimiterLine(s string) bool {
-	const word = "DELIMITER"
-	for line := range strings.SplitSeq(s, "\n") {
-		line = strings.TrimLeft(line, " \t")
-		if len(line) >= len(word) && strings.EqualFold(line[:len(word)], word) {
-			return true
-		}
-	}
-	return false
-}
-
 // chooseDelimiter returns the first of "$$", "//", "##", "%%", "!!", "$$$", ...
 // that ends every statement unambiguously. The client cuts at the first
 // occurrence, so the delimiter must not appear inside a statement, nor be
