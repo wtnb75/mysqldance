@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,12 +35,13 @@ func writeDump(t *testing.T, files map[string]string) string {
 }
 
 func schemaFile(creates ...string) string {
-	s := schemaHead
+	var s strings.Builder
+	s.WriteString(schemaHead)
 	for _, c := range creates {
 		name := strings.SplitN(strings.SplitN(c, "`", 3)[1], "`", 2)[0]
-		s += "\nDROP TABLE IF EXISTS `" + name + "`;\n" + c + ";\n"
+		s.WriteString("\nDROP TABLE IF EXISTS `" + name + "`;\n" + c + ";\n")
 	}
-	return s
+	return s.String()
 }
 
 func dataFile(table, cols string, rows ...string) string {
@@ -244,9 +246,7 @@ func TestUnreadableInputIsAnErrorWithoutValues(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{"app.00-schema.sql": schemaFile(createUsers)}
-			for k, v := range c.files {
-				files[k] = v
-			}
+			maps.Copy(files, c.files)
 			if name == "no end" {
 				files["app.10-data.users.sql"] = strings.TrimSuffix(files["app.10-data.users.sql"], ";\n") + ",\n"
 			}
