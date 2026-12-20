@@ -87,3 +87,63 @@ func TestRunScanKExitCodes(t *testing.T) {
 		}
 	}
 }
+
+// B-197: scan-k --dump-dir measures the files of a dump (writeScanDump, a table
+// users with an id, a mail and a memo; the rows have different values).
+func TestScanKDumpDir(t *testing.T) {
+	dir := writeScanDump(t)
+	rules := writeFile(t, "rules.yaml", "version: 1\nrules:\n  shop.users.mail:\n    quasi: true\n", 0o600)
+	var out, errOut bytes.Buffer
+	if code := runScanK([]string{"--dump-dir", dir, "--mask-rules", rules, "--format", "json", "--k", "2"}, noEnv, &out, &errOut); code != scanKBelow {
+		t.Fatalf("exit %d, want %d\nstderr: %s", code, scanKBelow, errOut.String())
+	}
+	want := `{"database":"shop","table":"users","columns":["mail"],"rows":2,"groups":2,"min_k":1,` +
+		`"distribution":{"1":2,"2":0,"3":0,"4":0,"5":0,"6-9":0,"10-99":0,"100+":0},"below":2}` + "\n"
+	if out.String() != want {
+		t.Errorf("stdout = %s\nwant     %s", out.String(), want)
+	}
+	for _, v := range []string{"a@example.com", "call"} {
+		if strings.Contains(out.String()+errOut.String(), v) {
+			t.Errorf("the output holds the value %q", v)
+		}
+	}
+	var again, table bytes.Buffer
+	if code := runScanK([]string{"--dump-dir", dir, "--mask-rules", rules, "--format", "json", "--k", "2"}, noEnv, &again, io.Discard); code != scanKBelow || again.String() != out.String() {
+		t.Errorf("the report is not deterministic")
+	}
+	if code := runScanK([]string{"--dump-dir", dir, "--mask-rules", rules}, noEnv, &table, io.Discard); code != scanKOK || !strings.HasPrefix(table.String(), "DATABASE") || strings.Contains(table.String(), "a@example.com") {
+		t.Errorf("table: exit %d\n%s", code, table.String())
+	}
+	if code := runScanK([]string{"--dump-dir", dir, "--mask-rules", rules, "--k", "1"}, noEnv, io.Discard, io.Discard); code != scanKOK {
+		t.Errorf("--k 1: exit %d, want 0", code)
+	}
+}
+
+func TestScanKDumpDirRefusals(t *testing.T) {
+	dir := writeScanDump(t)
+	rules := writeFile(t, "rules.yaml", "version: 1\nrules:\n  shop.users.mail:\n    quasi: true\n", 0o600)
+	for _, extra := range [][]string{
+		{"shop"}, {"-h", "db.example"}, {"-u", "root"}, {"--socket", "/x"}, {"--password-file", "/x"},
+		{"--defaults-file", "/x"}, {"--ssl-mode", "disabled"}, {"--exclude-table", "shop.log"}, {"--no-lock"},
+	} {
+		args := append([]string{"--dump-dir", dir, "--mask-rules", rules}, extra...)
+		var errOut bytes.Buffer
+		if code := runScanK(args, noEnv, io.Discard, &errOut); code != scanKCannotRun {
+			t.Errorf("%v: exit %d, want 2", extra, code)
+		} else if !strings.Contains(errOut.String(), "--dump-dir") {
+			t.Errorf("%v: the message does not name --dump-dir: %s", extra, errOut.String())
+		}
+	}
+	for name, args := range map[string][]string{
+		"empty dir":     {"--dump-dir", "", "--mask-rules", rules},
+		"no rules":      {"--dump-dir", dir},
+		"missing dir":   {"--dump-dir", filepath.Join(t.TempDir(), "none"), "--mask-rules", rules},
+		"no dump":       {"--dump-dir", t.TempDir(), "--mask-rules", rules},
+		"no such table": {"--dump-dir", dir, "--mask-rules", writeFile(t, "r2.yaml", "version: 1\nrules:\n  shop.nope.x:\n    quasi: true\n", 0o600)},
+	} {
+		var out bytes.Buffer
+		if code := runScanK(args, noEnv, &out, io.Discard); code != scanKCannotRun || out.Len() != 0 {
+			t.Errorf("%s: exit %d, stdout %q; want 2 and nothing", name, code, out.String())
+		}
+	}
+}
