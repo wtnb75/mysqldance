@@ -762,6 +762,9 @@ func TestMaskDumpGeneralize(t *testing.T) {
 func TestMaskDumpJSONPaths(t *testing.T) {
 	e := newEnv(t)
 	e.skipBeforeMySQL57(t, "JSON type, which this fixture has")
+	if e.isMariaDB(t) {
+		t.Skip("the queries use MySQL's ->>; TestMaskDumpJSONPathsMariaDB is the MariaDB version")
+	}
 	db := uniqueName(t)
 	e.createDB(t, db)
 	e.exec(t,
@@ -855,6 +858,80 @@ func TestMaskDumpJSONPaths(t *testing.T) {
 	}
 	if cell(after, 3, 1) != "NULL" || cell(after, 4, 1) != "NULL" {
 		t.Errorf("a document without the path or NULL changed: %v", after)
+	}
+}
+
+// MariaDB keeps JSON in a LONGTEXT with a CHECK (json_valid of the column) and
+// reports LONGTEXT (B-205): a rule per JSON path works on a column made as JSON
+// there, masks only the values the paths reach, and still fails on a column
+// that is not JSON by its CHECK (a longtext with no CHECK, a CHECK of more than
+// json_valid, the CHECK of the JSON column dropped).
+func TestMaskDumpJSONPathsMariaDB(t *testing.T) {
+	e := newEnv(t)
+	e.requireMariaDB(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE profiles (id INT PRIMARY KEY, doc JSON NULL, memo LONGTEXT NULL,"+
+			" mixed LONGTEXT NULL, CHECK (json_valid(mixed) AND LENGTH(mixed) > 0))",
+		`INSERT INTO profiles VALUES
+		 (1,'{"profile":{"email":"alice-RAW@x.test","age":31},"phones":["090-RAW-1"],"big":9007199254740993}','m','{"a":1}'),
+		 (2,'{"profile":{"email":"bob-RAW@x.test"}}',NULL,NULL),
+		 (3,NULL,NULL,NULL)`,
+	)
+	const rest = "SELECT id, JSON_REMOVE(doc, '$.profile.email', '$.phones') FROM profiles ORDER BY id"
+	wantRest := queryRows(t, e, rest)
+	before := queryRows(t, e, "SELECT id, JSON_VALUE(doc, '$.profile.email') FROM profiles ORDER BY id")
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(col string) (map[string]string, error) {
+		t.Helper()
+		rules, err := mask.Parse(fmt.Appendf(nil, "version: 1\nrules:\n  %s.profiles.%s:\n    paths:\n      $.profile.email:\n        use: hash_keep_shape\n      $.phones[*]:\n        use: hash_keep_shape\n", db, col), mask.DefaultRegistry())
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		var log bytes.Buffer
+		opt := Options{Source: e.cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&log), Mask: rules, MaskSalt: &salt, Writer: writer.NewMySQL(datafile.Options{})}
+		if err := Run(context.Background(), opt); err != nil {
+			return nil, err
+		}
+		return readFiles(t, dir), nil
+	}
+	for _, col := range []string{"memo", "mixed"} {
+		if _, err := run(col); err == nil || !strings.Contains(err.Error(), "JSON column") {
+			t.Errorf("paths on %s: err = %v, want the error for a column that is not JSON", col, err)
+		}
+	}
+	files, err := run("doc")
+	if err != nil {
+		t.Fatalf("paths on a JSON column: %v", err)
+	}
+	dir := t.TempDir()
+	for name, text := range files {
+		for _, raw := range []string{"alice-RAW", "bob-RAW", "090-RAW"} {
+			if strings.Contains(text, raw) {
+				t.Errorf("%s holds the raw value %q", name, raw)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.restore(t, dir)
+	if got := queryRows(t, e, rest); !reflect.DeepEqual(got, wantRest) {
+		t.Errorf("the rest of the documents changed:\n got %v\nwant %v", got, wantRest)
+	}
+	if after := queryRows(t, e, "SELECT id, JSON_VALUE(doc, '$.profile.email') FROM profiles ORDER BY id"); reflect.DeepEqual(after, before) {
+		t.Errorf("the values did not change: %v", after)
+	}
+
+	// Without its CHECK the column is a plain LONGTEXT: the dump stops, as before.
+	e.exec(t, "ALTER TABLE profiles MODIFY doc LONGTEXT NULL")
+	if _, err := run("doc"); err == nil || !strings.Contains(err.Error(), "JSON column") {
+		t.Errorf("paths on a column whose CHECK was dropped: err = %v", err)
 	}
 }
 

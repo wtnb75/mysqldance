@@ -181,7 +181,7 @@ func buildDerive(c BuildContext) (Func, error) {
 	if src < 0 {
 		return nil, fmt.Errorf("no such column %q to derive from (a generated column is not output, so it cannot be used)", from)
 	}
-	if !slices.Contains(shapeTypes, normalizeType(srcCol.TypeName)) {
+	if !slices.Contains(shapeTypes, normalizeType(wholeColumnType(srcCol.TypeName, srcCol.DataType))) {
 		return nil, fmt.Errorf("column %q is of type %s, but derive reads only CHAR, VARCHAR and TEXT columns", srcCol.Name, srcCol.TypeName)
 	}
 	if srcCol.Nullable && !c.Column.Nullable {

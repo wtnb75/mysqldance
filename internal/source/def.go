@@ -53,6 +53,10 @@ type ColumnDef struct {
 	OnUpdate      bool // ON UPDATE CURRENT_TIMESTAMP
 	AutoIncrement bool
 	Generated     bool // VIRTUAL or STORED GENERATED
+	// JSON is set by Objects for a LONGTEXT column that MariaDB keeps JSON in (a
+	// CHECK of json_valid of the column alone): the rules treat it as a JSON
+	// column. Defs leaves it false.
+	JSON bool
 }
 
 // IndexDef is one index of a TableDef.
