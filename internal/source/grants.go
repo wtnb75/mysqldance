@@ -276,8 +276,8 @@ func matchDBPattern(pattern, name string) bool {
 // plural name of the objects, for the message.
 //
 // When the account's privileges cannot be read (SHOW GRANTS fails or has a
-// form this does not know, or the privileges of the account's roles in effect cannot be read), the check is skipped
-// rather than failed: a privilege is claimed missing only when it is known to be.
+// form this does not know, or the privileges of the account's roles in effect
+// cannot be read), the check is skipped rather than failed: a privilege is claimed missing only when it is known to be.
 func (s *Snapshot) requirePrivilege(ctx context.Context, kind string, privs ...string) error {
 	grants, ok, err := s.readGrants(ctx)
 	if err != nil {

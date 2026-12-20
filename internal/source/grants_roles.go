@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"mysqldance/internal/sqlvalue"
@@ -14,7 +15,7 @@ const (
 	formReason = "SHOW GRANTS has a form this does not understand"
 	// roleReason: the account has a role, and the privileges of the roles in
 	// effect could not be read.
-	roleReason = "the account has a role, and the privileges of its active roles could not be read"
+	roleReason = "the account has a role, and the privileges of its active roles could not be read, so the privilege check is skipped"
 )
 
 // lineReader runs a statement and returns the first column of every row.
@@ -60,7 +61,8 @@ func resolveGrants(ctx context.Context, q lineReader, maria bool) (set grantSet,
 }
 
 // splitRoleRows separates the `GRANT role TO account` rows (no ON) from the
-// others, and drops the `SET DEFAULT ROLE` rows of MariaDB. known is false when a role row has no TO.
+// others, and drops the `SET DEFAULT ROLE` rows of MariaDB. known is false when a
+// role row has no TO.
 func splitRoleRows(lines []string) (others, roleRows []string, known bool) {
 	for _, line := range lines {
 		// MariaDB prints the default role of the account as a row of its own; it
@@ -86,7 +88,7 @@ func splitRoleRows(lines []string) (others, roleRows []string, known bool) {
 func activeRoleGrants(ctx context.Context, q lineReader, maria bool) (rows []string, why string, err error) {
 	cur, err := q(ctx, "SELECT CURRENT_ROLE()")
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("SELECT CURRENT_ROLE(): %w", err)
 	}
 	if len(cur) != 1 {
 		return nil, roleReason, nil
@@ -102,9 +104,10 @@ func activeRoleGrants(ctx context.Context, q lineReader, maria bool) (rows []str
 	if !ok {
 		return nil, roleReason, nil
 	}
-	got, err := q(ctx, "SHOW GRANTS FOR CURRENT_USER() USING "+strings.Join(roles, ", "))
+	stmt := "SHOW GRANTS FOR CURRENT_USER() USING " + strings.Join(roles, ", ")
+	got, err := q(ctx, stmt)
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("%s: %w", stmt, err)
 	}
 	others, _, known := splitRoleRows(got)
 	if !known {
@@ -121,9 +124,10 @@ func mariadbRoleGrants(ctx context.Context, q lineReader, first string) (rows []
 	for len(queue) > 0 {
 		role := queue[0]
 		queue = queue[1:]
-		got, err := q(ctx, "SHOW GRANTS FOR "+sqlvalue.QuoteIdent(role))
+		stmt := "SHOW GRANTS FOR " + sqlvalue.QuoteIdent(role)
+		got, err := q(ctx, stmt)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("%s: %w", stmt, err)
 		}
 		others, roleRows, known := splitRoleRows(got)
 		if !known {

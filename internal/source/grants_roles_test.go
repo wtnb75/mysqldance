@@ -127,6 +127,29 @@ func TestResolveGrantsRoles(t *testing.T) {
 			wantOK: true, covers: true,
 		},
 		{
+			name: "MySQL 8: a SET DEFAULT ROLE row is skipped as well",
+			rows: map[string][]string{
+				ownGrants: append(append([]string{}, own...), "SET DEFAULT ROLE `mr` FOR `u`@`%`"),
+				curRole:   {"`mr`@`%`"},
+				ownGrants + " USING `mr`@`%`": {
+					"GRANT TRIGGER ON *.* TO `u`@`%`",
+					roleRow,
+				},
+			},
+			wantOK: true, covers: true,
+		},
+		{
+			name:  "MariaDB: a role row WITH ADMIN OPTION holds no privilege and is followed",
+			maria: true,
+			rows: map[string][]string{
+				ownGrants:              {"GRANT USAGE ON *.* TO `u`@`%`", "GRANT `r1` TO `u`@`%` WITH ADMIN OPTION"},
+				curRole:                {"r1"},
+				"SHOW GRANTS FOR `r1`": {"GRANT USAGE ON *.* TO `r1`", "GRANT `r2` TO `r1` WITH ADMIN OPTION"},
+				"SHOW GRANTS FOR `r2`": {"GRANT TRIGGER ON *.* TO `r2`"},
+			},
+			wantOK: true, covers: true,
+		},
+		{
 			name: "CURRENT_ROLE is refused: skip with the role reason",
 			rows: map[string][]string{ownGrants: own},
 			errs: map[string]error{curRole: &mysql.MySQLError{Number: 1305}},
