@@ -120,6 +120,26 @@ func TestJSONAliasPathsValidate(t *testing.T) {
 	}
 }
 
+// A rule for the whole column keeps working on a JSON alias column (it passed
+// as LONGTEXT before B-205).
+func TestJSONAliasWholeColumnRules(t *testing.T) {
+	def := TableDef{Columns: []ColumnDef{
+		{Name: "doc", DataType: "longtext", Type: "longtext", JSON: true, CharacterSet: "utf8mb4"},
+	}}
+	cat := mask.Catalog{Databases: map[string][]mask.CatalogTable{"shop": CatalogTables([]Object{{Name: "t", Def: def}})}}
+	reg := mask.DefaultRegistry()
+	for _, rule := range []string{"use: fixed\n    value: x", "use: hash_keep_shape", "use: hash_email"} {
+		src := "version: 1\nrules:\n  shop.t.doc:\n    " + rule + "\n"
+		r, err := mask.Parse([]byte(src), reg)
+		if err != nil {
+			t.Fatalf("Parse %q: %v", rule, err)
+		}
+		if err := r.Validate(cat, reg); err != nil && strings.Contains(err.Error(), "does not apply") {
+			t.Errorf("%q on the JSON alias column: %v", rule, err)
+		}
+	}
+}
+
 // TestMariaDBJSONColumnType checks, on a real server, which LONGTEXT columns the
 // catalog reads as JSON (for the rules and for the rows): on MariaDB the ones
 // made as JSON, in both of the catalog readers; on any other server none.
