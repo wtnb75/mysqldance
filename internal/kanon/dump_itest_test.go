@@ -40,7 +40,7 @@ func TestRunDumpGivesTheReportOfTheDatabase(t *testing.T) {
 	for _, stmt := range []string{
 		"CREATE DATABASE `" + db + "`",
 		"USE `" + db + "`",
-		"CREATE TABLE people (id INT PRIMARY KEY, zip CHAR(8) NOT NULL, born DATE NULL, name VARCHAR(20))",
+		"CREATE TABLE people (id INT PRIMARY KEY, zip CHAR(8) NULL, born DATE NULL, name VARCHAR(20))",
 		"INSERT INTO people VALUES (1,'SECRETa','2000-01-01','n1'),(2,'SECRETa','2000-01-01','n2'),(3,'secreta','2000-01-01','n3'),(4,'SECRETb',NULL,'n4'),(5,'SECRETb',NULL,'n5'),(6,'SECRETb',NULL,'n6')",
 		"CREATE TABLE empty_t (z INT)",
 	} {
