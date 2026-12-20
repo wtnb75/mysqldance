@@ -25,7 +25,7 @@ type ColumnTag struct {
 // tagReserved are the keys of a rule that a tag cannot set: they need more than
 // a name and arguments (paths), or are not supported (when, on_null,
 // on_collision), or mark scan-k (quasi).
-var tagReserved = map[string]bool{"when": true, "on_null": true, "on_collision": true, "paths": true, "quasi": true}
+var tagReserved = map[string]bool{"when": true, "on_null": true, "on_collision": true, "paths": true, "quasi": true, "checked": true}
 
 // tagError is the error of a tag that cannot be read. Its text is a fixed
 // reason: a COMMENT is never echoed, since it may hold a secret that was written
@@ -80,7 +80,7 @@ func ParseTag(comment string, reg *Registry) (rule Rule, raw string, found bool,
 			return Rule{}, "", true, tagError("an argument of the @mask tag is not of the form name=value")
 		}
 		if tagReserved[k] {
-			return Rule{}, "", true, tagError("the @mask tag sets a key that a tag cannot set (paths, when, on_null, on_collision, quasi need the rules file)")
+			return Rule{}, "", true, tagError("the @mask tag sets a key that a tag cannot set (paths, when, on_null, on_collision, quasi, checked need the rules file)")
 		}
 		if k == "config" && name == "scan_replace" {
 			// A COMMENT is written by whoever can alter the table, not by the one who

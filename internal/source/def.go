@@ -22,6 +22,20 @@ type TableDef struct {
 	// Checks lists the CHECK constraints sorted by name. A CHECK written on a
 	// column is listed like one written on the table.
 	Checks []CheckDef
+	// Partitions lists how the table is partitioned: the partitioning, then the
+	// subpartitioning when there is one. Empty for a table that is not
+	// partitioned.
+	Partitions []PartitionDef
+}
+
+// PartitionDef is the partitioning of a TableDef, or its subpartitioning when
+// Sub is set. Method is PARTITION_METHOD (RANGE, LIST, HASH, KEY, RANGE COLUMNS,
+// ...) and Expression is PARTITION_EXPRESSION, which for the COLUMNS methods and
+// KEY is the list of columns. Only the masking rules read it (B-208).
+type PartitionDef struct {
+	Method     string
+	Expression string
+	Sub        bool
 }
 
 // CheckDef is one CHECK constraint of a TableDef.
@@ -105,7 +119,7 @@ func (s *Snapshot) Defs(ctx context.Context) (_ map[string]TableDef, err error) 
 		}
 	}
 	for _, read := range []func(context.Context, map[string]*TableDef) error{
-		s.defColumns, s.defIndexes, s.defForeignKeys, s.defChecks,
+		s.defColumns, s.defIndexes, s.defForeignKeys, s.defChecks, s.defPartitions,
 	} {
 		if err := read(ctx, defs); err != nil {
 			return nil, err
@@ -231,6 +245,30 @@ func unescapeCheckClause(s string) string {
 		b.WriteByte(s[i])
 	}
 	return b.String()
+}
+
+func (s *Snapshot) defPartitions(ctx context.Context, defs map[string]*TableDef) error {
+	rows, err := s.conn.QueryContext(ctx, s.dialect.defPartitions, s.name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var table string
+		var method, expr, subMethod, subExpr sql.NullString
+		if err := rows.Scan(&table, &method, &expr, &subMethod, &subExpr); err != nil {
+			return err
+		}
+		d, ok := defs[table]
+		if !ok || len(d.Partitions) > 0 {
+			continue
+		}
+		d.Partitions = append(d.Partitions, PartitionDef{Method: method.String, Expression: expr.String})
+		if subMethod.Valid && subMethod.String != "" {
+			d.Partitions = append(d.Partitions, PartitionDef{Method: subMethod.String, Expression: subExpr.String, Sub: true})
+		}
+	}
+	return rows.Err()
 }
 
 func (s *Snapshot) defChecks(ctx context.Context, defs map[string]*TableDef) error {
