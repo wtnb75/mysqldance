@@ -761,6 +761,8 @@ func TestMaskDumpGeneralize(t *testing.T) {
 // reach).
 func TestMaskDumpJSONPaths(t *testing.T) {
 	e := newEnv(t)
+	// The test is about JSON documents: nothing is left of it without the JSON
+	// type, which MySQL 5.5 and 5.6 do not have, so it skips there.
 	e.skipBeforeMySQL57(t, "JSON type, which this fixture has")
 	if e.isMariaDB(t) {
 		t.Skip("the queries use MySQL's ->>; TestMaskDumpJSONPathsMariaDB is the MariaDB version")
@@ -1141,11 +1143,17 @@ func TestStrictColumnsNeedsRules(t *testing.T) {
 // Without it the same rules dump as they always did.
 func TestStrictColumns(t *testing.T) {
 	e := newEnv(t)
-	e.skipBeforeMySQL57(t, "generated columns, which this fixture has")
 	db := uniqueName(t)
 	e.createDB(t, db)
+	// The generated column only checks that it is not asked for a decision. MySQL
+	// 5.5 and 5.6 have none, so the table has no such column there and the rest
+	// of the test runs as it is.
+	gen := ", email_lower VARCHAR(40) AS (LOWER(email)) STORED"
+	if e.isMySQLBefore57(t) {
+		gen = ""
+	}
 	e.exec(t,
-		"CREATE TABLE users (id INT PRIMARY KEY, email VARCHAR(40) NOT NULL, note VARCHAR(30) NULL, email_lower VARCHAR(40) AS (LOWER(email)) STORED)",
+		"CREATE TABLE users (id INT PRIMARY KEY, email VARCHAR(40) NOT NULL, note VARCHAR(30) NULL"+gen+")",
 		"INSERT INTO users (id, email, note) VALUES (1,'alice-RAW@x.test','n1')",
 		"CREATE TABLE logs (msg VARCHAR(40), n INT)",
 		"CREATE TABLE skipped (secret VARCHAR(10))",

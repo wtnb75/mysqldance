@@ -164,6 +164,8 @@ func TestExecuteMarksWhatTheRulesCoverOnAServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Close() })
+	// The test is about the findings inside a JSON document, so nothing of it is
+	// left on MySQL 5.5 and 5.6, which have no JSON type: it skips there.
 	if isMySQLBefore57(t, admin) {
 		t.Skip("MySQL 5.5 and 5.6 have no JSON type, which this test reads by path")
 	}
