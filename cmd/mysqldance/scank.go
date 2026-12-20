@@ -11,6 +11,7 @@ import (
 
 	"mysqldance/internal/kanon"
 	"mysqldance/internal/mask"
+	"mysqldance/internal/source"
 )
 
 // subcommandScanK is the name that makes the command measure k-anonymity
@@ -33,6 +34,8 @@ const (
 type scanKOptions struct {
 	kanon.Options
 	format string
+	// dumpDir, when set, makes the command read the files of a dump (B-197).
+	dumpDir string
 }
 
 // loadPassword returns the password: the first line of the file when given, else
@@ -67,7 +70,12 @@ func runScanK(args []string, getenv func(string) string, stdout, stderr io.Write
 	}
 	ctx, stop := notifyContext(context.Background())
 	defer stop()
-	reports, err := kanon.Run(ctx, opt.Options)
+	var reports []kanon.TableReport
+	if opt.dumpDir != "" {
+		reports, err = kanon.RunDump(ctx, kanon.DumpOptions{Dir: opt.dumpDir, Rules: opt.Rules, K: opt.K, Log: opt.Log})
+	} else {
+		reports, err = kanon.Run(ctx, opt.Options)
+	}
 	if err != nil {
 		opt.Log.Error("scan-k failed", "error", err)
 		return scanKCannotRun
@@ -95,15 +103,25 @@ func parseScanK(args []string, getenv func(string) string, stderr io.Writer) (sc
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		_, _ = fmt.Fprint(stderr, `usage: mysqldance scan-k [flags] --mask-rules FILE DB [DB...]
+       mysqldance scan-k --dump-dir DIR [flags] --mask-rules FILE
 
 Measures k-anonymity: for each table that has a column marked "quasi: true" in
 the rule file, how many rows share each combination of values of those columns.
 Prints counts only, never a value. Flags and database names may be mixed; after
 "--" every argument is a database name.
+With --dump-dir, it reads the files of a dump instead of a database, so a masked
+dump can be measured before it is handed over.
 Exit status: 0 measured (and no row under --k), 1 rows under --k, 2 not run.
 The password is read from --password-file, else from MYSQL_PWD, else from the
 password of --defaults-file.
 
+      --dump-dir DIR         read the .sql files (and .sql.gz) that mysqldance wrote
+                             with --target mysql into DIR, not a database. Only
+                             that output is read, not that of mysqldump. No DB
+                             names: every database of the dump is measured.
+                             Cannot be combined with the flags of the connection,
+                             --exclude-table or --no-lock. The memory used grows
+                             with the number of distinct combinations of values
   -h, --host HOST            server host (default 127.0.0.1)
   -P, --port PORT            server port (default 3306)
   -u, --user USER            user name
@@ -136,12 +154,13 @@ password of --defaults-file.
 `)
 	}
 	var rf readFlags
-	var maskRules, format string
+	var maskRules, format, dumpDir string
 	var k int64
 	rf.register(fs)
 	fs.StringVar(&maskRules, "mask-rules", "", "")
 	fs.Int64Var(&k, "k", 0, "")
 	fs.StringVar(&format, "format", scanKFormatText, "")
+	fs.StringVar(&dumpDir, "dump-dir", "", "")
 	dbs, err := parseInterspersed(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -155,22 +174,34 @@ password of --defaults-file.
 	switch {
 	case maskRules == "":
 		return scanKOptions{}, usage("--mask-rules is required: the columns to measure are the ones marked quasi in it")
-	case len(dbs) == 0:
+	case flagSet(fs, "dump-dir") && dumpDir == "":
+		return scanKOptions{}, usage("--dump-dir needs a directory")
+	case dumpDir != "" && dumpDirConflict(fs) != "":
+		return scanKOptions{}, usage("--dump-dir reads files, not a database: it cannot be combined with --%s", dumpDirConflict(fs))
+	case dumpDir != "" && len(dbs) > 0:
+		return scanKOptions{}, usage("--dump-dir reads files, not a database: it cannot be combined with a database name")
+	case dumpDir == "" && len(dbs) == 0:
 		return scanKOptions{}, usage("at least one database name is required")
 	case kGiven && k < 1:
 		return scanKOptions{}, usage("--k must be at least 1")
 	case format != scanKFormatText && format != scanKFormatJSON:
 		return scanKOptions{}, usage("--format must be %s or %s, not %q", scanKFormatText, scanKFormatJSON, format)
 	}
-	src, logger, err := rf.resolve(fs, getenv, stderr, usage)
-	if err != nil {
+	var src source.Config
+	var logger *slog.Logger
+	if dumpDir != "" {
+		// Nothing is connected to: only the log is set up.
+		if logger, err = newLogger(stderr, rf.logLevel, rf.logFormat); err != nil {
+			return scanKOptions{}, usage("%v", err)
+		}
+	} else if src, logger, err = rf.resolve(fs, getenv, stderr, usage); err != nil {
 		return scanKOptions{}, err
 	}
 	rules, err := mask.Load(maskRules, mask.DefaultRegistry())
 	if err != nil {
 		return scanKOptions{}, fmt.Errorf("--mask-rules: %w", err)
 	}
-	opt := scanKOptions{format: format}
+	opt := scanKOptions{format: format, dumpDir: dumpDir}
 	opt.Source, opt.DBs, opt.ExcludeTables, opt.Rules, opt.K, opt.Log = src, dbs, rf.excludeTables, rules, k, logger
 	return opt, nil
 }
