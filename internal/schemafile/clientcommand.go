@@ -21,6 +21,10 @@ type clientReading struct {
 	noBackslash bool // '\' is an ordinary byte in strings (NO_BACKSLASH_ESCAPES)
 	ansiQuotes  bool // the same in "..." only, for MariaDB's client
 	dollarQuote bool // $tag$ ... $tag$ is a quote (MySQL's 8.4 and 9 clients)
+
+	// delimiter makes findsCommand look for a line that starts with delimiter
+	// outside quotes and comments, and for nothing else.
+	delimiter bool
 }
 
 // hasClientCommand reports whether the client may read a backslash in body as
@@ -30,6 +34,35 @@ type clientReading struct {
 // comment or a hint when the body ends, as the client would then misread what
 // follows. Strings are always read with escapes too, whatever sqlMode says.
 func hasClientCommand(body, sqlMode string) bool {
+	for _, r := range clientReadings(sqlMode) {
+		if r.findsCommand(body) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasDelimiterLine reports whether the client may run a line of body as its
+// DELIMITER command: a line that starts at column 0 with delimiter (in any
+// case) outside quotes, /* */ comments and hints. Such a line loses its newline
+// when the client passes the statement on (design document, section 11, B-103
+// and B-207). A line inside a string or a comment, or one that is indented, is
+// restored as it is. It tries every reading, as hasClientCommand does, and says
+// nothing about a body that ends inside a quote or comment: hasClientCommand
+// refuses that.
+func hasDelimiterLine(body, sqlMode string) bool {
+	for _, r := range clientReadings(sqlMode) {
+		r.delimiter = true
+		if r.findsCommand(body) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientReadings returns the ways a client may read a body restored under
+// sqlMode.
+func clientReadings(sqlMode string) []clientReading {
 	noBackslash, ansiQuotes := quoteModes(sqlMode)
 	readings := []clientReading{
 		{},
@@ -41,15 +74,15 @@ func hasClientCommand(body, sqlMode string) bool {
 	if ansiQuotes {
 		readings = append(readings, clientReading{maria: true, noHint: true, ansiQuotes: true})
 	}
+	var all []clientReading
 	for _, r := range readings {
-		if r.findsCommand(body) {
-			return true
-		}
-		if r.noBackslash = noBackslash; noBackslash && r.findsCommand(body) {
-			return true
+		all = append(all, r)
+		if noBackslash {
+			r.noBackslash = true
+			all = append(all, r)
 		}
 	}
-	return false
+	return all
 }
 
 // The kind of server-side comment the client thinks it is in. It forgets this at
@@ -69,6 +102,9 @@ func (r clientReading) findsCommand(body string) bool {
 	)
 	for line := range strings.SplitSeq(body, "\n") {
 		server = noServerComment
+		if r.delimiter && quote == 0 && !comment && hasDelimiterPrefix(line) {
+			return true
+		}
 	scan:
 		for i := 0; i < len(line); i++ {
 			c, rest := line[i], line[i:]
@@ -76,6 +112,9 @@ func (r clientReading) findsCommand(body string) bool {
 			switch {
 			case !comment && c == '\\' && !literal:
 				if quote == 0 {
+					if r.delimiter {
+						continue // what the client does with the command is not the question
+					}
 					return true
 				}
 				i++ // the escaped byte
@@ -126,7 +165,15 @@ func (r clientReading) findsCommand(body string) bool {
 		}
 	}
 	// A hint left open on the last line hides the delimiter that follows it.
-	return quote != 0 || comment || server == hintComment
+	return !r.delimiter && (quote != 0 || comment || server == hintComment)
+}
+
+// hasDelimiterPrefix reports whether line starts with the client command
+// DELIMITER at column 0, in any case. The client matches the start of the line,
+// so a name such as delimiter_n counts too.
+func hasDelimiterPrefix(line string) bool {
+	const word = "DELIMITER"
+	return len(line) >= len(word) && strings.EqualFold(line[:len(word)], word)
 }
 
 // isServerComment reports whether the /* at the start of s opens a comment whose
@@ -171,7 +218,7 @@ func dollarTagAt(line string, i int) (tag string, unsure bool) {
 func checkBody(kind, name, create, sqlMode string) error {
 	var why string
 	switch {
-	case hasDelimiterLine(create):
+	case hasDelimiterLine(create, sqlMode):
 		why = "has a line that starts with DELIMITER, which the mysql client would run as a command"
 	case hasClientCommand(create, sqlMode):
 		why = "has a backslash that the mysql client may run as a command (outside quotes and comments as one of the clients reads them), or ends inside a quote or comment"

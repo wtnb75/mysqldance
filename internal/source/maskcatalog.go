@@ -46,8 +46,12 @@ func CatalogTables(objects []Object) []mask.CatalogTable {
 	for i, o := range objects {
 		t := mask.CatalogTable{Name: o.Name, View: o.View, Excluded: o.Excluded, NoData: o.NoData, OrderBy: o.OrderBy}
 		for _, c := range o.Def.Columns {
+			typeName := CatalogTypeName(c.DataType, c.Type)
+			if c.JSON {
+				typeName = "JSON"
+			}
 			t.Columns = append(t.Columns, mask.CatalogColumn{
-				Name: c.Name, TypeName: CatalogTypeName(c.DataType, c.Type),
+				Name: c.Name, TypeName: typeName,
 				ColumnType: c.Type, DataType: c.DataType, CharacterSet: c.CharacterSet,
 				Collation: c.Collation, Nullable: c.Nullable, Generated: c.Generated,
 			})
@@ -70,6 +74,12 @@ func CatalogTables(objects []Object) []mask.CatalogTable {
 			t.ForeignKeys = append(t.ForeignKeys, mask.CatalogFK{
 				Name: fk.Name, Columns: fk.Columns, RefDB: fk.RefSchema, RefTable: fk.RefTable, RefColumns: fk.RefColumns,
 			})
+		}
+		for _, c := range o.Def.Checks {
+			t.Checks = append(t.Checks, mask.CatalogCheck{Name: c.Name, Clause: c.Clause, NotEnforced: !c.Enforced})
+		}
+		for _, p := range o.Def.Partitions {
+			t.Partitions = append(t.Partitions, mask.CatalogPartition{Method: p.Method, Expression: p.Expression, Sub: p.Sub})
 		}
 		out[i] = t
 	}

@@ -554,6 +554,24 @@ func (c *viewConv) call(w string, inner []viewTok) string {
 			return ""
 		}
 		return "CASE WHEN " + args[0] + " THEN " + args[1] + " ELSE " + args[2] + " END"
+	case "isnull":
+		// MySQL 5.7 stores x IS NULL as ISNULL(x); 8.x stores (x is null). Both give
+		// 0 or 1. Only SQLite takes it: PostgreSQL would return a boolean.
+		if c.d.postgresql {
+			break
+		}
+		args := c.args(inner, false)
+		if c.reason != "" {
+			return ""
+		}
+		if len(args) != 1 {
+			c.fail("ISNULL() with %d arguments", len(args))
+			return ""
+		}
+		if !isAtom(splitArgs(inner)[0]) {
+			args[0] = "(" + args[0] + ")"
+		}
+		return "(" + args[0] + " IS NULL)"
 	case "concat":
 		args := c.args(inner, true)
 		if c.reason != "" {

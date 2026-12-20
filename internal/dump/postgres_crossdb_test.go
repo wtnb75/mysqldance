@@ -65,10 +65,12 @@ func TestPostgresForeignKeysBetweenDatabases(t *testing.T) {
 
 	pg.restore(t, dir)
 	conn := pg.connect(t)
+	// Only the keys of the schemas this test made: the server may hold the
+	// databases of other tests and earlier runs.
 	got := pgCells(t, conn, a, "SELECT n.nspname::text || '.' || c.relname::text, fn.nspname::text || '.' || f.relname::text"+
 		" FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
 		" JOIN pg_class f ON f.oid = k.confrelid JOIN pg_namespace fn ON fn.oid = f.relnamespace"+
-		" WHERE k.contype = 'f' ORDER BY 1")
+		" WHERE k.contype = 'f' AND n.nspname IN ('"+a+"', '"+b+"') ORDER BY 1")
 	if want := []string{`"` + a + `.c","` + b + `.t"`, `"` + b + `.c","` + a + `.t"`}; !reflect.DeepEqual(got, want) {
 		t.Errorf("foreign keys = %q, want %q", got, want)
 	}

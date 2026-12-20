@@ -21,7 +21,7 @@ const FileVersion = 1
 // reservedKeys are the keys of a rule that are not arguments of its transform.
 var reservedKeys = map[string]bool{
 	"use": true, "domain": true, "when": true, "on_null": true, "on_collision": true, "paths": true,
-	"quasi": true,
+	"quasi": true, "checked": true,
 }
 
 // Rule says how one value is transformed. A rule names a transform (Use) with
@@ -41,6 +41,10 @@ type Rule struct {
 	OnCollision string
 	Paths       []PathRule
 	Quasi       bool
+	// Checked (B-208) says that the one who wrote the rule has checked that the
+	// value of fixed or nullify fits the CHECK constraints and the partitions
+	// that read the column. Without it such a column is an error (Resolve).
+	Checked bool
 }
 
 // PathRule is the rule for one path inside a JSON value.
@@ -267,6 +271,16 @@ func (p *parser) parseRule(n *yaml.Node, what string, nested bool) Rule {
 				continue
 			}
 			r.Quasi = v.Value == "true"
+		case "checked":
+			if nested {
+				p.errorf(k, "%s: checked cannot be used inside a path rule", what)
+				continue
+			}
+			if v.Kind != yaml.ScalarNode || v.Tag != "!!bool" {
+				p.errorf(v, "%s: checked must be a boolean (true or false)", what)
+				continue
+			}
+			r.Checked = v.Value == "true"
 		case "domain", "when", "on_null", "on_collision":
 			if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
 				p.errorf(v, "%s: %s must be a string", what, k.Value)
@@ -330,6 +344,10 @@ func (p *parser) parseRule(n *yaml.Node, what string, nested bool) Rule {
 	}
 	hasPaths := len(r.Paths) > 0
 	switch {
+	case r.Checked && hasPaths:
+		p.errorf(n, "%s: checked cannot be used with paths", what)
+	case r.Checked && !checkedTransform(r.Use):
+		p.errorf(n, "%s: checked can be used only with fixed or nullify", what)
 	case r.Quasi && hasPaths:
 		p.errorf(n, "%s: quasi cannot be combined with paths", what)
 	case useNode == nil && !hasPaths && !r.Quasi && n.Kind == yaml.MappingNode:

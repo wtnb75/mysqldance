@@ -321,7 +321,9 @@ func TestPostgresRoundTrip(t *testing.T) {
 // the restore does not stop.
 func TestPostgresViews(t *testing.T) {
 	e := newEnv(t)
-	e.skipBeforeMySQL57(t, "generated columns, which this fixture has")
+	// Only v_gen needs a generated column. MySQL 5.5 and 5.6 have none, so the
+	// view of a generated column is left out there and the rest runs as it is.
+	hasGen := !e.isMySQLBefore57(t)
 	pg := newPGEnv(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
@@ -340,21 +342,27 @@ func TestPostgresViews(t *testing.T) {
 		"CREATE VIEW v_bool AS SELECT id FROM items WHERE flag = 1",
 		"CREATE VIEW v_round AS SELECT ROUND(qty / 3, 1) AS r FROM items",
 		"CREATE VIEW v_use_bad AS SELECT id FROM v_bool",
-		// The generated column is not output, so a view that reads it would fail.
-		"CREATE TABLE gen (id INT PRIMARY KEY, x INT, y INT AS (x * 2) STORED)",
-		"CREATE VIEW v_gen AS SELECT id, y FROM gen",
 	)
+	if hasGen {
+		// The generated column is not output, so a view that reads it would fail.
+		e.exec(t,
+			"CREATE TABLE gen (id INT PRIMARY KEY, x INT, y INT AS (x * 2) STORED)",
+			"CREATE VIEW v_gen AS SELECT id, y FROM gen",
+		)
+	}
 	dir := t.TempDir()
 	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
 	for _, want := range []string{
 		"view `v_bool` is not output: the boolean column `flag`",
 		"view `v_round` is not output: ROUND() cannot be converted to PostgreSQL",
 		"view `v_use_bad` is not output: it reads the view `v_bool`, which is not output",
-		"view `v_gen` is not output: it reads the column `y`, which is a generated column",
 	} {
 		if !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
+	}
+	if want := "view `v_gen` is not output: it reads the column `y`, which is a generated column"; hasGen && !strings.Contains(log, want) {
+		t.Errorf("log lacks %q:\n%s", want, log)
 	}
 	// The same bytes every run.
 	again := t.TempDir()
@@ -526,7 +534,12 @@ func TestPostgresLongTableNames(t *testing.T) {
 // makes the data file list its columns, so the INSERT has to name them too.
 func TestPostgresLongColumnNames(t *testing.T) {
 	e := newEnv(t)
-	e.skipBeforeMySQL57(t, "generated columns, which this fixture has")
+	// MySQL 5.5 and 5.6 have no generated column: there the table has none, and
+	// the INSERT lists its columns only where the table has one.
+	gen := " twice INT AS (id * 2) VIRTUAL,"
+	if e.isMySQLBefore57(t) {
+		gen = ""
+	}
 	pg := newPGEnv(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
@@ -535,7 +548,7 @@ func TestPostgresLongColumnNames(t *testing.T) {
 	ref := strings.Repeat("r", 64)
 	e.exec(t,
 		"CREATE TABLE parent (`"+pk+"` INT NOT NULL, `"+val+"` VARCHAR(10), PRIMARY KEY (`"+pk+"`), UNIQUE KEY uk_val (`"+val+"`))",
-		"CREATE TABLE child (id INT NOT NULL, `"+ref+"` INT NOT NULL, twice INT AS (id * 2) VIRTUAL, PRIMARY KEY (id), KEY ix_ref (`"+ref+"`),"+
+		"CREATE TABLE child (id INT NOT NULL, `"+ref+"` INT NOT NULL,"+gen+" PRIMARY KEY (id), KEY ix_ref (`"+ref+"`),"+
 			" CONSTRAINT fk_parent FOREIGN KEY (`"+ref+"`) REFERENCES parent (`"+pk+"`))",
 		"INSERT INTO parent VALUES (1, 'a'), (2, 'b')",
 		"INSERT INTO child (id, `"+ref+"`) VALUES (10, 1), (11, 2)",

@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -275,8 +276,8 @@ func matchDBPattern(pattern, name string) bool {
 // plural name of the objects, for the message.
 //
 // When the account's privileges cannot be read (SHOW GRANTS fails or has a
-// form this does not know, or the account has a role), the check is skipped
-// rather than failed: a privilege is claimed missing only when it is known to be.
+// form this does not know, or the privileges of the account's roles in effect
+// cannot be read), the check is skipped rather than failed: a privilege is claimed missing only when it is known to be.
 func (s *Snapshot) requirePrivilege(ctx context.Context, kind string, privs ...string) error {
 	grants, ok, err := s.readGrants(ctx)
 	if err != nil {
@@ -291,29 +292,28 @@ func (s *Snapshot) requirePrivilege(ctx context.Context, kind string, privs ...s
 }
 
 // readGrants reads the grants of the account once. ok is false when the server
-// refused the statement or its rows are not understood (or the account has a
-// role: SHOW GRANTS then has a `GRANT role TO account` row, on MySQL 8.x and
-// MariaDB alike); a warning then says, once, that the privilege check is
-// skipped, so the skip is not silent. An error that is not the server's answer
-// (a broken connection, a cancel, a timeout) is returned: the read after it
-// would fail too, and it must not turn the check off.
+// refused the statement, its rows are not understood, or the account has a role
+// whose privileges could not be read (see resolveGrants); a warning then says,
+// once, that the privilege check is skipped, so the skip is not silent. An error
+// that is not the server's answer (a broken connection, a cancel, a timeout) is
+// returned: the read after it would fail too, and it must not turn the check off.
 func (s *Snapshot) readGrants(ctx context.Context) (grants grantSet, ok bool, err error) {
 	if s.grantsRead {
 		return s.grants, s.grantsOK, nil
 	}
-	lines, err := s.queryGrants(ctx)
+	set, ok, reason, err := resolveGrants(ctx, s.queryLines, s.dialect.name == mariadb.name)
 	if err != nil {
-		if _, ok := errors.AsType[*mysql.MySQLError](err); !ok {
+		if _, isServer := errors.AsType[*mysql.MySQLError](err); !isServer {
 			return nil, false, err
 		}
 		s.grantsRead = true
-		s.warnGrantsSkipped("SHOW GRANTS failed", "error", err)
+		s.warnGrantsSkipped(reason, "error", err)
 		return nil, false, nil
 	}
 	s.grantsRead = true
-	s.grants, s.grantsOK = parseGrants(lines)
-	if !s.grantsOK {
-		s.warnGrantsSkipped("SHOW GRANTS has a form this does not understand, or the account has a role")
+	s.grants, s.grantsOK = set, ok
+	if !ok {
+		s.warnGrantsSkipped(reason)
 	}
 	return s.grants, s.grantsOK, nil
 }
@@ -327,20 +327,21 @@ func (s *Snapshot) warnGrantsSkipped(reason string, args ...any) {
 	s.log.Warn("the privileges to list triggers, routines and events are not checked: "+reason, args...)
 }
 
-// queryGrants returns the rows of SHOW GRANTS FOR CURRENT_USER().
-func (s *Snapshot) queryGrants(ctx context.Context) ([]string, error) {
-	rows, err := s.conn.QueryContext(ctx, "SHOW GRANTS FOR CURRENT_USER()")
+// queryLines returns the first column of every row of a statement, with NULL as
+// an empty string.
+func (s *Snapshot) queryLines(ctx context.Context, query string) ([]string, error) {
+	rows, err := s.conn.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var lines []string
 	for rows.Next() {
-		var line string
+		var line sql.NullString
 		if err := rows.Scan(&line); err != nil {
 			return nil, err
 		}
-		lines = append(lines, line)
+		lines = append(lines, line.String)
 	}
 	return lines, rows.Err()
 }

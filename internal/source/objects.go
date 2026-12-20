@@ -50,12 +50,35 @@ func (s *Snapshot) Objects(ctx context.Context) (_ []Object, err error) {
 			o.NoData = true
 		default:
 			o.Def = defs[r.name]
+			o.Def.Columns = markJSONDefs(o.Def.Columns, columns[r.name])
 			// The same key Tables orders the rows by.
 			o.OrderBy = chooseKey(keys[r.name], columns[r.name])
 		}
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+// markJSONDefs returns cols with JSON set on the columns that rows (the catalog
+// rows of the same table) read as JSON. cols is not changed.
+func markJSONDefs(cols []ColumnDef, rows []columnRow) []ColumnDef {
+	var json map[string]bool
+	for _, r := range rows {
+		if r.json {
+			if json == nil {
+				json = map[string]bool{}
+			}
+			json[r.name] = true
+		}
+	}
+	if json == nil {
+		return cols
+	}
+	out := append([]ColumnDef(nil), cols...)
+	for i := range out {
+		out[i].JSON = json[out[i].Name]
+	}
+	return out
 }
 
 // FoldsTableCase reports whether the server compares the names of databases and

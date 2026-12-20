@@ -72,9 +72,18 @@ type dialect struct {
 	// defChecks: TABLE_NAME, CONSTRAINT_NAME, CHECK_CLAUSE and ENFORCED ('YES'
 	// or 'NO') of CHECK constraints (8.0.16+, MariaDB 10.2+). Param: schema.
 	defChecks string
+	// defPartitions: TABLE_NAME, PARTITION_METHOD, PARTITION_EXPRESSION,
+	// SUBPARTITION_METHOD and SUBPARTITION_EXPRESSION of each partition: a row per
+	// partition, all with the same values for one table, so the reader keeps the
+	// first. There is no DISTINCT or ORDER BY: MariaDB fails them with "Out of
+	// sort memory" on the wide columns of this table. Param: schema.
+	defPartitions string
 	// escapedCheckClause: CHECK_CLAUSE comes back escaped once more (MySQL 8.0
 	// and 8.4: \' for a quote, \\ for a backslash), see unescapeCheckClause.
 	escapedCheckClause bool
+	// jsonCheckAlias is set for a server that has no JSON type: it spells JSON as
+	// LONGTEXT with a CHECK (json_valid(column)) (MariaDB), see jsoncolumn.go.
+	jsonCheckAlias bool
 	// noGlobalLock is set for a server that rejects FLUSH TABLES WITH READ LOCK
 	// (TiDB). It is never taken: a dump reads inside START TRANSACTION WITH
 	// CONSISTENT SNAPSHOT only, and --jobs above 1 is refused (see
@@ -161,6 +170,8 @@ var mysql8 = dialect{
 		" ON c.CONSTRAINT_SCHEMA = t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME = t.CONSTRAINT_NAME" +
 		" WHERE t.CONSTRAINT_SCHEMA = ? AND t.CONSTRAINT_TYPE = 'CHECK'",
 	escapedCheckClause: true,
+	defPartitions: "SELECT TABLE_NAME, PARTITION_METHOD, PARTITION_EXPRESSION, SUBPARTITION_METHOD, SUBPARTITION_EXPRESSION" +
+		" FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND PARTITION_METHOD IS NOT NULL",
 }
 
 // mariadb is MariaDB (checked on 10.11 and 11.4). Every catalog query of
@@ -179,6 +190,7 @@ var mariadb = func() dialect {
 	d.defChecks = "SELECT TABLE_NAME, CONSTRAINT_NAME, CHECK_CLAUSE, 'YES'" +
 		" FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ?"
 	d.escapedCheckClause = false
+	d.jsonCheckAlias = true
 	return d
 }()
 

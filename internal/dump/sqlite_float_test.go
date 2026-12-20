@@ -46,14 +46,28 @@ func TestSQLiteFloatDoubleRoundTrip(t *testing.T) {
 		}
 	}
 	before := e.floatBits(t)
+	// MariaDB does not keep -0 in a FLOAT or DOUBLE column (B-212): the -0 sent
+	// above is stored, and read back, as +0 (checked on 10.11 and 11.4). There
+	// is then no -0 to warn of, so the test expects no warning there and
+	// checks that the server did drop the sign, so a server that starts to keep
+	// it is noticed.
+	negZeroKept := true
+	if e.isMariaDB(t) {
+		negZeroKept = false
+		const negF, negD = 11, 11 // the index of the -0 in floats and in doubles
+		if before[negF].f != 0 || before[negD].d != 0 {
+			t.Fatalf("MariaDB keeps -0 now (%08x, %016x): the test must expect the warning there too",
+				before[negF].f, before[negD].d)
+		}
+	}
 
 	dir := t.TempDir()
 	log := e.dumpSQLite(t, dir, datafile.Options{}, db)
 	// The -0 that SQLite cannot keep is reported, once per column, without a value.
 	for _, col := range []string{"f", "d"} {
 		want := "column `" + col + "` holds 1 value of -0, which SQLite stores as 0"
-		if !strings.Contains(log, want) {
-			t.Errorf("the log does not say %q:\n%s", want, log)
+		if has := strings.Contains(log, want); has != negZeroKept {
+			t.Errorf("the log says %q = %v, want %v:\n%s", want, has, negZeroKept, log)
 		}
 	}
 	lite := restoreSQLite(t, dir)

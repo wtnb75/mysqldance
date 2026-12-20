@@ -116,3 +116,65 @@ func TestWritersRefuseClientCommand(t *testing.T) {
 		}
 	}
 }
+
+// The bodies below were run by real clients (design document, section 11,
+// B-103 and B-207): the client drops the newline of a line that starts with
+// delimiter outside quotes and comments, and leaves other lines alone.
+func TestHasDelimiterLine(t *testing.T) {
+	const nbe = "NO_BACKSLASH_ESCAPES"
+	cases := []struct {
+		name, mode, body string
+		want             bool
+	}{
+		{"column 0", "", "SET @a = 1;\nDELIMITER ;\nSET @b = 2", true},
+		{"lower case", "", "SET @a = 1\ndelimiter + 1;", true},
+		{"mixed case", "", "SET @a = 1\nDelimiter ;", true},
+		{"identifier", "", "SET @a = 1\ndelimiter_n + 1;", true},
+		{"first line", "", "delimiter ;", true},
+		{"after a closed string", "", "SELECT 'a'\nDELIMITER ;", true},
+		{"after a closed block comment", "", "SELECT /* a\nb */ 1\nDELIMITER ;", true},
+		{"after a line comment", "", "SELECT 1 # c\nDELIMITER ;", true},
+		{"after a dash comment", "", "SELECT 1 -- c\nDELIMITER ;", true},
+		{"after a hint on its own line", "", "SELECT /*+ a */ 1\nDELIMITER ;", true},
+		{"after a version comment closed on its line", "", "SELECT /*!50100 1 */\nDELIMITER ;", true},
+		{"the string is closed by a doubled quote", "", "SELECT 'a''\nb'\nDELIMITER ;", true},
+		{"dollar quote of 8.4 is read as text by other clients", "", "SELECT $a$\nDELIMITER ;\n$a$", true},
+		{"NO_BACKSLASH_ESCAPES string ends at the backslash", nbe, "SELECT '\\'\nDELIMITER ;\n'", true},
+		{"unterminated string hides the line, body is refused elsewhere", "", "SELECT 'a\nDELIMITER ;", false},
+
+		{"indented by spaces", "", "SET @a = 1\n  DELIMITER ;", false},
+		{"indented by a tab", "", "SET @a = 1\n\tdelimiter ;", false},
+		{"in a string", "", "SELECT 'a\nDELIMITER ;\nb'", false},
+		{"in a double-quoted string", "", "SELECT \"a\nDELIMITER ;\nb\"", false},
+		{"in a backtick name", "", "SELECT 1 AS `a\nDELIMITER ;\nb`", false},
+		{"in a block comment", "", "SELECT 1 /* a\nDELIMITER ;\nb */", false},
+		{"in a line comment", "", "SELECT 1 # a\n  delimiter ;", false},
+		{"a quote in a line comment opens nothing", "", "SELECT 1 # '\nDELIMITER ;", true},
+		{"escaped quote hides the line from a client that reads escapes", "", "SELECT '\\'\nDELIMITER ;\n'", false},
+		{"in a string ending with an escaped quote", "", "SELECT 'a\\'\nDELIMITER ;\n'", false},
+		{"word in the middle of a line", "", "SELECT 1 DELIMITER ;", false},
+		{"shorter word", "", "SELECT 1\ndelimite", false},
+		{"empty", "", "", false},
+	}
+	for _, c := range cases {
+		if got := hasDelimiterLine(c.body, c.mode); got != c.want {
+			t.Errorf("%s: hasDelimiterLine(%q, %q) = %v, want %v", c.name, c.body, c.mode, got, c.want)
+		}
+	}
+}
+
+func TestCheckBodyDelimiterLine(t *testing.T) {
+	err := checkBody("trigger", "t", "CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\nDELIMITER ;\nEND", "")
+	if err == nil || !strings.Contains(err.Error(), "DELIMITER") || strings.Contains(err.Error(), "BEGIN") {
+		t.Errorf("checkBody error = %v, want one naming DELIMITER and not the body", err)
+	}
+	for _, body := range []string{
+		"CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\n  DELIMITER ;\nEND",
+		"CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\nSET @a = 'x\ndelimiter ;\ny';\nEND",
+		"CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\n/* a\nDELIMITER ;\n*/\nEND",
+	} {
+		if err := checkBody("trigger", "t", body, ""); err != nil {
+			t.Errorf("checkBody(%q) = %v, want nil", body, err)
+		}
+	}
+}

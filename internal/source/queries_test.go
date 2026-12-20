@@ -54,12 +54,17 @@ func TestListTablesIsReadOnce(t *testing.T) {
 
 	// Tables: the list, the columns, the unique keys, and one SHOW CREATE TABLE
 	// per table. The type names come from the columns, so no SELECT ... LIMIT 0.
+	// MariaDB reads the CHECK constraints too, to find its JSON columns (B-205).
+	wantTables := int64(3 + 3)
+	if isMariaDB(t, conn) {
+		wantTables++
+	}
 	if n := queriesOf(t, s, func() {
 		if _, _, err := s.Tables(ctx); err != nil {
 			t.Fatal(err)
 		}
-	}); n != 3+3 {
-		t.Errorf("Tables sent %d statements, want 6 (list, columns, unique keys, 3 SHOW CREATE TABLE)", n)
+	}); n != wantTables {
+		t.Errorf("Tables sent %d statements, want %d (list, columns, unique keys, 3 SHOW CREATE TABLE, and on MariaDB the CHECKs)", n, wantTables)
 	}
 
 	// Views: one SHOW CREATE VIEW per view and the dependency query, but not
@@ -149,6 +154,11 @@ func TestTableInfoColumnTypes(t *testing.T) {
 	// TestTableInfoCharacterSets).
 	for i := range want {
 		want[i].CharacterSet = ti.Columns[i].CharacterSet
+		// MariaDB's JSON is a LONGTEXT with a CHECK: the driver says TEXT, and the
+		// type name is JSON on purpose (B-205, TestMariaDBJSONColumnType).
+		if want[i].Name == "js" && isMariaDB(t, conn) {
+			want[i].TypeName = "JSON"
+		}
 	}
 	if !reflect.DeepEqual(ti.Columns, want) {
 		for i := range want {

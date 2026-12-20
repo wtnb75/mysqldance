@@ -320,3 +320,166 @@ func TestPIIScanIsDeterministicAndHoldsNoText(t *testing.T) {
 		t.Error("Match carries more than the rule and the place")
 	}
 }
+
+// Two values of one rule that sit next to each other with a single separator
+// are both found: the separator that ends the first is the boundary that starts
+// the second (B-210).
+func TestPIIAdjacentValues(t *testing.T) {
+	c := piiConfig(t)
+	cases := []struct {
+		rule, value string
+		want        []string
+	}{
+		{"pii-phone-jp", "03-1234-5678/03-1234-5679", []string{"03-1234-5678", "03-1234-5679"}},
+		{"pii-phone-jp", "03-1234-5678/03-1234-5679/03-1234-5680", []string{"03-1234-5678", "03-1234-5679", "03-1234-5680"}},
+		{"pii-postal-jp", "〒100-0001 〒100-0002", []string{"100-0001", "100-0002"}},
+		{"pii-postal-jp", "100-0001 100-0002", []string{"100-0001", "100-0002"}},
+		{"pii-ipv4", "1.2.3.4,5.6.7.8", []string{"1.2.3.4", "5.6.7.8"}},
+		{"pii-credit-card", "4111111111111111 4111111111111111", []string{"4111111111111111", "4111111111111111"}},
+	}
+	for _, tc := range cases {
+		if got := secrets(c, tc.rule, tc.value); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %q: found %q, want %q", tc.rule, tc.value, got, tc.want)
+		}
+	}
+}
+
+// A number followed by more digits after a separator is not lost to the longer
+// text that fails the check (B-210).
+func TestPIIValidateShortensTheSecret(t *testing.T) {
+	c := piiConfig(t)
+	const validMyNumber = "123456789018"
+	cases := []struct {
+		rule, value string
+		want        []string
+	}{
+		{"pii-credit-card", "4111111111111111 123", []string{"4111111111111111"}},
+		{"pii-credit-card", "4111111111111112 123", nil},
+		{"pii-credit-card", "4111-1111-1111-1111 123", []string{"4111-1111-1111-1111"}},
+		{"pii-credit-card", "4111 1111 1111 1111 12", []string{"4111 1111 1111 1111"}},
+		// A digit right after the shortened secret means it is a piece of a longer run.
+		{"pii-credit-card", "4111111111111111123", nil},
+		{"pii-my-number", validMyNumber + " 12", []string{validMyNumber}},
+		{"pii-my-number", validMyNumber[:4] + " " + validMyNumber[4:8] + " " + validMyNumber[8:] + " 1234", []string{validMyNumber[:4] + " " + validMyNumber[4:8] + " " + validMyNumber[8:]}},
+		{"pii-my-number", "123456789012 1234", nil},
+	}
+	for _, tc := range cases {
+		if got := secrets(c, tc.rule, tc.value); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %q: found %q, want %q", tc.rule, tc.value, got, tc.want)
+		}
+	}
+}
+
+// The findings of a rule never overlap and come in ascending order.
+func TestPIIFindingsAreOrderedAndDisjoint(t *testing.T) {
+	c := piiConfig(t)
+	values := []string{
+		"03-1234-5678/03-1234-5679 〒100-0001 〒100-0002 4111111111111111 123 4111 1111 1111 1111",
+		"1.2.3.4,5.6.7.8,9.9.9.9 1.1.1.1",
+		"4111111111111111 4111111111111111 4111111111111111",
+	}
+	for _, v := range values {
+		last := map[string]int{}
+		for _, m := range c.Scan("db.t.c", v) {
+			if m.Start < last[m.RuleID] {
+				t.Errorf("%q: %s finding at %d overlaps or precedes the end %d of the previous one", v, m.RuleID, m.Start, last[m.RuleID])
+			}
+			last[m.RuleID] = m.Start + m.Length
+		}
+	}
+}
+
+// Without secretGroup the search goes on from the end of the whole match, as in
+// gitleaks, and an anchor does not match again where the search resumes.
+func TestScanResumeKeepsTheOldBehaviourWithoutSecretGroup(t *testing.T) {
+	c := mustParse(t, "[[rules]]\nid = \"a\"\nregex = '''[0-9]{2}'''\n[[rules]]\nid = \"b\"\nregex = '''^([0-9]{2})'''\nsecretGroup = 1\n")
+	if got := secrets(c, "a", "1234 56"); !reflect.DeepEqual(got, []string{"12", "34", "56"}) {
+		t.Errorf("a: %q", got)
+	}
+	if got := secrets(c, "b", "123456"); !reflect.DeepEqual(got, []string{"12"}) {
+		t.Errorf("b: %q", got)
+	}
+}
+
+// A secret that was shortened passes the entropy check again, on its own text.
+func TestShortenedSecretIsCheckedForEntropyAgain(t *testing.T) {
+	const rule = "[[rules]]\nid = \"a\"\nregex = '''(?:^|[^0-9])([0-9]+(?: [0-9]+)*)'''\nsecretGroup = 1\nvalidate = \"luhn\"\n"
+	value := "4111111111111111 123"
+	if got := secrets(mustParse(t, rule), "a", value); !reflect.DeepEqual(got, []string{"4111111111111111"}) {
+		t.Errorf("without entropy: %q", got)
+	}
+	// The whole text has an entropy of about 1.06, the shortened secret 0.34.
+	if got := secrets(mustParse(t, rule+"entropy = 0.8\n"), "a", value); got != nil {
+		t.Errorf("with entropy: %q", got)
+	}
+}
+
+// Documented behaviour: a long run of separated digits that is not a card as a
+// whole is cut back to the longest prefix that passes the check, down to the
+// least digits of the rule. A prefix passes Luhn by chance about once in ten.
+func TestPIIShortenCutsALongInvalidRunBackToAPassingPrefix(t *testing.T) {
+	c := piiConfig(t)
+	// 1234 5678 9012 3456 7890 is not a card; no prefix of 13 to 19 digits passes.
+	if got := secrets(c, "pii-credit-card", "1234 5678 9012 3456 7890"); got != nil {
+		t.Errorf("invalid run: %q", got)
+	}
+	// A valid card followed by invalid groups keeps the valid prefix.
+	if got := secrets(c, "pii-credit-card", "4111 1111 1111 1111 1234 5678"); !reflect.DeepEqual(got, []string{"4111 1111 1111 1111"}) {
+		t.Errorf("valid prefix: %q", got)
+	}
+}
+
+// A number that follows a short run of digits is still missed (the spec keeps
+// this limit): the run takes the whole text and no prefix is a card.
+func TestPIIShortRunBeforeACardIsStillMissed(t *testing.T) {
+	c := piiConfig(t)
+	if got := secrets(c, "pii-credit-card", "123 4111111111111111"); got != nil {
+		t.Errorf("found %q", got)
+	}
+}
+
+// Shortened secrets and the digits that follow them keep the findings ordered
+// and disjoint when more matches follow in the same text.
+func TestPIIShortenedSecretThenMoreMatches(t *testing.T) {
+	c := piiConfig(t)
+	v := "4111111111111111 123, 4111111111111111 456, 03-1234-5678/03-1234-5679"
+	last := map[string]int{}
+	n := 0
+	for _, m := range c.Scan("db.t.c", v) {
+		if m.Start < last[m.RuleID] {
+			t.Errorf("%s at %d precedes the end %d", m.RuleID, m.Start, last[m.RuleID])
+		}
+		last[m.RuleID] = m.Start + m.Length
+		if m.RuleID == "pii-credit-card" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("cards found: %d, want 2", n)
+	}
+}
+
+// An assertion that looks back stops a resumed search from matching again at
+// its start, but only when it can begin the match; one that ends it does not.
+func TestScanResumeStartAssertion(t *testing.T) {
+	c := mustParse(t, "[[rules]]\nid = \"lead-b\"\nregex = '''\\b([0-9]{2})'''\nsecretGroup = 1\n"+
+		"[[rules]]\nid = \"trail-b\"\nregex = '''(-x)\\b'''\nsecretGroup = 1\n"+
+		"[[rules]]\nid = \"alt\"\nregex = '''(?:^|[^0-9])([0-9]{2})'''\nsecretGroup = 1\n"+
+		"[[rules]]\nid = \"user\"\nregex = '''x:([0-9]{2})[a-z]'''\nsecretGroup = 1\n")
+	if got := secrets(c, "lead-b", "123456"); !reflect.DeepEqual(got, []string{"12"}) {
+		t.Errorf("lead-b: %q", got)
+	}
+	if got := secrets(c, "trail-b", "-x-x"); !reflect.DeepEqual(got, []string{"-x", "-x"}) {
+		t.Errorf("trail-b: %q", got)
+	}
+	if got := secrets(c, "alt", "12 34"); !reflect.DeepEqual(got, []string{"12", "34"}) {
+		t.Errorf("alt: %q", got)
+	}
+	if got := secrets(c, "alt", "1234"); !reflect.DeepEqual(got, []string{"12"}) {
+		t.Errorf("alt, no separator: %q", got)
+	}
+	// A user rule with a secret group goes on from the end of the secret too.
+	if got := secrets(c, "user", "x:12ax:34b"); !reflect.DeepEqual(got, []string{"12", "34"}) {
+		t.Errorf("user: %q", got)
+	}
+}

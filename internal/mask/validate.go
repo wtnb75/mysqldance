@@ -60,6 +60,10 @@ type CatalogTable struct {
 	OrderBy     []string
 	Indexes     []CatalogIndex
 	ForeignKeys []CatalogFK
+	// Checks and Partitions are what the server evaluates when a row is
+	// inserted (B-208): see checkReaders.
+	Checks     []CatalogCheck
+	Partitions []CatalogPartition
 }
 
 // rowsNotOutput reports whether the table puts no rows in the output: a view, a
@@ -313,6 +317,12 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 				continue
 			}
 		}
+		if checkedTransform(t.Name) && !e.Rule.Checked {
+			if readers := tbl.checkReaders(col.Name); len(readers) > 0 {
+				bad("%v", checkedError(t, *col, *tbl, readers))
+				continue
+			}
+		}
 		if err := cat.checkKeys(dbName, *tbl, *col, t, e.Rule, byColumn, salt != nil && salt.perColumn); err != nil {
 			bad("%v", err)
 			continue
@@ -365,6 +375,17 @@ func checkUnsupported(r Rule) error {
 	return fmt.Errorf("%s is not supported in this version", strings.Join(keys, ", "))
 }
 
+// wholeColumnType is the type a rule for the whole column sees. A LONGTEXT
+// column that is JSON by its CHECK (MariaDB, B-205) is typed JSON so that
+// paths can be given, but a rule for the whole column is still checked and built
+// for the text it was before.
+func wholeColumnType(typeName, dataType string) string {
+	if strings.EqualFold(typeName, "JSON") && strings.EqualFold(dataType, "longtext") {
+		return "TEXT"
+	}
+	return typeName
+}
+
 // checkApplies checks the transform of a rule against the type of the column.
 // A rule given per JSON path needs a JSON column; the type of what a path
 // reaches is not known here, so the transforms below a path are checked for
@@ -380,9 +401,9 @@ func checkApplies(e Entry, col CatalogColumn, reg *Registry) error {
 	if !ok {
 		return fmt.Errorf("unknown transform %q", e.Rule.Use)
 	}
-	if !t.appliesTo(col.TypeName) {
+	if !t.appliesTo(wholeColumnType(col.TypeName, col.DataType)) {
 		return fmt.Errorf("transform %q does not apply to column %q of type %s (applies to: %s)",
-			t.Name, col.Name, col.TypeName, strings.Join(t.Types, ", "))
+			t.Name, col.Name, wholeColumnType(col.TypeName, col.DataType), strings.Join(t.Types, ", "))
 	}
 	return nil
 }
@@ -702,7 +723,7 @@ func tableColumns(tbl *CatalogTable) []Column {
 			continue
 		}
 		out = append(out, Column{
-			Name: c.Name, TypeName: c.TypeName, ColumnType: c.ColumnType, DataType: c.DataType,
+			Name: c.Name, TypeName: wholeColumnType(c.TypeName, c.DataType), ColumnType: c.ColumnType, DataType: c.DataType,
 			CharacterSet: c.CharacterSet, Nullable: c.Nullable, Index: len(out),
 		})
 	}
