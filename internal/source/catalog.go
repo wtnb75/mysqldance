@@ -111,6 +111,9 @@ type columnRow struct {
 	nullable  bool
 	generated bool
 	invisible bool
+	// json is set for a LONGTEXT column that is JSON by its CHECK (MariaDB, see
+	// jsoncolumn.go).
+	json bool
 }
 
 func (s *Snapshot) listColumns(ctx context.Context) (map[string][]columnRow, error) {
@@ -135,7 +138,15 @@ func (s *Snapshot) listColumns(ctx context.Context) (map[string][]columnRow, err
 		c.invisible = strings.Contains(extra, "INVISIBLE")
 		out[table] = append(out[table], c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Close the result before the next query on the same connection.
+	_ = rows.Close()
+	if err := s.markJSONColumns(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // listUniqueKeys returns, per table, unique index name -> key columns.
@@ -337,6 +348,9 @@ func (s *Snapshot) tableColumns(ctx context.Context, table string, cols []column
 		names = append(names, c.name)
 		name, ok := catalogTypeName(c.dataType, c.columnType)
 		mapped = mapped && ok
+		if c.json {
+			name = "JSON"
+		}
 		out = append(out, sqlvalue.Column{Name: c.name, TypeName: name, CharacterSet: c.charset})
 	}
 	if mapped {
@@ -349,6 +363,9 @@ func (s *Snapshot) tableColumns(ctx context.Context, table string, cols []column
 	// The driver does not know the character sets: they stay the catalog's.
 	for i := range typed {
 		typed[i].CharacterSet = out[i].CharacterSet
+		if out[i].TypeName == "JSON" {
+			typed[i].TypeName = "JSON"
+		}
 	}
 	return typed, nil
 }

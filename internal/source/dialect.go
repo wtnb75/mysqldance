@@ -75,6 +75,9 @@ type dialect struct {
 	// escapedCheckClause: CHECK_CLAUSE comes back escaped once more (MySQL 8.0
 	// and 8.4: \' for a quote, \\ for a backslash), see unescapeCheckClause.
 	escapedCheckClause bool
+	// jsonCheckAlias is set for a server that has no JSON type: it spells JSON as
+	// LONGTEXT with a CHECK (json_valid(column)) (MariaDB), see jsoncolumn.go.
+	jsonCheckAlias bool
 	// noGlobalLock is set for a server that rejects FLUSH TABLES WITH READ LOCK
 	// (TiDB). It is never taken: a dump reads inside START TRANSACTION WITH
 	// CONSISTENT SNAPSHOT only, and --jobs above 1 is refused (see
@@ -179,6 +182,7 @@ var mariadb = func() dialect {
 	d.defChecks = "SELECT TABLE_NAME, CONSTRAINT_NAME, CHECK_CLAUSE, 'YES'" +
 		" FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ?"
 	d.escapedCheckClause = false
+	d.jsonCheckAlias = true
 	return d
 }()
 
