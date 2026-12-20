@@ -62,7 +62,7 @@ func (t CatalogTable) checkReaders(column string) []string {
 // checkedError is the error of a fixed or nullify rule on a column that a CHECK
 // constraint or a partition expression reads, without `checked: true`.
 func checkedError(t Transform, col CatalogColumn, tbl CatalogTable, readers []string) error {
-	return fmt.Errorf("transform %q writes a value that is not looked at by the server's checks, and column %q of table %q is read by %s: the restore can fail on it. Once you have checked that the value fits, write `checked: true` in the rule",
+	return fmt.Errorf("transform %q writes a value that the dump does not test against the CHECK constraints and partition rules that read column %q of table %q (%s): the restore can fail on it. Once you have checked that the value fits, write `checked: true` in the rule",
 		t.Name, col.Name, tbl.Name, strings.Join(readers, ", "))
 }
 

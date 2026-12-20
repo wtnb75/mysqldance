@@ -197,4 +197,38 @@ func TestATagCannotSetChecked(t *testing.T) {
 	if err == nil {
 		t.Fatal("a tag set checked")
 	}
+	if !strings.Contains(err.Error(), "checked") {
+		t.Errorf("error %q does not mention checked", err)
+	}
+}
+
+func TestCheckedWildcardAndKeyPartition(t *testing.T) {
+	reg := DefaultRegistry()
+	cat := Catalog{Databases: map[string][]CatalogTable{"shop": {{
+		Name: "k",
+		Columns: []CatalogColumn{
+			{Name: "id", TypeName: "INT", DataType: "int", ColumnType: "int"},
+			{Name: "note", TypeName: "VARCHAR", DataType: "varchar", ColumnType: "varchar(20)", Nullable: true},
+		},
+		Partitions: []CatalogPartition{{Method: "KEY", Expression: "`id`"}},
+	}}}}
+	for name, tt := range map[string]struct {
+		rule string
+		fail bool
+	}{
+		"key column": {"shop.k.id:\n    use: nullify\n", true},
+		"wildcard":   {"shop.k.*:\n    use: nullify\n", true},
+		"other":      {"shop.k.note:\n    use: nullify\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, err := Parse([]byte("version: 1\nrules:\n  "+tt.rule), reg)
+			if err != nil {
+				t.Skipf("Parse: %v", err)
+			}
+			_, err = r.Resolve(cat, reg, nil)
+			if tt.fail != (err != nil) {
+				t.Errorf("Resolve = %v, want failure %v", err, tt.fail)
+			}
+		})
+	}
 }
