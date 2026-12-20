@@ -2,6 +2,7 @@ package scan
 
 import (
 	"regexp/syntax"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -58,12 +59,7 @@ func hasStartAssertion(re *syntax.Regexp) bool {
 		}
 		return false
 	}
-	for _, s := range re.Sub {
-		if hasStartAssertion(s) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(re.Sub, hasStartAssertion)
 }
 
 // canBeEmpty reports whether re can match the empty string (conservatively
@@ -84,12 +80,7 @@ func canBeEmpty(re *syntax.Regexp) bool {
 		}
 		return true
 	case syntax.OpAlternate:
-		for _, s := range re.Sub {
-			if canBeEmpty(s) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(re.Sub, canBeEmpty)
 	}
 	return true
 }

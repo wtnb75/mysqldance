@@ -120,7 +120,7 @@ func TestMaskValueMatchesTheDump(t *testing.T) {
 // from the text of the dump: one record per line, starting with "(id,".
 func dumpRecord(dumped string, id int) string {
 	prefix := "(" + strconv.Itoa(id) + ","
-	for _, line := range strings.Split(dumped, "\n") {
+	for line := range strings.SplitSeq(dumped, "\n") {
 		if strings.HasPrefix(line, prefix) {
 			return line
 		}
