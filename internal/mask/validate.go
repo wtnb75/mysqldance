@@ -60,6 +60,10 @@ type CatalogTable struct {
 	OrderBy     []string
 	Indexes     []CatalogIndex
 	ForeignKeys []CatalogFK
+	// Checks and Partitions are what the server evaluates when a row is
+	// inserted (B-208): see checkReaders.
+	Checks     []CatalogCheck
+	Partitions []CatalogPartition
 }
 
 // rowsNotOutput reports whether the table puts no rows in the output: a view, a
@@ -310,6 +314,12 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		if t.Derived {
 			if err := cat.checkDerive(dbName, *tbl, *col, e.Rule, reg, byColumn); err != nil {
 				bad("%v", err)
+				continue
+			}
+		}
+		if checkedTransform(t.Name) && !e.Rule.Checked {
+			if readers := tbl.checkReaders(col.Name); len(readers) > 0 {
+				bad("%v", checkedError(t, *col, *tbl, readers))
 				continue
 			}
 		}

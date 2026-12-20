@@ -25,6 +25,11 @@ func TestCatalogTables(t *testing.T) {
 				ForeignKeys: []ForeignKey{{
 					Name: "fk", Columns: []string{"id"}, RefSchema: "o", RefTable: "p", RefColumns: []string{"pid"},
 				}},
+				Checks: []CheckDef{{Name: "ck", Clause: "(`s` <> '')", Enforced: true}, {Name: "ck2", Clause: "(`id` > 0)"}},
+				Partitions: []PartitionDef{
+					{Method: "RANGE COLUMNS", Expression: "`id`"},
+					{Method: "HASH", Expression: "length(`s`)", Sub: true},
+				},
 			},
 		},
 	}
@@ -44,6 +49,11 @@ func TestCatalogTables(t *testing.T) {
 		// marked; so is the column of which only a prefix is indexed.
 		Indexes:     []mask.CatalogIndex{{Name: "uq", Unique: true, Columns: []string{"s"}, PrefixColumns: []string{"s"}, Functional: true}},
 		ForeignKeys: []mask.CatalogFK{{Name: "fk", Columns: []string{"id"}, RefDB: "o", RefTable: "p", RefColumns: []string{"pid"}}},
+		Checks:      []mask.CatalogCheck{{Name: "ck", Clause: "(`s` <> '')"}, {Name: "ck2", Clause: "(`id` > 0)", NotEnforced: true}},
+		Partitions: []mask.CatalogPartition{
+			{Method: "RANGE COLUMNS", Expression: "`id`"},
+			{Method: "HASH", Expression: "length(`s`)", Sub: true},
+		},
 	}
 	if !reflect.DeepEqual(got[3], want) {
 		t.Errorf("got  %+v\nwant %+v", got[3], want)

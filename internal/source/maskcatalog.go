@@ -75,6 +75,12 @@ func CatalogTables(objects []Object) []mask.CatalogTable {
 				Name: fk.Name, Columns: fk.Columns, RefDB: fk.RefSchema, RefTable: fk.RefTable, RefColumns: fk.RefColumns,
 			})
 		}
+		for _, c := range o.Def.Checks {
+			t.Checks = append(t.Checks, mask.CatalogCheck{Name: c.Name, Clause: c.Clause, NotEnforced: !c.Enforced})
+		}
+		for _, p := range o.Def.Partitions {
+			t.Partitions = append(t.Partitions, mask.CatalogPartition{Method: p.Method, Expression: p.Expression, Sub: p.Sub})
+		}
 		out[i] = t
 	}
 	return out
