@@ -175,6 +175,58 @@ func TestPrivilegesThroughARole(t *testing.T) {
 	}
 }
 
+// TestPrivilegesThroughAnInactiveRole (B-211): an account whose TRIGGER comes only
+// from a role that is not in effect sees no trigger, and must be refused, not
+// skipped. With the role made the default one, the same account lists it.
+func TestPrivilegesThroughAnInactiveRole(t *testing.T) {
+	cfg, db, conn := testDB(t)
+	mustExec(t, conn,
+		"CREATE TABLE t (id INT PRIMARY KEY)",
+		"CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW SET NEW.id = NEW.id",
+	)
+	role := testUser("mdi_", db)
+	user := testUser("mdv_", db)
+	if _, err := conn.ExecContext(context.Background(), "CREATE ROLE '"+role+"'"); err != nil {
+		t.Skipf("the server has no roles: %v", err)
+	}
+	t.Cleanup(func() { mustExec(t, conn, "DROP ROLE '"+role+"'") })
+	mustExec(t, conn,
+		"GRANT TRIGGER ON *.* TO '"+role+"'",
+		"CREATE USER '"+user+"'@'%' IDENTIFIED BY 'pw'",
+		"GRANT SELECT ON `"+db+"`.* TO '"+user+"'@'%'",
+		"GRANT '"+role+"' TO '"+user+"'@'%'",
+	)
+	t.Cleanup(func() { mustExec(t, conn, "DROP USER '"+user+"'@'%'") })
+	cfg.User, cfg.Password, cfg.NoLock = user, "pw", true
+
+	// An account with the role granted but not in effect. A server that turns
+	// every role on (activate_all_roles_on_login, mandatory_roles) cannot show it.
+	probe := openSnapshot(t, cfg, db)
+	var cur string
+	if err := probe.conn.QueryRowContext(context.Background(), "SELECT IFNULL(CURRENT_ROLE(), 'NONE')").Scan(&cur); err != nil {
+		t.Fatal(err)
+	}
+	if cur != "NONE" {
+		t.Skipf("the server turns the role on at login (CURRENT_ROLE() = %s)", cur)
+	}
+	_, err := probe.Triggers(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "may not list") {
+		t.Fatalf("Triggers with a role that is not in effect: %v; want the missing privilege", err)
+	}
+
+	// MySQL says TO, MariaDB says FOR.
+	if _, err := conn.ExecContext(context.Background(), "SET DEFAULT ROLE '"+role+"' TO '"+user+"'@'%'"); err != nil {
+		mustExec(t, conn, "SET DEFAULT ROLE '"+role+"' FOR '"+user+"'@'%'")
+	}
+	s := openSnapshot(t, cfg, db)
+	if l, err := s.Triggers(context.Background()); err != nil || len(l) != 1 {
+		t.Errorf("Triggers with the role in effect = %d, %v; want 1, nil", len(l), err)
+	}
+	if !s.grantsOK {
+		t.Errorf("the privileges of the role in effect were not read: the check was skipped")
+	}
+}
+
 // TestFullPrivilegesListEverything: the administrator of the test server is
 // not refused (no false alarm for an account that holds the privileges).
 func TestFullPrivilegesListEverything(t *testing.T) {
