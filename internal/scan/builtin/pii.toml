@@ -10,15 +10,15 @@
 # (an IPv4 address looks like a version number). A scan that finds nothing does
 # not prove that the data holds no personal information.
 #
-# Known limits: two values of one rule that sit next to each other with a single
-# separator character (03-1234-5678/03-1234-5679) are found once, since the
-# separator is the boundary of both; a card number followed by more digits
-# (4111111111111111 123) is not found; and pii-ipv6 matches short words such as
-# a::b. A rule of the same id in your own file replaces a rule here entirely.
+# Known limits: pii-ipv6 matches short words such as a::b. A rule of the same id
+# in your own file replaces a rule here entirely.
 #
 # The patterns are RE2 (no look-ahead). Where a value must not be a piece of a
 # longer run of digits, the boundary is a captured non-digit (or the start or end
-# of the value) around the secret, and secretGroup names the secret. No rule
+# of the value) around the secret, and secretGroup names the secret. The search
+# for the next value goes on from the end of the secret, so a value right after
+# a one-character separator is found too, and a check that fails (validate) is
+# tried again on shorter starts of the secret. No rule
 # here has an allowlist with paths, so none depends on how paths are matched.
 
 [[rules]]

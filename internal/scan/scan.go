@@ -49,6 +49,7 @@ type rule struct {
 	entropy     float64
 	secretGroup int
 	validate    func(secret string) bool // nil: no check
+	shape       ruleShape
 	allow       []*allowlist
 }
 
@@ -228,6 +229,9 @@ func (p *parser) rule(rd ruleDoc, label string) *rule {
 	r := &rule{id: rd.ID, entropy: rd.Entropy, secretGroup: rd.SecretGroup}
 	if rd.Regex != "" {
 		r.regex = p.compile(rd.Regex, label+": regex")
+		if r.regex != nil {
+			r.shape = shapeOf(rd.Regex, rd.SecretGroup)
+		}
 	}
 	if rd.Path != "" {
 		r.path = p.compile(rd.Path, label+": path")
@@ -379,14 +383,19 @@ func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 			}
 			continue
 		}
-		for _, loc := range r.regex.FindAllStringSubmatchIndex(value, -1) {
+		// handle judges one match and returns the end of what it used: the
+		// place where a search for the next match of a rule with a secret
+		// group goes on.
+		handle := func(loc []int) int {
 			start, end := loc[0], loc[1]
+			resume := loc[1]
 			// The secret is the chosen group, else the first non-empty group.
 			// A group that is absent or empty never hides a finding: the
 			// whole match is reported instead.
 			if g := r.secretGroup; g > 0 {
 				if loc[2*g] >= 0 && loc[2*g+1] > loc[2*g] {
 					start, end = loc[2*g], loc[2*g+1]
+					resume = end
 				}
 			} else {
 				for i := 2; i+1 < len(loc); i += 2 {
@@ -397,19 +406,57 @@ func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 				}
 			}
 			if end <= start {
-				continue
+				return resume
 			}
 			secret := value[start:end]
 			if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
-				continue
+				return resume
 			}
 			if r.validate != nil && !r.validate(secret) {
-				continue
+				// The regex takes the longest run, which may reach into digits
+				// that follow a separator. Take the longest start of it that
+				// passes instead, and go on from there.
+				e := shorten(value, start, end, r.shape.minDigits, r.validate)
+				if e < 0 {
+					return resume
+				}
+				if r.secretGroup > 0 {
+					resume = e
+				}
+				end = e
+				secret = value[start:end]
+				loc = []int{loc[0], min(loc[1], end)}
+				// The entropy was read on the longer text; the shorter secret has
+				// to pass it too.
+				if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
+					return resume
+				}
 			}
 			if c.allowed(r, path, secret, value[loc[0]:loc[1]], func() string { return matchLines(value, loc[0], loc[1]) }) {
-				continue
+				return resume
 			}
 			out = append(out, Match{RuleID: r.id, Start: start, Length: end - start})
+			return resume
+		}
+		if r.secretGroup == 0 {
+			for _, loc := range r.regex.FindAllStringSubmatchIndex(value, -1) {
+				handle(loc)
+			}
+			continue
+		}
+		// A rule with a secret group goes on from the end of the secret, not of
+		// the match, so that the character that bounds it on the right can
+		// bound the next value on the left.
+		for from := 0; from <= len(value); {
+			loc := r.find(value, from)
+			if loc == nil {
+				break
+			}
+			next := handle(loc)
+			if next <= from {
+				next = from + nextRune(value[from:])
+			}
+			from = next
 		}
 	}
 	return out
@@ -468,4 +515,30 @@ func shannonEntropy(s string) float64 {
 		e -= f * math.Log2(f)
 	}
 	return e
+}
+
+// find is the first match of the rule in value at or after from, as byte
+// offsets into value. A search that starts inside the value sees its start as
+// the start of the text, so for a regex with an assertion that looks back (^,
+// \b) a match that begins right at from, with nothing before its secret, is not
+// believed: the search moves one rune on.
+func (r *rule) find(value string, from int) []int {
+	for from <= len(value) {
+		loc := r.regex.FindStringSubmatchIndex(value[from:])
+		if loc == nil {
+			return nil
+		}
+		g := r.secretGroup
+		if from > 0 && r.shape.ctxStart && loc[0] == 0 && loc[2*g] == 0 {
+			from += nextRune(value[from:])
+			continue
+		}
+		for i := range loc {
+			if loc[i] >= 0 {
+				loc[i] += from
+			}
+		}
+		return loc
+	}
+	return nil
 }
