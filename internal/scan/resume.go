@@ -39,10 +39,24 @@ func shapeOf(expr string, group int) ruleShape {
 	return sh
 }
 
+// hasStartAssertion reports whether a match can begin with an assertion that
+// looks back (^, \b, \B). An assertion that only ends the match, as in
+// (foo)\b, is not one: it never sees the text before the match.
 func hasStartAssertion(re *syntax.Regexp) bool {
 	switch re.Op {
 	case syntax.OpBeginLine, syntax.OpBeginText, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
 		return true
+	case syntax.OpConcat:
+		// An element that can match nothing lets the next one start the match.
+		for _, s := range re.Sub {
+			if hasStartAssertion(s) {
+				return true
+			}
+			if !canBeEmpty(s) {
+				return false
+			}
+		}
+		return false
 	}
 	for _, s := range re.Sub {
 		if hasStartAssertion(s) {
@@ -50,6 +64,34 @@ func hasStartAssertion(re *syntax.Regexp) bool {
 		}
 	}
 	return false
+}
+
+// canBeEmpty reports whether re can match the empty string (conservatively
+// true for anything it does not know).
+func canBeEmpty(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpLiteral, syntax.OpCharClass, syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return false
+	case syntax.OpPlus, syntax.OpCapture:
+		return canBeEmpty(re.Sub[0])
+	case syntax.OpRepeat:
+		return re.Min == 0 || canBeEmpty(re.Sub[0])
+	case syntax.OpConcat:
+		for _, s := range re.Sub {
+			if !canBeEmpty(s) {
+				return false
+			}
+		}
+		return true
+	case syntax.OpAlternate:
+		for _, s := range re.Sub {
+			if canBeEmpty(s) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
 }
 
 func findGroup(re *syntax.Regexp, n int) *syntax.Regexp {

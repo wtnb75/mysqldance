@@ -426,6 +426,11 @@ func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 				end = e
 				secret = value[start:end]
 				loc = []int{loc[0], min(loc[1], end)}
+				// The entropy was read on the longer text; the shorter secret has
+				// to pass it too.
+				if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
+					return resume
+				}
 			}
 			if c.allowed(r, path, secret, value[loc[0]:loc[1]], func() string { return matchLines(value, loc[0], loc[1]) }) {
 				return resume
