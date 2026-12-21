@@ -23,6 +23,10 @@ type Options struct {
 	Source source.Config
 	DBs    []string
 	Log    *slog.Logger
+	// Target is the --target of the dump that check asks about (mysql, sqlite or
+	// postgres; empty means mysql). NoScan leaves out the checks that read rows.
+	Target string
+	NoScan bool
 }
 
 // Run asks the server and returns the results in the order of Sort. The error
@@ -31,7 +35,7 @@ type Options struct {
 func Run(ctx context.Context, opt Options) ([]finding.Finding, error) {
 	cfg := opt.Source
 	cfg.Log = opt.Log
-	fs, err := source.Inspect(ctx, cfg, opt.DBs)
+	fs, err := source.InspectWith(ctx, cfg, opt.DBs, source.InspectOptions{Target: opt.Target, NoScan: opt.NoScan})
 	if err != nil {
 		return nil, err
 	}

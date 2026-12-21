@@ -22,14 +22,15 @@ const errTableAccessDenied = 1142
 // catalogFindings runs the checks of mysqldance check that read the catalog of
 // one database (design document, section 13.4): C04 (the definition of the
 // views), C05 (the columns and the triggers the account may read), C06 (tables
-// that are not InnoDB) and C07 (objects of a type that cannot be dumped). Where
+// that are not InnoDB), C07 (objects of a type that cannot be dumped) and C09
+// (the zero dates of the columns, the only one of them that reads rows). Where
 // the dump stops at the first problem, this collects every one. It sends reads
 // only, and takes no lock and no snapshot: s is the connection of the check with
 // the name of the database, not an opened snapshot.
 //
 // The Object of a result is "database.name", so that two databases do not
 // confuse the check (R-268 in docs/review-decisions.md).
-func (s *Snapshot) catalogFindings(ctx context.Context) ([]finding.Finding, error) {
+func (s *Snapshot) catalogFindings(ctx context.Context, opt InspectOptions) ([]finding.Finding, error) {
 	list, err := s.queryTables(ctx)
 	if err != nil {
 		return nil, err
@@ -67,7 +68,23 @@ func (s *Snapshot) catalogFindings(ctx context.Context) ([]finding.Finding, erro
 	out = append(out, tfs...)
 
 	out = append(out, lockFindings(s.dialect, engines)...)
-	return append(out, s.qualify(tableTypeFindings(list))...), nil
+	out = append(out, s.qualify(tableTypeFindings(list))...)
+
+	// C09: the default is read from the catalog, so it is checked also with
+	// --no-scan; the values need a pass over the rows.
+	zfs, err := s.zeroDefaultFindings(ctx, tables, opt)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, s.qualify(zfs)...)
+	if !opt.NoScan {
+		zfs, err := s.zeroDateFindings(ctx, tables, opt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s.qualify(zfs)...)
+	}
+	return out, nil
 }
 
 // lockFindings is the check C06 as `check` words it. A dialect without a

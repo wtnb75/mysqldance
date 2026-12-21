@@ -20,8 +20,8 @@ const errSyntax = 1064
 
 // Inspect runs the checks of mysqldance check that need a connection only
 // (design document, section 13): C01 (the version and the dialect), C02 (TLS),
-// C14 (the databases) and C04 to C07 (the catalog of each database that
-// exists). It returns every result, where Open stops at the first error. A failure that is a result (an unsupported version, a TLS
+// C14 (the databases), C04 to C07 and C09 (the catalog of each database that
+// exists, and for C09 its rows unless opt.NoScan). It returns every result, where Open stops at the first error. A failure that is a result (an unsupported version, a TLS
 // handshake that failed, a missing database) is a finding; a failure that stops
 // the check from running (no connection, a wrong password, a broken query) is
 // the error.
@@ -31,12 +31,18 @@ const errSyntax = 1064
 // START TRANSACTION READ ONLY where the server has it. No lock is taken and no
 // snapshot is started. cfg.Jobs, NoLock and ExcludeTables do not matter here.
 func Inspect(ctx context.Context, cfg Config, dbs []string) ([]finding.Finding, error) {
-	return inspect(ctx, cfg, dbs, nil)
+	return InspectWith(ctx, cfg, dbs, InspectOptions{})
+}
+
+// InspectWith is Inspect for the dump that opt describes: its target, and
+// whether the rows are read (section 13.3).
+func InspectWith(ctx context.Context, cfg Config, dbs []string, opt InspectOptions) ([]finding.Finding, error) {
+	return inspect(ctx, cfg, dbs, opt, nil)
 }
 
 // inspect is Inspect with seen, which the tests use to see every statement that
 // was sent.
-func inspect(ctx context.Context, cfg Config, dbs []string, seen func(string)) (fs []finding.Finding, err error) {
+func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, seen func(string)) (fs []finding.Finding, err error) {
 	if len(dbs) == 0 {
 		return nil, errors.New("no database to check")
 	}
@@ -118,11 +124,21 @@ func inspect(ctx context.Context, cfg Config, dbs []string, seen func(string)) (
 		if f.ID != "C14" || f.Severity != finding.OK {
 			continue
 		}
-		cfs, err := checkSnapshot(conn, d, f.Object, lg).catalogFindings(ctx)
+		cfs, err := checkSnapshot(conn, d, f.Object, lg).catalogFindings(ctx, opt)
 		if err != nil {
 			return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 		}
 		fs = append(fs, cfs...)
+	}
+	zf, found, err := zeroDateSettings(ctx, conn)
+	if err != nil {
+		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
+	}
+	if found {
+		fs = append(fs, zf)
+	}
+	if opt.NoScan {
+		fs = append(fs, noScanFinding())
 	}
 	return fs, nil
 }

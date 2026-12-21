@@ -50,6 +50,48 @@ func TestParseCheckDefaults(t *testing.T) {
 	}
 }
 
+func TestParseCheckTargetAndNoScan(t *testing.T) {
+	got, err := parseCheck([]string{"shop"}, noEnv, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Target != targetMySQL || got.NoScan {
+		t.Errorf("defaults: target %q, no-scan %v; want mysql and false", got.Target, got.NoScan)
+	}
+	for _, target := range []string{targetMySQL, targetSQLite, targetPostgres} {
+		got, err := parseCheck([]string{"--target", target, "--no-scan", "shop"}, noEnv, io.Discard)
+		if err != nil {
+			t.Fatalf("--target %s: %v", target, err)
+		}
+		if got.Target != target || !got.NoScan {
+			t.Errorf("--target %s --no-scan: got target %q, no-scan %v", target, got.Target, got.NoScan)
+		}
+	}
+	// The flags may come after the database, like the others.
+	if got, err := parseCheck([]string{"shop", "--target=postgres"}, noEnv, io.Discard); err != nil || got.Target != targetPostgres {
+		t.Errorf("--target after the database: %+v, %v", got.Target, err)
+	}
+}
+
+// TestParseCheckBadTargetIsTheUsageErrorOfTheDump checks that a wrong --target
+// gets the dump's message and the usage, with the exit status 2.
+func TestParseCheckBadTargetIsTheUsageErrorOfTheDump(t *testing.T) {
+	var checkErr bytes.Buffer
+	if _, err := parseCheck([]string{"--target", "oracle", "shop"}, noEnv, &checkErr); err == nil {
+		t.Fatal("a wrong --target must fail")
+	}
+	if _, err := parseArgs([]string{"--target", "oracle", "-o", "out", "shop"}, noEnv); err == nil {
+		t.Fatal("the dump must fail too")
+	}
+	want := `--target must be mysql, sqlite or postgres, not "oracle"`
+	if !strings.Contains(checkErr.String(), "mysqldance check: "+want) || !strings.Contains(checkErr.String(), "usage: mysqldance check") {
+		t.Errorf("check wrote:\n%s", checkErr.String())
+	}
+	if got := runCheck([]string{"--target", "oracle", "shop"}, noEnv, io.Discard, io.Discard); got != checkCannotRun {
+		t.Errorf("exit %d, want %d", got, checkCannotRun)
+	}
+}
+
 func TestParseCheckRefusals(t *testing.T) {
 	for _, args := range [][]string{
 		{},                                   // no database
@@ -60,8 +102,8 @@ func TestParseCheckRefusals(t *testing.T) {
 		{"--no-lock", "shop"},                // belongs to the checks that come later
 		{"--exclude-table", "a.b", "shop"},   // the same
 		{"--jobs", "2", "shop"},              // the same
-		{"--target", "postgres", "shop"},     // the same
-		{"--no-scan", "shop"},                // the same
+		{"--target", "oracle", "shop"},       // unknown target
+		{"--target", "", "shop"},             // empty target
 		{"--log-level", "loud", "shop"},      // unknown level
 		{"--password-file", "/no/file", "x"}, // unreadable
 	} {

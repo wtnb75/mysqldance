@@ -92,7 +92,8 @@ database name.
 Checks: C01 server version and dialect, C02 TLS of this connection, C04 views
 whose definition the account may not read, C05 columns it may not read and the
 TRIGGER privilege, C06 tables that are not InnoDB, C07 objects that cannot be
-dumped (a MariaDB SEQUENCE), C14 the databases (a system database, or one that
+dumped (a MariaDB SEQUENCE), C09 zero dates (the columns that hold one, and the
+settings and defaults that make one), C14 the databases (a system database, or one that
 does not exist).
 Exit status: 0 no finding at --fail-on or above, 1 at least one, 2 could not
 check (a wrong flag, no connection or login, a failed query). A failed TLS
@@ -115,6 +116,12 @@ password of --defaults-file.
       --tls-min-version V    1.0, 1.1, 1.2 or 1.3 (default 1.2); see the README
       --tls-legacy-ciphers   also offer RSA key exchange cipher suites. Both only
                              with a mode that uses TLS
+      --target DBMS          mysql, sqlite or postgres: the --target of the dump to
+                             ask about; it sets the severity of C09 (default
+                             mysql)
+      --no-scan              do not read the rows of the tables (C09 counts the
+                             zero dates in them); the checks of the structure
+                             run, and one info says what was left out
       --format FORMAT        table or json (one JSON object per line: id,
                              severity, scope, object, message, recommend);
                              default table
@@ -126,8 +133,11 @@ password of --defaults-file.
 `)
 	}
 	var rf readFlags
-	var format, failOn string
+	var format, failOn, target string
+	var noScan bool
 	rf.registerConn(fs)
+	fs.StringVar(&target, "target", targetMySQL, "")
+	fs.BoolVar(&noScan, "no-scan", false, "")
 	fs.StringVar(&format, "format", checkFormatTable, "")
 	fs.StringVar(&failOn, "fail-on", string(finding.Error), "")
 	dbs, err := parseInterspersed(fs, args)
@@ -144,6 +154,9 @@ password of --defaults-file.
 	if format != checkFormatTable && format != checkFormatJSON {
 		return checkOptions{}, usage("--format must be %s or %s, not %q", checkFormatTable, checkFormatJSON, format)
 	}
+	if !validTarget(target) {
+		return checkOptions{}, usage("%s", targetUsage(target))
+	}
 	level, err := checkrun.ParseFailOn(failOn)
 	if err != nil {
 		return checkOptions{}, usage("%v", err)
@@ -153,7 +166,7 @@ password of --defaults-file.
 		return checkOptions{}, err
 	}
 	return checkOptions{
-		Options: checkrun.Options{Source: src, DBs: dbs, Log: logger},
+		Options: checkrun.Options{Source: src, DBs: dbs, Log: logger, Target: target, NoScan: noScan},
 		format:  format,
 		failOn:  level,
 	}, nil
