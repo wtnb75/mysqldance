@@ -27,10 +27,15 @@ func (e *env) gzipFixture(t *testing.T) string {
 	t.Helper()
 	db := uniqueName(t)
 	e.createDB(t, db)
+	// MySQL 5.5 has no fractional seconds; they are not what these tests check.
+	atType, atValue := "DATETIME(6)", "2026-01-02 03:04:05.000006"
+	if e.isMySQL55(t) {
+		atType, atValue = "DATETIME", "2026-01-02 03:04:05"
+	}
 	e.exec(t,
-		"CREATE TABLE items (id INT PRIMARY KEY, note TEXT, bin BLOB, at DATETIME(6), big BIGINT UNSIGNED, price DECIMAL(20,4))",
+		"CREATE TABLE items (id INT PRIMARY KEY, note TEXT, bin BLOB, at "+atType+", big BIGINT UNSIGNED, price DECIMAL(20,4))",
 		"CREATE TABLE empty_one (id INT PRIMARY KEY)",
-		"INSERT INTO items VALUES (1, 'one', X'00FF41', '2026-01-02 03:04:05.000006', 18446744073709551615, -1.5000),"+
+		"INSERT INTO items VALUES (1, 'one', X'00FF41', '"+atValue+"', 18446744073709551615, -1.5000),"+
 			" (2, '日本語 😀\\nit''s \\\\ ok', '', NULL, 0, 1234567890123456.0001), (3, NULL, NULL, NULL, NULL, NULL)",
 		"INSERT INTO items (id, note) SELECT id + 10, note FROM items",
 		"INSERT INTO items (id, note) SELECT id + 100, note FROM items",
