@@ -171,7 +171,9 @@ func unquoteIdent(id string) string {
 // dropSetCreate returns the three statements that re-create one object: the
 // DROP, the SET SQL_MODE of its creation, and the CREATE. A NUL byte in a string
 // of the CREATE is written as \0 first (escapeNULByte, B-264). A CREATE that
-// escapeNULByte or checkBody refuses is an error.
+// ends in a line comment gets a newline, so that the delimiter written after
+// it is not part of the comment (B-265). A CREATE that escapeNULByte or
+// checkBody refuses is an error.
 func dropSetCreate(kind, name, sqlMode, create string) ([]string, error) {
 	create, err := escapeNULByte(kind, name, create, sqlMode)
 	if err != nil {
@@ -179,6 +181,9 @@ func dropSetCreate(kind, name, sqlMode, create string) ([]string, error) {
 	}
 	if err := checkBody(strings.ToLower(kind), name, create, sqlMode); err != nil {
 		return nil, err
+	}
+	if endsInLineComment(create, sqlMode) {
+		create += "\n"
 	}
 	return []string{
 		"DROP " + kind + " IF EXISTS " + sqlvalue.QuoteIdent(name),

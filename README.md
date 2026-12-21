@@ -349,6 +349,10 @@ A NUL that cannot be written that way **fails the run**, naming the object and n
 
 MySQL 8.4 cuts the `SHOW CREATE PROCEDURE` of a routine with a NUL in a string at the NUL (what is left ends inside a quote or a `/* */` comment, which the check above refuses), and MySQL 5.7 fails that statement (error 1457), so the dump stops for such a routine on those servers.
 
+#### Bodies that end in a line comment
+
+A body whose last line ends in a `-- ` or `#` comment would take the delimiter written after it into the comment, and the restore would fail with a syntax error. For such a body (a trigger, a routine or an event) the delimiter is written on the next line, so the statement ends with a newline before it. Whether the body ends in a line comment is read the way the check above reads it (every way the `mysql` and `mariadb` clients may read it, and one that finds a comment is enough). A `--` or `#` inside a string, a `/* */` comment or a hint does not count, and the output of any other body is not changed. The restored object has the same body, and dumping it again gives the same file.
+
 #### Lines that start with DELIMITER
 
 A body that has a line starting at column 0 with `delimiter` (in any case, so `delimiter_n + 1;` counts too), outside quotes, `/* */` comments and hints, **fails the run**. The `mysql` and `mariadb` clients with their default options do not run it as a command, but they drop the newline at its end, so the next line is joined to it and the statement the server gets differs from the body (often a syntax error). A line that is indented, or that is inside a string, a `/* */` comment or a line comment, restores as it is and passes. The body is read the ways the clients read it, as under "Client commands in bodies", and refused if any way finds such a line. Checked against the `mysql` 8.4 and `mariadb` 11.4 clients. A client started with `--named-commands` would run the line as a command; the restore through `docker-entrypoint-initdb.d` does not use that option.
