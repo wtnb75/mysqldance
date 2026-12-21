@@ -74,3 +74,14 @@ func TestDropSetCreateEscapesNULByte(t *testing.T) {
 		t.Errorf("create = %q", got)
 	}
 }
+
+func TestWriteEventsEscapesNULByte(t *testing.T) {
+	var b strings.Builder
+	ev := Event{Name: "e1", SQLMode: "", TimeZone: "SYSTEM", Create: "CREATE EVENT e1 ON SCHEDULE EVERY 1 DAY DO SET @a = 'x\x00y'"}
+	if err := WriteEvents(&b, "db", []Event{ev}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.String(); strings.ContainsRune(got, 0) || !strings.Contains(got, `'x\0y'`) {
+		t.Errorf("events file = %q", got)
+	}
+}
