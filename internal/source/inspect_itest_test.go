@@ -38,7 +38,7 @@ func byID(fs []finding.Finding, id string) []finding.Finding {
 // section 13.6, items 1 and 3).
 func TestInspectSendsOnlyReadOnlyStatementsAndTakesNoLock(t *testing.T) {
 	cfg, db, conn := testDB(t)
-	mustExec(t, conn, "CREATE TABLE m (a int) ENGINE=MyISAM", "CREATE TABLE i (a int) ENGINE=InnoDB")
+	mustExec(t, conn, "CREATE TABLE m (a int) ENGINE=MyISAM", "CREATE TABLE i (a int) ENGINE=InnoDB", "CREATE VIEW vw AS SELECT a FROM i")
 
 	var sent []string
 	fs, err := inspect(context.Background(), cfg, []string{db, "mysql", "no_such_db_" + db[len(db)-6:]}, func(q string) { sent = append(sent, q) })

@@ -102,3 +102,26 @@ func TestViewDefinitionFindingsReturnsAll(t *testing.T) {
 		t.Errorf("message = %q, want %q", fs[0].Message, want)
 	}
 }
+
+func TestQualifyPutsTheDatabaseInFrontOfEveryObject(t *testing.T) {
+	s := &Snapshot{name: "d1"}
+	fs := s.qualify([]finding.Finding{{ID: "C04", Object: "v1"}, {ID: "C07", Object: "s"}})
+	if fs[0].Object != "d1.v1" || fs[1].Object != "d1.s" {
+		t.Errorf("objects = %q, %q", fs[0].Object, fs[1].Object)
+	}
+}
+
+// TestViewsByDefinitionFollowsViewDeps: check C04 reads VIEW_DEFINITION on
+// exactly the servers where the dump reads the references from it.
+func TestViewsByDefinitionFollowsViewDeps(t *testing.T) {
+	for _, v := range []string{"8.0.36", "8.4.0", "5.7.44", "5.6.51", "5.5.62", "10.11.6-MariaDB", "8.0.11-TiDB-v8.5.7"} {
+		d, err := dialectFor(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantDefs := d.name != "mysql8"
+		if d.viewsByDefinition != wantDefs {
+			t.Errorf("dialectFor(%q).viewsByDefinition = %v, want %v", v, d.viewsByDefinition, wantDefs)
+		}
+	}
+}

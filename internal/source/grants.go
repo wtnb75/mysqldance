@@ -279,16 +279,27 @@ func matchDBPattern(pattern, name string) bool {
 // form this does not know, or the privileges of the account's roles in effect
 // cannot be read), the check is skipped rather than failed: a privilege is claimed missing only when it is known to be.
 func (s *Snapshot) requirePrivilege(ctx context.Context, kind string, privs ...string) error {
-	grants, ok, err := s.readGrants(ctx)
+	held, known, err := s.holdsPrivilege(ctx, privs...)
 	if err != nil {
 		return err
 	}
-	if !ok || grants.covers(s.name, privs...) {
+	if !known || held {
 		return nil
 	}
 	return fmt.Errorf("the account may not list the %s of database %s: it needs one of %s, granted on *.* or on the database;"+
 		" without it the server leaves them out of its catalog, so they would be missing from the dump",
 		kind, sqlvalue.QuoteIdent(s.name), strings.Join(privs, ", "))
+}
+
+// holdsPrivilege tells whether the account holds one of privs on every object
+// of a kind in the current database. known is false when the grants cannot be
+// read or understood (see readGrants): the answer is then not held.
+func (s *Snapshot) holdsPrivilege(ctx context.Context, privs ...string) (held, known bool, err error) {
+	grants, ok, err := s.readGrants(ctx)
+	if err != nil || !ok {
+		return false, false, err
+	}
+	return grants.covers(s.name, privs...), true, nil
 }
 
 // readGrants reads the grants of the account once. ok is false when the server

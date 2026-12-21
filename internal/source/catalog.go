@@ -55,6 +55,24 @@ func (s *Snapshot) listTables(ctx context.Context) ([]tableRow, error) {
 }
 
 func (s *Snapshot) readTables(ctx context.Context) ([]tableRow, error) {
+	out, err := s.queryTables(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The first object of a type that cannot be dumped stops the dump, in the
+	// order the server returned the rows.
+	for _, r := range out {
+		if err := checkTableType(r.name, r.typ); err != nil {
+			return nil, err
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out, nil
+}
+
+// queryTables reads every table and view of the current database, whatever its
+// type, in the order the server returns them.
+func (s *Snapshot) queryTables(ctx context.Context) ([]tableRow, error) {
 	rows, err := s.conn.QueryContext(ctx, s.dialect.tables, s.name)
 	if err != nil {
 		return nil, err
@@ -69,15 +87,11 @@ func (s *Snapshot) readTables(ctx context.Context) ([]tableRow, error) {
 			return nil, err
 		}
 		r.engine, r.rows = engine.String, n.Int64
-		if err := checkTableType(r.name, r.typ); err != nil {
-			return nil, err
-		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out, nil
 }
 
@@ -117,6 +131,19 @@ type columnRow struct {
 }
 
 func (s *Snapshot) listColumns(ctx context.Context) (map[string][]columnRow, error) {
+	out, err := s.queryColumns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.markJSONColumns(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// queryColumns reads the columns of the current database that the account can
+// see, per table, from the catalog alone.
+func (s *Snapshot) queryColumns(ctx context.Context) (map[string][]columnRow, error) {
 	rows, err := s.conn.QueryContext(ctx, s.dialect.columns, s.name)
 	if err != nil {
 		return nil, err
@@ -143,9 +170,6 @@ func (s *Snapshot) listColumns(ctx context.Context) (map[string][]columnRow, err
 	}
 	// Close the result before the next query on the same connection.
 	_ = rows.Close()
-	if err := s.markJSONColumns(ctx, out); err != nil {
-		return nil, err
-	}
 	return out, nil
 }
 
