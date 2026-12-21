@@ -107,3 +107,54 @@ func TestStripDefinerTrigger(t *testing.T) {
 		t.Errorf("StripDefiner = %q, want %q", got, want)
 	}
 }
+
+func TestWriteTriggersLineCommentEnd(t *testing.T) {
+	const head = "CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW "
+	cases := []struct {
+		name, body string
+		newline    bool
+	}{
+		{"dash dash space", head + "SET @a = 1 -- note", true},
+		{"dash dash only", head + "SET @a = 1 --", true},
+		{"hash", head + "SET @a = 1 # note", true},
+		{"hash in begin", head + "BEGIN\n  SET @a = 1; # note", true},
+		{"dash dash no space", head + "SET @a = 1 --note", false},
+		{"in string", head + "SET @a = 'x -- y'", false},
+		{"hash in string", head + "SET @a = 'x # y'", false},
+		{"in block comment", head + "SET @a = 1 /* -- y */", false},
+		{"hash in block comment", head + "SET @a = 1 /* # y */", false},
+		{"comment on earlier line", head + "BEGIN\n  SET @a = 1; -- note\nEND", false},
+		{"plain", head + "SET @a = 1", false},
+	}
+	for _, c := range cases {
+		var buf bytes.Buffer
+		if err := WriteTriggers(&buf, "db", []Trigger{{Name: "t", Create: c.body}}, ""); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		want := c.body + "$$\n"
+		if c.newline {
+			want = c.body + "\n$$\n"
+		}
+		if !strings.Contains(buf.String(), "\n"+want) {
+			t.Errorf("%s: output lacks %q:\n%s", c.name, want, buf.String())
+		}
+	}
+}
+
+// A body that does not end in a line comment is written byte for byte as before.
+func TestWriteTriggersNoCommentUnchanged(t *testing.T) {
+	var buf bytes.Buffer
+	body := "CREATE TRIGGER `t` BEFORE INSERT ON `a` FOR EACH ROW BEGIN\n  SET @a = 1; -- keep\nEND"
+	if err := WriteTriggers(&buf, "db", []Trigger{{Name: "t", SQLMode: "ANSI_QUOTES", Create: body}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := datafile.Header("db") + "DELIMITER $$\n" +
+		"\nDROP TRIGGER IF EXISTS `t`$$\n" +
+		"SET SQL_MODE='ANSI_QUOTES'$$\n" +
+		body + "$$\n" +
+		"\nDELIMITER ;\n"
+	if got := buf.String(); got != want {
+		t.Errorf("got\n%q\nwant\n%q", got, want)
+	}
+}

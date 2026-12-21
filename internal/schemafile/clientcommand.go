@@ -94,6 +94,14 @@ const (
 )
 
 func (r clientReading) findsCommand(body string) bool {
+	found, _ := r.scan(body)
+	return found
+}
+
+// scan reads body as findsCommand does, and also reports whether the last line
+// ends in a line comment (# or -- ), that is, whether a delimiter written right
+// after body would be read as part of it.
+func (r clientReading) scan(body string) (found, endsInLineComment bool) {
 	var (
 		quote     byte   // the open quote ('$' for a dollar quote), or 0
 		dollarTag string // the tag that closes a dollar quote
@@ -102,8 +110,9 @@ func (r clientReading) findsCommand(body string) bool {
 	)
 	for line := range strings.SplitSeq(body, "\n") {
 		server = noServerComment
+		endsInLineComment = false
 		if r.delimiter && quote == 0 && !comment && hasDelimiterPrefix(line) {
-			return true
+			return true, false
 		}
 	scan:
 		for i := 0; i < len(line); i++ {
@@ -115,11 +124,12 @@ func (r clientReading) findsCommand(body string) bool {
 					if r.delimiter {
 						continue // what the client does with the command is not the question
 					}
-					return true
+					return true, false
 				}
 				i++ // the escaped byte
 			case !comment && quote == 0 && server != hintComment &&
 				(c == '#' || strings.HasPrefix(rest, "--") && (len(rest) == 2 || strings.IndexByte(" \t\v\f\r", rest[2]) >= 0)):
+				endsInLineComment = true
 				break scan
 			case quote == 0 && server != hintComment && strings.HasPrefix(rest, "/*") && !r.isServerComment(rest):
 				comment = true
@@ -154,7 +164,7 @@ func (r clientReading) findsCommand(body string) bool {
 				case c == '$' && r.dollarQuote:
 					tag, unsure := dollarTagAt(line, i)
 					if unsure {
-						return true
+						return true, false
 					}
 					if tag != "" {
 						quote, dollarTag = '$', tag
@@ -165,7 +175,19 @@ func (r clientReading) findsCommand(body string) bool {
 		}
 	}
 	// A hint left open on the last line hides the delimiter that follows it.
-	return !r.delimiter && (quote != 0 || comment || server == hintComment)
+	return !r.delimiter && (quote != 0 || comment || server == hintComment), endsInLineComment
+}
+
+// endsInLineComment reports whether any reading of the client finds that body
+// ends in a line comment (# or -- ), which would swallow a delimiter written on
+// the same line (B-265).
+func endsInLineComment(body, sqlMode string) bool {
+	for _, r := range clientReadings(sqlMode) {
+		if _, ends := r.scan(body); ends {
+			return true
+		}
+	}
+	return false
 }
 
 // hasDelimiterPrefix reports whether line starts with the client command
