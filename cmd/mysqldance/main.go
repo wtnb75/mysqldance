@@ -80,6 +80,17 @@ const (
 	targetPostgres = "postgres"
 )
 
+// validTarget tells whether target is a value of --target.
+func validTarget(target string) bool {
+	return target == targetMySQL || target == targetSQLite || target == targetPostgres
+}
+
+// targetUsage is the message for a wrong --target, the same for the dump and for
+// check.
+func targetUsage(target string) string {
+	return fmt.Sprintf("--target must be %s, %s or %s, not %q", targetMySQL, targetSQLite, targetPostgres, target)
+}
+
 // The values of --progress.
 const (
 	progressAuto = "auto"
@@ -638,8 +649,8 @@ rule of a column). They count only as the first argument.
 	switch {
 	case output == "":
 		return usage("-o/--output is required")
-	case target != targetMySQL && target != targetSQLite && target != targetPostgres:
-		return usage("--target must be %s, %s or %s, not %q", targetMySQL, targetSQLite, targetPostgres, target)
+	case !validTarget(target):
+		return usage("%s", targetUsage(target))
 	case definer != definerStrip && definer != definerKeep:
 		return usage("--definer must be %s or %s, not %q", definerStrip, definerKeep, definer)
 	case sqlSecurity != sqlSecurityKeep && sqlSecurity != sqlSecurityInvoker:

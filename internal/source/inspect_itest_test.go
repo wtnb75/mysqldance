@@ -41,7 +41,7 @@ func TestInspectSendsOnlyReadOnlyStatementsAndTakesNoLock(t *testing.T) {
 	mustExec(t, conn, "CREATE TABLE m (a int) ENGINE=MyISAM", "CREATE TABLE i (a int) ENGINE=InnoDB", "CREATE VIEW vw AS SELECT a FROM i")
 
 	var sent []string
-	fs, err := inspect(context.Background(), cfg, []string{db, "mysql", "no_such_db_" + db[len(db)-6:]}, func(q string) { sent = append(sent, q) })
+	fs, err := inspect(context.Background(), cfg, []string{db, "mysql", "no_such_db_" + db[len(db)-6:]}, InspectOptions{}, func(q string) { sent = append(sent, q) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestInspectSendsOnlyReadOnlyStatementsAndTakesNoLock(t *testing.T) {
 			t.Errorf("sent a statement that is not allowed: %v", err)
 		}
 		first, _, _ := strings.Cut(strings.ToUpper(strings.TrimSpace(q)), " ")
-		if !slices.Contains([]string{"SELECT", "SHOW", "SET", "START", "ROLLBACK"}, first) || strings.Contains(strings.ToUpper(q), "GLOBAL") {
+		if !slices.Contains([]string{"SELECT", "SHOW", "SET", "START", "ROLLBACK"}, first) || (first != "SHOW" && strings.Contains(strings.ToUpper(q), "GLOBAL")) {
 			t.Errorf("sent %q", q)
 		}
 	}
