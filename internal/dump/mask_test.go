@@ -661,9 +661,14 @@ func TestMaskDumpGeneralize(t *testing.T) {
 	e := newEnv(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
+	// MySQL 5.5 has no fractional seconds; they are not what this test checks.
+	seenType, seen1, seen3 := "DATETIME(3)", "2026-05-17 12:34:56.789", "2025-01-02 03:04:05.006"
+	if e.isMySQL55(t) {
+		seenType, seen1, seen3 = "DATETIME", "2026-05-17 12:34:56", "2025-01-02 03:04:05"
+	}
 	e.exec(t,
-		"CREATE TABLE people (id INT PRIMARY KEY, born DATE NULL, seen DATETIME(3) NULL, age INT NULL, price DECIMAL(10,2) NULL, zip VARCHAR(20) NULL, plain INT NULL)",
-		"INSERT INTO people VALUES (1,'1990-05-17','2026-05-17 12:34:56.789',37,1234.56,'123-4567',1),(2,NULL,NULL,NULL,NULL,NULL,2),(3,'1985-12-31','2025-01-02 03:04:05.006',-1,-0.01,'987-6543',3)",
+		"CREATE TABLE people (id INT PRIMARY KEY, born DATE NULL, seen "+seenType+" NULL, age INT NULL, price DECIMAL(10,2) NULL, zip VARCHAR(20) NULL, plain INT NULL)",
+		"INSERT INTO people VALUES (1,'1990-05-17','"+seen1+"',37,1234.56,'123-4567',1),(2,NULL,NULL,NULL,NULL,NULL,2),(3,'1985-12-31','"+seen3+"',-1,-0.01,'987-6543',3)",
 		"CREATE TABLE codes (id INT PRIMARY KEY, code INT NOT NULL, UNIQUE KEY uq_code (code))",
 		"INSERT INTO codes VALUES (1,11),(2,19),(3,25)",
 		"CREATE TABLE pdates (id INT PRIMARY KEY, d DATE NOT NULL, UNIQUE KEY uq_d (d))",
