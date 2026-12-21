@@ -66,11 +66,22 @@ func (s *Snapshot) catalogFindings(ctx context.Context) ([]finding.Finding, erro
 	}
 	out = append(out, tfs...)
 
+	out = append(out, lockFindings(s.dialect, engines)...)
+	return append(out, s.qualify(tableTypeFindings(list))...), nil
+}
+
+// lockFindings is the check C06 as `check` words it. A dialect without a
+// global read lock (TiDB) takes none for a dump, so it has no result.
+func lockFindings(d dialect, engines []engineRow) []finding.Finding {
+	if d.noGlobalLock {
+		return nil
+	}
+	var out []finding.Finding
 	for _, f := range nonInnoDBFindings(engines) {
 		f.Message += " is not InnoDB, so a dump takes a global read lock to read it consistently"
 		out = append(out, f)
 	}
-	return append(out, s.qualify(tableTypeFindings(list))...), nil
+	return out
 }
 
 // qualify puts the database in front of the Object of every result of s.
