@@ -120,15 +120,22 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 		return fs, nil
 	}
 	// The catalog checks go through the databases that exist, in order.
+	checked := false
 	for _, f := range dfs {
 		if f.ID != "C14" || f.Severity != finding.OK {
 			continue
 		}
+		checked = true
 		cfs, err := checkSnapshot(conn, d, f.Object, lg).catalogFindings(ctx, opt)
 		if err != nil {
 			return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 		}
 		fs = append(fs, cfs...)
+	}
+	if !checked {
+		// Every database was reported by C14: C09 does not run, so neither do its
+		// server-wide notes.
+		return fs, nil
 	}
 	zf, found, err := zeroDateSettings(ctx, conn)
 	if err != nil {

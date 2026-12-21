@@ -54,7 +54,7 @@ func TestInspectSendsOnlyReadOnlyStatementsAndTakesNoLock(t *testing.T) {
 			t.Errorf("sent a statement that is not allowed: %v", err)
 		}
 		first, _, _ := strings.Cut(strings.ToUpper(strings.TrimSpace(q)), " ")
-		if !slices.Contains([]string{"SELECT", "SHOW", "SET", "START", "ROLLBACK"}, first) || (first == "SET" && strings.Contains(strings.ToUpper(q), "GLOBAL")) {
+		if !slices.Contains([]string{"SELECT", "SHOW", "SET", "START", "ROLLBACK"}, first) || (first != "SHOW" && strings.Contains(strings.ToUpper(q), "GLOBAL")) {
 			t.Errorf("sent %q", q)
 		}
 	}

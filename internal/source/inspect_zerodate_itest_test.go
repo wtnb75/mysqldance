@@ -208,7 +208,9 @@ func TestInspectZeroDateSettingsAreReadFromTheServer(t *testing.T) {
 	}
 	t.Logf("%s: finding %v: %+v", serverVersion(t, conn), found, f)
 	// MySQL 5.6 has explicit_defaults_for_timestamp off and no NO_ZERO_DATE by
-	// default; 5.5 has no such variable, and 5.7 and later start with it on.
+	// default; 5.5 has no such variable. 5.7 has it off, but its default sql_mode
+	// holds NO_ZERO_DATE, so it gives no finding either; 8.0 and later start with
+	// it on.
 	if isMySQL56(t, conn) && !found {
 		t.Error("MySQL 5.6 with its defaults must give the finding")
 	}
