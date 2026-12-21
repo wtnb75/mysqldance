@@ -19,9 +19,9 @@ import (
 const errSyntax = 1064
 
 // Inspect runs the checks of mysqldance check that need a connection only
-// (design document, section 13): C01 (the version and the dialect), C02 (TLS)
-// and C14 (the databases). It returns every result, where Open stops at the
-// first error. A failure that is a result (an unsupported version, a TLS
+// (design document, section 13): C01 (the version and the dialect), C02 (TLS),
+// C14 (the databases) and C04 to C07 (the catalog of each database that
+// exists). It returns every result, where Open stops at the first error. A failure that is a result (an unsupported version, a TLS
 // handshake that failed, a missing database) is a finding; a failure that stops
 // the check from running (no connection, a wrong password, a broken query) is
 // the error.
@@ -88,7 +88,8 @@ func inspect(ctx context.Context, cfg Config, dbs []string, seen func(string)) (
 	// The dialect decides which session settings exist. A version that is
 	// refused is a finding (above), and the checks that follow read nothing that
 	// sql_mode or the character set changes (R-271 in docs/review-decisions.md).
-	if d, derr := dialectFor(version); derr == nil {
+	d, derr := dialectFor(version)
+	if derr == nil {
 		if err := pinSession(ctx, conn, d); err != nil {
 			return nil, err
 		}
@@ -107,7 +108,23 @@ func inspect(ctx context.Context, cfg Config, dbs []string, seen func(string)) (
 	if err != nil {
 		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 	}
-	return append(fs, dfs...), nil
+	fs = append(fs, dfs...)
+	if derr != nil {
+		// The version is refused (C01): no query of the catalog is made for it.
+		return fs, nil
+	}
+	// The catalog checks go through the databases that exist, in order.
+	for _, f := range dfs {
+		if f.ID != "C14" || f.Severity != finding.OK {
+			continue
+		}
+		cfs, err := checkSnapshot(conn, d, f.Object, lg).catalogFindings(ctx)
+		if err != nil {
+			return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
+		}
+		fs = append(fs, cfs...)
+	}
+	return fs, nil
 }
 
 // startReadOnly begins a read-only transaction, so that the server itself

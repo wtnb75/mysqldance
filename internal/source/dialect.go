@@ -53,6 +53,9 @@ type dialect struct {
 	// databases it reads, as (view, database name) pairs. The system schemas
 	// (mysql, sys and so on) are not reported: every server has them.
 	viewDeps func(ctx context.Context, conn *sql.Conn, schema string, views []string) (same, foreign []viewDep, err error)
+	// viewsByDefinition is true when viewDeps is viewDefinitions, which fails
+	// for a view whose definition is not visible (check C04 asks the same).
+	viewsByDefinition bool
 	// defColumns: TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE,
 	// IS_NULLABLE, COLUMN_DEFAULT, EXTRA, CHARACTER_SET_NAME, COLLATION_NAME
 	// (both NULL for a column that has none) in ordinal order. Param: schema.
@@ -184,6 +187,7 @@ var mariadb = func() dialect {
 	d.name = "mariadb"
 	d.session = sessionNoVerbosity
 	d.viewDeps = viewDefinitions
+	d.viewsByDefinition = true
 	d.columnDefault = mariadbColumnDefault
 	// MariaDB has the table name in CHECK_CONSTRAINTS and no ENFORCED: every
 	// CHECK is enforced.
@@ -212,6 +216,7 @@ var mysql57 = func() dialect {
 	d.session = sessionVerbosity
 	d.tolerate = map[string]uint16{setVerbosity: errUnknownSystemVariable}
 	d.viewDeps = viewDefinitions
+	d.viewsByDefinition = true
 	d.columnDefault = mysql57ColumnDefault
 	// 5.7, 5.6 and 5.5 parse a CHECK and ignore it: TABLE_CONSTRAINTS never lists one,
 	// and it has neither CHECK_CONSTRAINTS nor ENFORCED, so the query keeps the
@@ -236,6 +241,7 @@ var tidb = func() dialect {
 	d.name = "tidb"
 	d.session = sessionNoVerbosity
 	d.viewDeps = viewDefinitions
+	d.viewsByDefinition = true
 	d.columnDefault = mysql57ColumnDefault
 	d.noGlobalLock = true
 	// TiDB parses a CHECK and drops it unless tidb_enable_check_constraint is ON
@@ -321,22 +327,8 @@ func viewTableUsage(ctx context.Context, conn *sql.Conn, schema string, _ []stri
 // server without VIEW_TABLE_USAGE. A server shows the definition with every
 // table and view qualified by its schema, so a reference is `schema`.`name`.
 func viewDefinitions(ctx context.Context, conn *sql.Conn, schema string, views []string) (same, foreign []viewDep, err error) {
-	rows, err := conn.QueryContext(ctx,
-		"SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ?", schema)
+	defs, err := readViewDefinitions(ctx, conn, schema)
 	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	defs := map[string]string{}
-	for rows.Next() {
-		var name string
-		var def sql.NullString
-		if err := rows.Scan(&name, &def); err != nil {
-			return nil, nil, err
-		}
-		defs[name] = def.String
-	}
-	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
 	// An account without SHOW VIEW sees an empty definition. Reading it as
@@ -353,6 +345,27 @@ func viewDefinitions(ctx context.Context, conn *sql.Conn, schema string, views [
 		}
 	}
 	return viewRefs(defs, schema, views), viewForeignRefs(defs, schema, views, schemas), nil
+}
+
+// readViewDefinitions reads VIEW_DEFINITION of every view of schema, by view
+// name. The definition is empty for an account without SHOW VIEW.
+func readViewDefinitions(ctx context.Context, conn *sql.Conn, schema string) (map[string]string, error) {
+	rows, err := conn.QueryContext(ctx,
+		"SELECT TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ?", schema)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	defs := map[string]string{}
+	for rows.Next() {
+		var name string
+		var def sql.NullString
+		if err := rows.Scan(&name, &def); err != nil {
+			return nil, err
+		}
+		defs[name] = def.String
+	}
+	return defs, rows.Err()
 }
 
 // viewDefinitionFindings is the check C04: a finding for every view of defs
