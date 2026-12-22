@@ -37,6 +37,7 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		"CREATE VIEW u4 AS SELECT a AS v FROM u UNION SELECT flag FROM t",
 		"CREATE VIEW u5 AS SELECT a AS v FROM t UNION SELECT a FROM u",
 		"CREATE VIEW u6 AS SELECT flag AS v FROM t UNION SELECT flag FROM u",
+		"CREATE VIEW u7 AS SELECT (id + 1) AS id, flag AS v FROM t UNION SELECT id, a FROM u",
 		"CREATE VIEW k1 AS SELECT t.id FROM t JOIN u ON t.flag = u.flag",
 		"CREATE VIEW k2 AS SELECT id FROM t WHERE flag = ok",
 		"CREATE VIEW k3 AS SELECT id FROM t WHERE flag = a",
@@ -49,7 +50,7 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 
 	dir := t.TempDir()
 	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
-	for _, name := range []string{"c1", "c2", "u1", "u2", "u4", "u6", "k1", "k3", "k4", "k5"} {
+	for _, name := range []string{"c1", "c2", "u1", "u2", "u4", "u6", "u7", "k1", "k3", "k4", "k5"} {
 		if want := "view `" + name + "` is not output: the boolean column `flag`"; !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
@@ -101,6 +102,7 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		{"u2", `select "t"."flag" AS "v" from "t" union select 1 AS "1" from "u"`, datatypeMismatch},
 		{"u4", `select "u"."a" AS "v" from "u" union select "t"."flag" AS "flag" from "t"`, datatypeMismatch},
 		{"u6", `select "t"."flag" AS "v" from "t" union select "u"."flag" AS "flag" from "u"`, datatypeMismatch},
+		{"u7", `select ("t"."id" + 1) AS "id","t"."flag" AS "v" from "t" union select "u"."id" AS "id","u"."a" AS "a" from "u"`, datatypeMismatch},
 		{"k1", `select "t"."id" AS "id" from ("t" join "u" on(("t"."flag" = "u"."flag")))`, undefinedOperator},
 		{"k3", `select "t"."id" AS "id" from "t" where ("t"."flag" = "t"."a")`, undefinedOperator},
 		{"k4", `select "t"."id" AS "id" from ("t" join "u" on(("t"."id" = "u"."id"))) where ("t"."flag" <> "u"."a")`, undefinedOperator},

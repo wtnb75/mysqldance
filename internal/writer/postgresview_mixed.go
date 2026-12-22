@@ -241,11 +241,17 @@ func (m *pgMixed) union() {
 	var columns [][]pgOperand
 	for _, b := range branches {
 		lo := b.Start
-		for m.sig.word(lo, "all") || m.sig.word(lo, "select") || m.sig.word(lo, "distinct") || m.sig.op(lo, "(") {
-			// A branch in parentheses is read too; its columns are not resolved.
+		// A branch in parentheses is read too; its columns are not resolved.
+		for m.sig.word(lo, "all") || m.sig.op(lo, "(") {
 			lo++
 		}
-		if lo == b.Start || lo >= b.End {
+		if !m.sig.word(lo, "select") {
+			continue
+		}
+		// A parenthesis after SELECT belongs to the first item.
+		for lo++; m.sig.word(lo, "all") || m.sig.word(lo, "distinct"); lo++ {
+		}
+		if lo >= b.End {
 			continue
 		}
 		rest := m.sig[lo:b.End]
