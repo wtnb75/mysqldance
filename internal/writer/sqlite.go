@@ -181,6 +181,14 @@ func writeSQLiteTable(out *strings.Builder, db string, t source.TableInfo, def s
 			warn("foreign key %s references table %s, which is not output", name, sqlvalue.QuoteIdent(fk.RefTable))
 			continue
 		}
+		// Checked before the key, so that a column that MySQL has a unique index
+		// on is not reported as one that is not a key.
+		if slices.ContainsFunc(parent.Columns, func(c source.ColumnDef) bool {
+			return c.Generated && slices.Contains(fk.RefColumns, c.Name)
+		}) {
+			warn("foreign key %s references a generated column and is not output", name)
+			continue
+		}
 		if !isSQLiteParentKey(parent, fk.RefColumns) {
 			warn("foreign key %s is not output: its columns in %s are not the primary key or a unique index",
 				name, sqlvalue.QuoteIdent(fk.RefTable))
@@ -350,17 +358,12 @@ func indexColumns(ix source.IndexDef, written map[string]bool) (string, bool) {
 
 // isSQLiteParentKey reports whether cols, in any order, are exactly the columns
 // of the primary key or of a unique index of parent that the SQLite output
-// carries (not FULLTEXT / SPATIAL, not an expression, not a generated column).
+// carries (not FULLTEXT / SPATIAL, not an expression). The caller has already
+// refused cols that name a generated column, so no index that matches has one.
 // Prefixes, DESC and collations need no check: InnoDB cannot reference a prefix
 // index, SQLite ignores the sort order here, and no column or index in this
 // output names a collation.
 func isSQLiteParentKey(parent source.TableDef, cols []string) bool {
-	generated := map[string]bool{}
-	for _, c := range parent.Columns {
-		if c.Generated {
-			generated[c.Name] = true
-		}
-	}
 	want := slices.Sorted(slices.Values(cols))
 	return slices.ContainsFunc(parent.Indexes, func(ix source.IndexDef) bool {
 		if !ix.Unique || ix.Kind == "FULLTEXT" || ix.Kind == "SPATIAL" {
@@ -368,7 +371,7 @@ func isSQLiteParentKey(parent source.TableDef, cols []string) bool {
 		}
 		names := make([]string, len(ix.Parts))
 		for i, p := range ix.Parts {
-			if p.Column == "" || generated[p.Column] {
+			if p.Column == "" {
 				return false
 			}
 			names[i] = p.Column
