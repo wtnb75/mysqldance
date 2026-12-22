@@ -743,13 +743,14 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
 
 ```
 mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format table|json]
-                 [--no-scan] [--fail-on warn|error] [--no-lock] [--jobs N] DB [DB...]
+                 [--no-scan] [--replace-unmappable] [--fail-on warn|error] [--no-lock] [--jobs N] DB [DB...]
 ```
 
 - **接続フラグ**（`-h` `-P` `-u` `--socket` `--password-file` `--ssl-mode` `--ssl-ca`）、`--log-level`、`--log-format`、対象 DB は、ダンプと**同じ**。出力ディレクトリ（`-o`）は要らない。ファイルを作らない。
 - `--target`、`--no-lock`、`--jobs` は、**ダンプで使う予定のオプション**を渡すためにある。検査は、そのオプションでダンプしたときの結果を答える（例: `--jobs 4` で `RELOAD` がなければエラー。`--no-lock` で非 InnoDB があれば警告）。渡さなければダンプの既定と同じ（`--target mysql`、ロックあり、`--jobs 1`）。
 - 出力ディレクトリの検査（既存ファイルが通常のファイルか、ファイル名の長さと大文字小文字の衝突）は、`-o` が要るので、`check -o DIR` を渡したときだけ行う（C15）。
-- `--no-scan`: 値の検出（C09 の行の値、C11、C12）をしない。省いたときは、省いたことを示す `info` を 1 行出す（B-248）。表の全行を読むのでダンプと同程度の時間がかかる。既定は行う（前もって示すのがこの機能の目的）。
+- `--replace-unmappable`: ダンプの同じ指定。`--target sqlite` / `postgres` の C17 を **error** から **warn** にする。`--target mysql` では何も変わらない。
+- `--no-scan`: 値の検出（C09 の行の値、C11、C12、C17）をしない。省いたときは、省いたことを示す `info` を 1 行出す（B-248）。表の全行を読むのでダンプと同程度の時間がかかる。既定は行う（前もって示すのがこの機能の目的）。
 
 ### 13.4 検査する項目
 
@@ -773,6 +774,7 @@ mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format ta
 | C14 対象 DB | 指定した DB の存在、システム DB（`checkNotSystem` / `checkDatabases`） | 存在しない、またはシステム DB: **error** |
 | C15 出力ファイル名 | 表名と DB 名から作るファイル名の長さ（255 バイト）と、大文字小文字の衝突。`-o` を渡したとき、既存の出力ディレクトリが通常のファイルだけか（`dump.go` の判定） | **error**（ダンプが書き出しの前に失敗する判定と同じ） |
 | C16 文字セットと照合順序 | 使われている `CHARACTER_SET_NAME` / `COLLATION_NAME` の一覧（構造） | **info**（事実の列挙だけ。どの復元先に入るかは README の表で示す。13.8） |
+| C17 割り当てのない符号 | `hasUnassignedCodes` が真の文字集合の列（基底表の、生成列でないもの）で、`utf8mb4` を往復できない値を数える（値。表ごとに 1 回の走査で、列ごとに `COALESCE(SUM((rawCheckSelect(c)) IS NOT NULL), 0)`。対象の列がない表は読まない）。文字集合の一覧は MySQL 8.4 だけで作ったもの | 表、列、文字集合、件数（値は出さない）。`--target mysql`: **info**（ダンプが元のバイト列で出す）。`sqlite` / `postgres`: **error**（ダンプがその値で止まる。推奨: `--target mysql`、`--replace-unmappable`）。`--replace-unmappable` あり: **warn**（`?` に置き換わる） |
 
 重大度の意味（`--format json` の `severity`）:
 
@@ -810,7 +812,7 @@ mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format ta
 
 さらに、**統合テストは `SELECT` と、必要な `SHOW VIEW` だけを持つ読み取り専用のアカウント**で `check` を通す（そのアカウントで検査が最後まで走ることが、書き込みの権限を使っていない証拠になる）。ダンプの特権テスト（R-073）と同じように、アカウントは DB 名ではなく固定の短い名前で作る。
 
-値の検査（C09、C11、C12）は表の全行を読むが、読み取りだけで、ダンプと同じく `READ ONLY` のトランザクションの一貫した読み取り（InnoDB）で行う。ロックは取らないので、非 InnoDB の表は検査中の更新が見えうる（検査は目安であって、一貫性の保証は求めない）。
+値の検査（C09、C11、C12、C17）は表の全行を読むが、読み取りだけで、ダンプと同じく `READ ONLY` のトランザクションの一貫した読み取り（InnoDB）で行う。ロックは取らないので、非 InnoDB の表は検査中の更新が見えうる（検査は目安であって、一貫性の保証は求めない）。
 
 ### 13.7 ダンプとの判定の共有
 
@@ -829,6 +831,7 @@ mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format ta
 | C07 | `catalog.go` の `checkTableType` | 同上 |
 | C10、C15 | `dump.go` のファイル名の長さと衝突の判定、`naming` | 検査から呼べる関数に出す（`-o` なしでもファイル名の判定だけ走らせる） |
 | C11 | `sqlvalue.PostgresLiteral`、`writer/postgres.go` の名前と型の判定 | **行を読んで、ダンプと同じライタの変換に通す**（出力は捨てる）。SQL の述語（13.2 で確かめた `LOCATE(CHAR(0), ...)` など）は、速くするための前段として足せるが、判定の正はライタ |
+| C17 | `charset.go` の `hasUnassignedCodes`、`rawCheckSelect` | ダンプが行と一緒に読む式を、そのまま `SUM` で数える |
 | C13、C14 | `catalog.go` の `largeTableRows`、`connect.go` の `checkNotSystem`、`checkDatabases` | そのまま呼ぶ |
 | C02 | `tls.go` の `ValidateSSL`、`tlsConfig` | 同じ関数でフラグを検査する |
 

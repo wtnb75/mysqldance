@@ -20,8 +20,8 @@ const errSyntax = 1064
 
 // Inspect runs the checks of mysqldance check that need a connection only
 // (design document, section 13): C01 (the version and the dialect), C02 (TLS),
-// C14 (the databases), C04 to C07, C09 and C12 (the catalog of each database that
-// exists, and for C09 and C12 its rows unless opt.NoScan). It returns every result, where Open stops at the first error. A failure that is a result (an unsupported version, a TLS
+// C14 (the databases), C04 to C07, C09, C12 and C17 (the catalog of each database
+// that exists, and for C09, C12 and C17 its rows unless opt.NoScan). It returns every result, where Open stops at the first error. A failure that is a result (an unsupported version, a TLS
 // handshake that failed, a missing database) is a finding; a failure that stops
 // the check from running (no connection, a wrong password, a broken query) is
 // the error.
@@ -133,7 +133,7 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 		fs = append(fs, cfs...)
 	}
 	if !checked {
-		// Every database was reported by C14: C09 and C12 do not run, so neither
+		// Every database was reported by C14: C09, C12 and C17 do not run, so neither
 		// do the server-wide notes.
 		return fs, nil
 	}

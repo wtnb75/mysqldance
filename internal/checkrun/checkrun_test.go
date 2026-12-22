@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"mysqldance/internal/finding"
+	"mysqldance/internal/source"
 )
 
 func sample() []finding.Finding {
@@ -33,6 +34,14 @@ func TestSortOrdersByIDThenObject(t *testing.T) {
 	}
 	if fs[0].Severity != finding.OK || fs[1].Message != "a note" {
 		t.Errorf("equal keys must keep their order: %+v", fs[:2])
+	}
+}
+
+func TestInspectOptionsForwardsEveryOption(t *testing.T) {
+	got := Options{Target: "sqlite", NoScan: true, ReplaceUnmappable: true}.inspectOptions()
+	want := source.InspectOptions{Target: "sqlite", NoScan: true, ReplaceUnmappable: true}
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
 

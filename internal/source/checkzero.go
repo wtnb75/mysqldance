@@ -23,8 +23,12 @@ const (
 type InspectOptions struct {
 	// Target is the --target the dump would run with. Empty means TargetMySQL.
 	// It decides the severity of C09: a value or a default that the target
-	// cannot hold is an error (or a warning) for TargetPostgres only.
+	// cannot hold is an error (or a warning) for TargetPostgres only. It also
+	// decides the severity of C17.
 	Target string
+	// ReplaceUnmappable is the --replace-unmappable of the dump: C17 is then a
+	// warning, not an error, for the targets other than MySQL.
+	ReplaceUnmappable bool
 	// NoScan leaves out the checks that read the rows of the tables. The checks
 	// of the structure (the catalog) are not left out.
 	NoScan bool
@@ -84,7 +88,7 @@ func (s *Snapshot) zeroDateFindings(ctx context.Context, tables []string, opt In
 		if len(names) == 0 {
 			continue
 		}
-		counts, err := s.countZeroDates(ctx, t, names)
+		counts, err := s.countRow(ctx, s.zeroDateQuery(t, names), len(names))
 		if err != nil {
 			return nil, fmt.Errorf("table %s: %w", sqlvalue.QuoteIdent(t), err)
 		}
@@ -97,31 +101,18 @@ func (s *Snapshot) zeroDateFindings(ctx context.Context, tables []string, opt In
 	return out, nil
 }
 
-// countZeroDates runs zeroDateQuery and returns one count for each of cols.
-func (s *Snapshot) countZeroDates(ctx context.Context, table string, cols []string) ([]int64, error) {
-	rows, err := s.conn.QueryContext(ctx, s.zeroDateQuery(table, cols))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	counts := make([]sql.NullInt64, len(cols))
-	dest := make([]any, len(cols))
+// countRow runs a query that returns one row of n counts (the sums of
+// zeroDateQuery or unassignedQuery) and returns them.
+func (s *Snapshot) countRow(ctx context.Context, query string, n int) ([]int64, error) {
+	counts := make([]sql.NullInt64, n)
+	dest := make([]any, n)
 	for i := range counts {
 		dest[i] = &counts[i]
 	}
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("the count of zero dates returned no row")
-	}
-	if err := rows.Scan(dest...); err != nil {
+	if err := s.conn.QueryRowContext(ctx, query).Scan(dest...); err != nil {
 		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]int64, len(cols))
+	out := make([]int64, n)
 	for i, c := range counts {
 		out[i] = c.Int64
 	}
@@ -236,5 +227,5 @@ func zeroDateSettings(ctx context.Context, conn *sql.Conn) (finding.Finding, boo
 // absence of a result is not taken for "checked, nothing found".
 func noScanFinding() finding.Finding {
 	return finding.Finding{ID: "C09", Severity: finding.Info, Scope: finding.Server,
-		Message: "--no-scan: the checks that read the rows of the tables were not run (the zero dates in C09, the latin1 columns in C12); the checks of the structure were"}
+		Message: "--no-scan: the checks that read the rows of the tables were not run (the zero dates in C09, the latin1 columns in C12, the codes without a character in C17); the checks of the structure were"}
 }
