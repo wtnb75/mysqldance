@@ -23,8 +23,9 @@ const errTableAccessDenied = 1142
 // one database (design document, section 13.4): C04 (the definition of the
 // views), C05 (the columns and the triggers the account may read), C06 (tables
 // that are not InnoDB), C07 (objects of a type that cannot be dumped), C09
-// (the zero dates of the columns) and C12 (latin1 columns with bytes that are not
-// ASCII). C09 and C12 are the ones that read rows. Where
+// (the zero dates of the columns), C12 (latin1 columns with bytes that are not
+// ASCII) and C17 (codes that a character set has no character for). C09, C12 and
+// C17 are the ones that read rows (rowFindings). Where
 // the dump stops at the first problem, this collects every one. It sends reads
 // only, and takes no lock and no snapshot: s is the connection of the check with
 // the name of the database, not an opened snapshot.
@@ -78,17 +79,28 @@ func (s *Snapshot) catalogFindings(ctx context.Context, opt InspectOptions) ([]f
 		return nil, err
 	}
 	out = append(out, s.qualify(zfs)...)
-	if !opt.NoScan {
-		zfs, err := s.zeroDateFindings(ctx, tables, opt)
+	rfs, err := s.rowFindings(ctx, tables, opt)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, s.qualify(rfs)...), nil
+}
+
+// rowFindings runs the checks that read the rows of the tables (base tables,
+// sorted by name): C09, C12 and C17. With --no-scan it sends nothing.
+func (s *Snapshot) rowFindings(ctx context.Context, tables []string, opt InspectOptions) ([]finding.Finding, error) {
+	if opt.NoScan {
+		return nil, nil
+	}
+	var out []finding.Finding
+	for _, check := range []func(context.Context, []string, InspectOptions) ([]finding.Finding, error){
+		s.zeroDateFindings, s.latin1Findings, s.unassignedFindings,
+	} {
+		fs, err := check(ctx, tables, opt)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, s.qualify(zfs)...)
-		lfs, err := s.latin1Findings(ctx, tables, opt)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, s.qualify(lfs)...)
+		out = append(out, fs...)
 	}
 	return out, nil
 }

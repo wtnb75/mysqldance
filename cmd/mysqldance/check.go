@@ -95,7 +95,9 @@ TRIGGER privilege, C06 tables that are not InnoDB, C07 objects that cannot be
 dumped (a MariaDB SEQUENCE), C09 zero dates (the columns that hold one, and the
 settings and defaults that make one), C12 latin1 columns with non-ASCII bytes
 (whether they are UTF-8, with the keys of example rows in the output), C14 the
-databases (a system database, or one that does not exist).
+databases (a system database, or one that does not exist), C17 values with bytes
+their character set has no character for (cp932, sjis and others; a count per
+column).
 Exit status: 0 no finding at --fail-on or above, 1 at least one, 2 could not
 check (a wrong flag, no connection or login, a failed query). A failed TLS
 handshake is a finding (C02), so it exits 1.
@@ -118,12 +120,16 @@ password of --defaults-file.
       --tls-legacy-ciphers   also offer RSA key exchange cipher suites. Both only
                              with a mode that uses TLS
       --target DBMS          mysql, sqlite or postgres: the --target of the dump to
-                             ask about; it sets the severity of C09 and whether
-                             C12 recommends --latin1-as-utf8 (default mysql)
+                             ask about; it sets the severity of C09 and C17 and
+                             whether C12 recommends --latin1-as-utf8 (default
+                             mysql)
+      --replace-unmappable   the --replace-unmappable of the dump to ask about:
+                             with --target sqlite or postgres, C17 is a warn
+                             instead of an error. No effect with --target mysql
       --no-scan              do not read the rows of the tables (C09 counts the
-                             zero dates in them, C12 the latin1 values); the
-                             checks of the structure run, and one info says what
-                             was left out
+                             zero dates in them, C12 the latin1 values, C17 the
+                             codes without a character); the checks of the
+                             structure run, and one info says what was left out
       --format FORMAT        table or json (one JSON object per line: id,
                              severity, scope, object, message, recommend);
                              default table
@@ -136,10 +142,11 @@ password of --defaults-file.
 	}
 	var rf readFlags
 	var format, failOn, target string
-	var noScan bool
+	var noScan, replaceUnmappable bool
 	rf.registerConn(fs)
 	fs.StringVar(&target, "target", targetMySQL, "")
 	fs.BoolVar(&noScan, "no-scan", false, "")
+	fs.BoolVar(&replaceUnmappable, "replace-unmappable", false, "")
 	fs.StringVar(&format, "format", checkFormatTable, "")
 	fs.StringVar(&failOn, "fail-on", string(finding.Error), "")
 	dbs, err := parseInterspersed(fs, args)
@@ -168,8 +175,11 @@ password of --defaults-file.
 		return checkOptions{}, err
 	}
 	return checkOptions{
-		Options: checkrun.Options{Source: src, DBs: dbs, Log: logger, Target: target, NoScan: noScan},
-		format:  format,
-		failOn:  level,
+		Options: checkrun.Options{
+			Source: src, DBs: dbs, Log: logger,
+			Target: target, NoScan: noScan, ReplaceUnmappable: replaceUnmappable,
+		},
+		format: format,
+		failOn: level,
 	}, nil
 }
