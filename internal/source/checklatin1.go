@@ -167,7 +167,7 @@ func latin1Unsent(table, column string) finding.Finding {
 	return finding.Finding{ID: "C12", Severity: finding.Unknown, Scope: finding.Column, Object: table + "." + column,
 		Message: "column " + sqlvalue.QuoteIdent(column) + " is latin1, but its values were not read: check does not send" +
 			" a statement with its name (it has a ;, a #, -- or /* in it, or words of a SELECT that locks or writes," +
-			" such as FOR UPDATE or SLEEP()"}
+			" such as FOR UPDATE or SLEEP())"}
 }
 
 // sendable tells whether a query that names the column passes
