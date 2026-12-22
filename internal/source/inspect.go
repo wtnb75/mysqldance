@@ -180,6 +180,8 @@ func confirmed(version string, d dialect) bool {
 	var major, minor, patch int
 	n, _ := fmt.Sscanf(version, "%d.%d.%d", &major, &minor, &patch)
 	switch {
+	case n == 3 && major == 9 && minor == 7:
+		return patch == 4
 	case n >= 2 && major == 8:
 		return minor == 0 || minor == 4
 	case n == 3 && major == 5 && minor == 7:

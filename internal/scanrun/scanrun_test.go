@@ -148,7 +148,7 @@ func TestRunCountsRowsAndScannedAndOrdersTheFindings(t *testing.T) {
 func TestRunSkipsColumnsThatAreNotText(t *testing.T) {
 	f := &fakeReader{
 		tables: map[string][]source.TableInfo{"shop": {
-			{Name: "blobs", Columns: cols("a", "BLOB", "b", "VARBINARY", "c", "BINARY", "d", "BIT", "e", "GEOMETRY", "f", "LONGBLOB")},
+			{Name: "blobs", Columns: cols("a", "BLOB", "b", "VARBINARY", "c", "BINARY", "d", "BIT", "e", "GEOMETRY", "f", "LONGBLOB", "g", "VECTOR")},
 			{Name: "mixed", Columns: cols("img", "BLOB", "name", "VARCHAR", "flag", "BIT", "kind", "ENUM", "doc", "JSON", "n", "DECIMAL", "d", "DATETIME")},
 		}},
 		rows: map[string][][]sql.RawBytes{},

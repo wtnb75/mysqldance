@@ -22,7 +22,9 @@ func TestVersionFindings(t *testing.T) {
 	}{
 		{"8.4.13", finding.OK, "mysql8", 1},
 		{"8.0.46-0ubuntu0.22.04.1", finding.OK, "mysql8", 1},
+		{"9.7.4", finding.OK, "mysql8", 1}, // the one 9.x that check is tried on (B-242)
 		{"9.1.0", finding.Info, "not tested", 1},
+		{"9.7.5", finding.Info, "not tested", 1},
 		{"8.2.0", finding.Info, "not tested", 1},
 		{"5.7.44-log", finding.OK, "mysql57", 2}, // the confirmed version, with the note of the dialect
 		{"5.7.30", finding.Info, "not tested", 2},
@@ -57,8 +59,8 @@ func TestVersionFindings(t *testing.T) {
 			t.Errorf("%s: severity %s, want %s", c.version, f.Severity, c.sev)
 		}
 	}
-	// 5.5.62 is tested for the dump only, and 9.x not at all: one message is true
-	// for both.
+	// 5.5.62 is tested for the dump only, and 9.1.0 not at all: one message is
+	// true for both.
 	if got := versionFindings("5.5.62")[0].Message; !strings.Contains(got, "not tested, or is tested for the dump only") {
 		t.Errorf("message %q does not leave room for a tested dump", got)
 	}

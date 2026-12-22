@@ -133,7 +133,9 @@ func Literal(typeName string, raw []byte, isNull bool) string {
 		return string(raw)
 	case "BIT":
 		return bitLiteral(raw)
-	case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "GEOMETRY":
+	case "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "GEOMETRY", "VECTOR":
+		// MySQL 9 refuses a string literal for VECTOR (ERROR 6136), so the
+		// bytes are written as hex (B-242).
 		return hexLiteral(raw)
 	}
 	return quote(raw)

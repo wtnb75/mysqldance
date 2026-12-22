@@ -61,7 +61,7 @@ func TestQuotedClientCommandDoesNotRun(t *testing.T) {
 	}
 	// The control: outside quotes this client does run the command, so a marker
 	// that is missing below means something.
-	if err := runMySQLCLI(container, e.mc.User, e.mc.Passwd, strings.NewReader("SELECT 1 "+command+"-control\n;\n")); err != nil {
+	if err := runMySQLCLI(container, e.mc.User, e.mc.Passwd, strings.NewReader("SELECT 1 "+command+"-control\n;\n"), e.commandArgs(t)...); err != nil {
 		t.Fatal(err)
 	}
 	if !exists(marker + "-control") {
@@ -82,7 +82,7 @@ func TestQuotedClientCommandDoesNotRun(t *testing.T) {
 	e.dump(t, dir, db)
 
 	e.exec(t, "DROP DATABASE "+sqlvalue.QuoteIdent(db))
-	e.restoreMySQLCLI(t, dir)
+	e.restoreMySQLCLI(t, dir, e.commandArgs(t)...)
 	if exists(marker) {
 		t.Errorf("the client ran a command: %s exists", marker)
 	}
@@ -143,8 +143,9 @@ func TestLegacyCharsetClientDoesNotRunCommandFromValue(t *testing.T) {
 			}
 			// With --force a failing statement does not stop the file, as in
 			// the check of B-162; errors are not the point here.
-			cmd := exec.Command("docker", "exec", "-i", "-e", "MYSQL_PWD="+e.mc.Passwd, container,
-				"mysql", "-u"+e.mc.User, "--force", "--default-character-set="+charset)
+			args := []string{"exec", "-i", "-e", "MYSQL_PWD=" + e.mc.Passwd, container,
+				"mysql", "-u" + e.mc.User, "--force", "--default-character-set=" + charset}
+			cmd := exec.Command("docker", append(args, e.commandArgs(t)...)...)
 			cmd.Stdin = strings.NewReader(body)
 			_ = cmd.Run()
 		}

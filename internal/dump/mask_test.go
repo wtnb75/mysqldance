@@ -1324,7 +1324,7 @@ func TestMaskDumpHashBytes(t *testing.T) {
 	const lengths = "SELECT id, LENGTH(b), LENGTH(vb), LENGTH(fx), LENGTH(mb), b IS NULL, vb IS NULL FROM blobs ORDER BY id"
 	want := queryRows(t, e, lengths)
 	plainBefore := queryRows(t, e, "SELECT id, HEX(plain) FROM blobs ORDER BY id")
-	before := queryRows(t, e, "SELECT id, MD5(b), MD5(vb), MD5(fx), MD5(mb) FROM blobs ORDER BY id")
+	before := queryRows(t, e, "SELECT id, SHA2(b, 256), SHA2(vb, 256), SHA2(fx, 256), SHA2(mb, 256) FROM blobs ORDER BY id")
 	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
 	if err != nil {
 		t.Fatal(err)
@@ -1386,7 +1386,7 @@ func TestMaskDumpHashBytes(t *testing.T) {
 	if got := queryRows(t, e, "SELECT id, HEX(plain) FROM blobs ORDER BY id"); !reflect.DeepEqual(got, plainBefore) {
 		t.Errorf("a column without a rule changed: %v, want %v", got, plainBefore)
 	}
-	after := queryRows(t, e, "SELECT id, MD5(b), MD5(vb), MD5(fx), MD5(mb) FROM blobs ORDER BY id")
+	after := queryRows(t, e, "SELECT id, SHA2(b, 256), SHA2(vb, 256), SHA2(fx, 256), SHA2(mb, 256) FROM blobs ORDER BY id")
 	if len(after) != len(before) {
 		t.Fatalf("rows = %d, want %d", len(after), len(before))
 	}

@@ -25,11 +25,12 @@ const mysqlCLISkip = "mysql client is not available"
 // /docker-entrypoint-initdb.d. The client stops at the first failing statement,
 // but a warning-free run must also leave stderr empty, so anything on stderr
 // counts as a failure along with the exit status.
-func runMySQLCLI(container, user, password string, script io.Reader) error {
+func runMySQLCLI(container, user, password string, script io.Reader, extra ...string) error {
 	// The password goes through MYSQL_PWD: -p on the command line makes the
 	// client print a warning to stderr.
-	cmd := exec.Command("docker", "exec", "-i", "-e", "MYSQL_PWD="+password, container,
-		"mysql", "-u"+user, "--default-character-set=utf8mb4")
+	args := []string{"exec", "-i", "-e", "MYSQL_PWD=" + password, container,
+		"mysql", "-u" + user, "--default-character-set=utf8mb4"}
+	cmd := exec.Command("docker", append(args, extra...)...)
 	cmd.Stdin = script
 	var stderr bytes.Buffer
 	cmd.Stdout = io.Discard
@@ -54,10 +55,21 @@ func mysqlCLIContainer(t *testing.T) string {
 	return container
 }
 
+// commandArgs are the options that let the mysql client run local commands such
+// as \! . The 9.x client has them off by default, so a test that checks that no
+// command runs turns them on there; without them it would show nothing.
+func (e *env) commandArgs(t *testing.T) []string {
+	t.Helper()
+	if strings.HasPrefix(e.serverVersion(t), "9.") {
+		return []string{"--commands", "--system-command=ON"}
+	}
+	return nil
+}
+
 // restoreMySQLCLI restores every *.sql file of dir, in file-name order and one
 // client session per file, with the mysql client of the container named by
 // MYSQLDANCE_TEST_CONTAINER (the server MYSQLDANCE_TEST_DSN points at).
-func (e *env) restoreMySQLCLI(t *testing.T, dir string) {
+func (e *env) restoreMySQLCLI(t *testing.T, dir string, extra ...string) {
 	t.Helper()
 	container := mysqlCLIContainer(t)
 	for _, name := range sqlFiles(t, dir) {
@@ -65,7 +77,7 @@ func (e *env) restoreMySQLCLI(t *testing.T, dir string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = runMySQLCLI(container, e.mc.User, e.mc.Passwd, f)
+		err = runMySQLCLI(container, e.mc.User, e.mc.Passwd, f, extra...)
 		_ = f.Close()
 		if err != nil {
 			t.Fatalf("restore %s: %v", name, err)

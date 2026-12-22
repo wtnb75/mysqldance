@@ -20,6 +20,9 @@ func TestLiteral(t *testing.T) {
 		{"empty blob", "BLOB", []byte{}, false, "''"},
 		{"varbinary", "VARBINARY", []byte{0x01}, false, "0x01"},
 		{"geometry", "GEOMETRY", []byte{0xab}, false, "0xAB"},
+		// VECTOR(3) [1.5,2.5,3.5], as the server sends it (B-242).
+		{"vector", "VECTOR", []byte("\x00\x00\xc0\x3f\x00\x00\x20\x40\x00\x00\x60\x40"), false, "0x0000C03F0000204000006040"},
+		{"null vector", "VECTOR", nil, true, "NULL"},
 		{"bit", "BIT", []byte{0x05}, false, "b'101'"},
 		{"bit multi byte", "BIT", []byte{0x01, 0x00}, false, "b'100000000'"},
 		{"bit zero", "BIT", []byte{0x00, 0x00}, false, "b'0'"},
