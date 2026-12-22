@@ -184,7 +184,7 @@ README の「Failure handling」に、次を足す。
 
 ## 10. 実装の方針
 
-- `git` バイナリを `exec` で呼ぶ（go-git は `gc` と `repack` が弱い）。呼び出しは `git -C <出力先>` で、環境変数 `GIT_DIR`、`GIT_INDEX_FILE`、`GIT_WORK_TREE` を外す。`GIT_AUTHOR_DATE` / `GIT_COMMITTER_DATE` は `@<unix秒> +0000` で渡し、タイムゾーンを UTC に固定する。
+- `git` バイナリを `exec` で呼ぶ（go-git は `gc` と `repack` が弱い）。呼び出しは `git -C <出力先>` で、別のリポジトリや設定へ向ける環境変数を外す。外すのはコードの固定の一覧で、`git rev-parse --local-env-vars`（git 2.47.3）の 15 個から `GIT_CONFIG_PARAMETERS` と `GIT_CONFIG_COUNT` を除いた 13 個と、`GIT_NAMESPACE`、`GIT_QUARANTINE_PATH`、`GIT_INTERNAL_SUPER_PREFIX`（古い git の一覧にだけあり、残ると git が失敗する）。この 2 つを残すのは、identity や認証の設定を環境変数で渡す正規の手段だから（`KEY_n` / `VALUE_n` も残る）。`GIT_AUTHOR_DATE` / `GIT_COMMITTER_DATE` は `@<unix秒> +0000` で渡し、タイムゾーンを UTC に固定する。
 - 新しいパッケージ `internal/gitgen`（世代の判定、ブランチの操作、`gc`、push）。`internal/dump` は、ダンプの成功後にこれを呼ぶ（ロックを持ったまま）。時刻は関数で注入できる形にする。
 - 出力ファイルの決定性は変わらない。commit の時刻はファイルの中身ではない。世代の tree は、同じデータなら同じになる。
 - 出力が 1 つのファイルになる形（SQLite の単一ファイルなど）がある場合の扱いは、実装時に README で確かめ、ディレクトリ出力のときだけ受け付ける形にする。

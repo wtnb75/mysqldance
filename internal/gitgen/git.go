@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -73,9 +74,35 @@ func (o Options) log() *slog.Logger {
 // repo runs git in one directory.
 type repo struct{ dir string }
 
-// scrubbed are the variables that would point git at another repository, as
-// they do when the tool runs inside a hook.
-var scrubbed = []string{"GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"}
+// scrubbed are the variables that would point git at another repository, object
+// store or ref namespace (as some do when the tool runs inside a hook), or
+// "git config" at another file (GIT_CONFIG). They are the names of "git rev-parse --local-env-vars" without
+// GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which stay because they pass the
+// user's settings (identity, credentials) through the environment, plus
+// GIT_NAMESPACE, GIT_QUARANTINE_PATH and GIT_INTERNAL_SUPER_PREFIX (listed by
+// older git only, whose commands such as "git config" die when it is set).
+var scrubbed = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_COMMON_DIR",
+	"GIT_CONFIG",
+	"GIT_DIR",
+	"GIT_GRAFT_FILE",
+	"GIT_IMPLICIT_WORK_TREE",
+	"GIT_INDEX_FILE",
+	"GIT_INTERNAL_SUPER_PREFIX",
+	"GIT_NAMESPACE",
+	"GIT_NO_REPLACE_OBJECTS",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_PREFIX",
+	"GIT_QUARANTINE_PATH",
+	"GIT_REPLACE_REF_BASE",
+	"GIT_SHALLOW_FILE",
+	"GIT_WORK_TREE",
+}
+
+// ScrubbedEnv returns the names of the environment variables that git never
+// sees from this package.
+func ScrubbedEnv() []string { return slices.Clone(scrubbed) }
 
 // git runs git with args and returns its output without the trailing newline.
 func (r repo) git(ctx context.Context, args ...string) (string, error) {

@@ -31,6 +31,10 @@ func isolateGit(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	for _, k := range gitgen.ScrubbedEnv() {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
 }
 
 func runGit(t *testing.T, dir string, args ...string) string {
