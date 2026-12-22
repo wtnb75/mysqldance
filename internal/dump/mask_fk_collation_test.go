@@ -3,9 +3,11 @@ package dump
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -23,6 +25,13 @@ const fkOpts = " DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
 // checks that a failed run left the directory as it was.
 func fkRun(t *testing.T, e *env, dbs []string, rules string, where ...string) error {
 	t.Helper()
+	_, err := fkDump(t, e, os.Stderr, dbs, rules, where...)
+	return err
+}
+
+// fkDump is fkRun that logs to log, and returns the files of the directory too.
+func fkDump(t *testing.T, e *env, log io.Writer, dbs []string, rules string, where ...string) (map[string]string, error) {
+	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("before"), 0o600); err != nil {
 		t.Fatal(err)
@@ -31,19 +40,18 @@ func fkRun(t *testing.T, e *env, dbs []string, rules string, where ...string) er
 	if err != nil {
 		t.Fatal(err)
 	}
-	opt := Options{Source: e.cfg, DBs: dbs, OutDir: dir, Log: testLogger(os.Stderr), MaskSalt: &salt, Where: where}
+	opt := Options{Source: e.cfg, DBs: dbs, OutDir: dir, Log: testLogger(log), MaskSalt: &salt, Where: where}
 	if rules != "" {
 		if opt.Mask, err = mask.Parse([]byte("version: 1\nrules:\n"+rules), mask.DefaultRegistry()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	err = Run(context.Background(), opt)
-	if err != nil {
-		if got := readFiles(t, dir); !reflect.DeepEqual(got, map[string]string{"keep.txt": "before"}) {
-			t.Errorf("a failed run changed the output directory: %d files", len(got))
-		}
+	got := readFiles(t, dir)
+	if err != nil && !reflect.DeepEqual(got, map[string]string{"keep.txt": "before"}) {
+		t.Errorf("a failed run changed the output directory: %d files", len(got))
 	}
-	return err
+	return got, err
 }
 
 // fkRules gives each column (DB.TABLE.COLUMN) the transform use.
@@ -122,6 +130,59 @@ func TestMaskForeignKeyThatDoesNotStop(t *testing.T) {
 		fkRules("hash_uuid", db+".p_uuid.code", db+".c_uuid.pcode")
 	if err := fkRun(t, e, []string{db}, rules); err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+}
+
+// A check that passes leaves the output as it is: the same data without the
+// foreign keys, where nothing is checked, gives the same bytes.
+func TestMaskForeignKeyThatPassesKeepsOutput(t *testing.T) {
+	e := newEnv(t)
+	dbs := []string{uniqueName(t), uniqueName(t)}
+	var rules string
+	// A key in each database, so that the check has to change the default one.
+	for _, db := range dbs {
+		e.createDB(t, db)
+		pair(t, e, "parent", "child", "utf8mb4_general_ci", "('SECRET-A'),('SECRET-B')", "(1,'SECRET-A'),(2,'SECRET-B'),(3,NULL)")
+		rules += fkRules("hash_keep_shape", db+".parent.code", db+".child.pcode")
+	}
+	dump := func() (map[string]string, bool) {
+		t.Helper()
+		var log strings.Builder
+		files, err := fkDump(t, e, &log, dbs, rules)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		return files, strings.Contains(log.String(), "checking the rows of a masked foreign key")
+	}
+	with, checked := dump()
+	if !checked {
+		t.Fatal("the key was not checked")
+	}
+	for _, db := range dbs {
+		e.exec(t, "ALTER TABLE "+db+".child DROP FOREIGN KEY fk_child")
+	}
+	without, checked := dump()
+	if checked {
+		t.Fatal("a check ran without a foreign key")
+	}
+	// The constraint itself is the only difference that is expected.
+	constraint := regexp.MustCompile(",\n *CONSTRAINT `fk_child` [^\n]*")
+	var constraints, inserts int
+	for name, content := range with {
+		constraints += len(constraint.FindAllString(content, -1))
+		inserts += strings.Count(content, "INSERT INTO `child`")
+		with[name] = constraint.ReplaceAllString(content, "")
+	}
+	if constraints != len(dbs) || inserts < len(dbs) {
+		t.Fatalf("the output holds %d constraints and %d INSERT of child", constraints, inserts)
+	}
+	if !reflect.DeepEqual(with, without) {
+		for name := range with {
+			if with[name] != without[name] {
+				t.Errorf("%s differs", name)
+			}
+		}
+		t.Errorf("the output differs: %d and %d files", len(with), len(without))
 	}
 }
 
