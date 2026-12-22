@@ -29,15 +29,27 @@ func TestLatin1QueryReadsTheRowsWithNonASCIIBytes(t *testing.T) {
 
 func TestLatin1TallyCountsOnlyNonASCIIValuesAndKeepsFiveExamples(t *testing.T) {
 	var got latin1Tally
-	got.add(nil, "null")
-	got.add([]byte("plain"), "ascii")
-	got.add([]byte{}, "empty")
-	for i := range 7 {
-		got.add([]byte("é"), fmt.Sprintf("valid %d", i))
-		got.add([]byte{'a', 0xE9}, fmt.Sprintf("invalid %d", i))
+	// add returns the list for the name of the row only while it takes one, so
+	// that no name is built for the other rows.
+	add := func(v []byte, name string) {
+		if keys := got.add(v); keys != nil {
+			*keys = append(*keys, name)
+		}
 	}
-	if got.valid != 7 || got.invalid != 7 {
-		t.Errorf("valid %d, invalid %d; want 7 and 7", got.valid, got.invalid)
+	for _, v := range [][]byte{nil, []byte("plain"), {}} {
+		if got.add(v) != nil {
+			t.Errorf("%q takes no name", v)
+		}
+	}
+	for i := range 7 {
+		add([]byte("é"), fmt.Sprintf("valid %d", i))
+		add([]byte{'a', 0xE9}, fmt.Sprintf("invalid %d", i))
+	}
+	if got.add([]byte("é")) != nil || got.add([]byte{0xE9}) != nil {
+		t.Error("a full list takes no more names")
+	}
+	if got.valid != 8 || got.invalid != 8 {
+		t.Errorf("valid %d, invalid %d; want 8 and 8", got.valid, got.invalid)
 	}
 	want := []string{"valid 0", "valid 1", "valid 2", "valid 3", "valid 4"}
 	if !slices.Equal(got.validKeys, want) {
@@ -46,11 +58,6 @@ func TestLatin1TallyCountsOnlyNonASCIIValuesAndKeepsFiveExamples(t *testing.T) {
 	want = []string{"invalid 0", "invalid 1", "invalid 2", "invalid 3", "invalid 4"}
 	if !slices.Equal(got.invalidKeys, want) {
 		t.Errorf("invalid keys %q", got.invalidKeys)
-	}
-	var hidden latin1Tally
-	hidden.add([]byte("é"), "")
-	if len(hidden.validKeys) != 0 || hidden.valid != 1 {
-		t.Errorf("a hidden key is counted and not kept: %+v", hidden)
 	}
 }
 
@@ -128,8 +135,10 @@ func TestLatin1FindingRecommendsTheFlagOnlyWhereItWorks(t *testing.T) {
 		}
 		// The flag can fail for --target mysql, and the message says so.
 		mysql := tt.target == "" || tt.target == TargetMySQL
-		if got := strings.Contains(f.Message, "foreign key"); got != (mysql && tt.want) {
-			t.Errorf("target %q on %s: %q", tt.target, tt.version, f.Message)
+		for _, cause := range []string{"foreign key", "generated latin1 column"} {
+			if got := strings.Contains(f.Message, cause); got != (mysql && tt.want) {
+				t.Errorf("target %q on %s, %q: %q", tt.target, tt.version, cause, f.Message)
+			}
 		}
 	}
 }
@@ -165,6 +174,7 @@ func TestLatin1ShownKey(t *testing.T) {
 		{name: "g", dataType: "int", generated: true},
 		{name: "s", dataType: "varchar", charset: "latin1"},
 		{name: "no#", dataType: "int"},
+		{name: "for update", dataType: "int"},
 	}
 	for _, tt := range []struct {
 		name   string
@@ -183,6 +193,7 @@ func TestLatin1ShownKey(t *testing.T) {
 		{"mask tag on a target", []string{"id"}, []string{"s"}, false},
 		{"mask tag elsewhere", []string{"id"}, []string{"u"}, true},
 		{"key name the guard refuses", []string{"no#"}, nil, false},
+		{"key name that reads as a locking SELECT", []string{"for update"}, nil, false},
 	} {
 		tagged := map[string]bool{}
 		for _, c := range tt.tagged {
@@ -205,6 +216,12 @@ func TestLatin1FindingQuotesTheRecommendationForAShell(t *testing.T) {
 		{"t;id", "--latin1-as-utf8 'shop.t;id.s'"},
 		{"$(id)`x`", "--latin1-as-utf8 'shop.$(id)`x`.s'"},
 		{"a'|b", `--latin1-as-utf8 'shop.a'\''|b.s'`},
+		// They do not print, but they are neither control nor format characters.
+		{"a\u3000b", "--latin1-as-utf8 'shop.a\u3000b.s'"},
+		{"a\u00a0b", "--latin1-as-utf8 'shop.a\u00a0b.s'"},
+		{"a\ue000b", "--latin1-as-utf8 'shop.a\ue000b.s'"},
+		{"a\u2028b", ""},
+		{"a\tb", ""},
 		{"a\x1bb", ""},
 		{"a\nb", ""},
 		{"a\u202eb", ""},
@@ -217,6 +234,24 @@ func TestLatin1FindingQuotesTheRecommendationForAShell(t *testing.T) {
 			}
 		} else if !slices.Equal(f.Recommend, []string{tt.want}) {
 			t.Errorf("%q: recommend %q, want %q", tt.table, f.Recommend, tt.want)
+		}
+	}
+}
+
+// The message for a column that is not read names each reason the guard has.
+func TestLatin1UnsentColumnSaysWhy(t *testing.T) {
+	for _, name := range []string{"a;b", "a#", "a--b", "a/*b", "for update", "sleep(x)"} {
+		if sendable(name) {
+			t.Errorf("%q: want a name the guard refuses", name)
+		}
+		f := latin1Unsent("t", name)
+		if f.ID != "C12" || f.Severity != finding.Unknown || f.Scope != finding.Column || f.Object != "t."+name {
+			t.Errorf("%q: %+v", name, f)
+		}
+		for _, want := range []string{"not read", "/*", "FOR UPDATE", "SLEEP("} {
+			if !strings.Contains(f.Message, want) {
+				t.Errorf("%q: %q lacks %q", name, f.Message, want)
+			}
 		}
 	}
 }

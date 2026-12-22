@@ -247,17 +247,44 @@ func TestInspectLatin1ReportsAColumnNameItCannotSend(t *testing.T) {
 	cfg, db, conn := testDB(t)
 	mustExec(t, conn,
 		"CREATE TABLE h (`id#` int PRIMARY KEY, `a--b` varchar(10) CHARACTER SET latin1,"+
-			" s varchar(10) CHARACTER SET latin1) ENGINE=InnoDB",
-		"INSERT INTO h VALUES (1, 0xC3A9, 0xC3A9)")
+			" s varchar(10) CHARACTER SET latin1, `for update` varchar(10) CHARACTER SET latin1) ENGINE=InnoDB",
+		"INSERT INTO h VALUES (1, 0xC3A9, 0xC3A9, 0xC3A9)")
 	got := c12(t, cfg, db, InspectOptions{})
-	if f := got["h.a--b"]; f.Severity != finding.Unknown || !strings.Contains(f.Message, "not read") {
-		t.Errorf("h.a--b: %+v", f)
+	for _, obj := range []string{"h.a--b", "h.for update"} {
+		if f := got[obj]; f.Severity != finding.Unknown || !strings.Contains(f.Message, "not read") {
+			t.Errorf("%s: %+v", obj, f)
+		}
 	}
 	if f := got["h.s"]; f.Severity != finding.Warn || strings.Contains(f.Message, "example") {
 		t.Errorf("h.s is counted, without the key: %+v", f)
 	}
-	if len(got) != 2 {
+	if len(got) != 3 {
 		t.Errorf("%+v", got)
+	}
+}
+
+// TestInspectLatin1ReadsKeysThatNeedMoreThanTheirValue checks a key with a
+// column that is read with a second item for its original bytes (cp932, with
+// unassigned codes) and a FLOAT column: the values of the two targets are still
+// read from their own items, and the examples name the rows in key order.
+func TestInspectLatin1ReadsKeysThatNeedMoreThanTheirValue(t *testing.T) {
+	cfg, db, conn := testDB(t)
+	mustExec(t, conn,
+		"CREATE TABLE k (c varchar(5) CHARACTER SET cp932, f float, a varchar(10) CHARACTER SET latin1,"+
+			" b varchar(10) CHARACTER SET latin1, PRIMARY KEY (c, f)) ENGINE=InnoDB",
+		// 82A0 is assigned (hiragana A); 8540 is not, and reads as "?".
+		"INSERT INTO k VALUES (_cp932 X'8540', 1.5, 0xC3A9, 0xE9), (_cp932 X'82A0', 2.5, 0xC3A9, 0xC3A9),"+
+			" (_cp932 X'82A0', 0.25, 'x', 0xC3A9)")
+	got := c12(t, cfg, db, InspectOptions{})
+	for obj, want := range map[string]struct{ count, examples string }{
+		"k.a": {"has 2 value(s) with non-ASCII bytes, all valid UTF-8", "key `c`='あ', `f`=2.5; key `c`='?', `f`=1.5"},
+		"k.b": {"2 value(s) with non-ASCII bytes are valid UTF-8 and 1 are not", "key `c`='?', `f`=1.5"},
+	} {
+		f := got[obj]
+		_, examples, _ := strings.Cut(f.Message, "; examples: ")
+		if !strings.Contains(f.Message, want.count) || examples != want.examples {
+			t.Errorf("%s: %+v, want %q and the examples %q", obj, f, want.count, want.examples)
+		}
 	}
 }
 

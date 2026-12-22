@@ -27,23 +27,25 @@ type latin1Tally struct {
 	validKeys, invalidKeys []string
 }
 
-// add counts the value v, the bytes as stored, of the row named key ("" when the
-// key of the table is not shown). NULL and ASCII values do not count: a row is
+// add counts the value v, the bytes as stored, and returns the list that the name
+// of its row goes into, nil when it is not kept: v does not count, or the list of
+// its kind is full. NULL and ASCII values do not count: a row is
 // read because one of its columns is not ASCII, not each of them. Whether it is
 // UTF-8 is decided as the dump decides it (utf8.Valid, design 13.7): the server
 // cannot say, since with sql_mode = ” its CONVERT gives no NULL for bad bytes.
-func (t *latin1Tally) add(v []byte, key string) {
+func (t *latin1Tally) add(v []byte) *[]string {
 	if !slices.ContainsFunc(v, func(b byte) bool { return b >= utf8.RuneSelf }) {
-		return
+		return nil
 	}
 	n, keys := &t.valid, &t.validKeys
 	if !utf8.Valid(v) {
 		n, keys = &t.invalid, &t.invalidKeys
 	}
 	*n++
-	if key != "" && len(*keys) < latin1Examples {
-		*keys = append(*keys, key)
+	if len(*keys) >= latin1Examples {
+		return nil
 	}
+	return keys
 }
 
 // latin1Finding is the check C12 for one column (design 14.4), and false when the
@@ -95,23 +97,24 @@ func latin1Advice(c latin1Column, opt InspectOptions, version string) (string, [
 	}
 	arg, ok := shellArg(spec)
 	if !ok {
-		return "; no --latin1-as-utf8 is recommended: a name of this column has a control or format character", nil
+		return "; no --latin1-as-utf8 is recommended: a name of this column has a control or format character or a line separator", nil
 	}
 	advice := "; to read it as UTF-8, use --latin1-as-utf8"
 	if mysqlTarget {
 		advice += " (with --target mysql it can still be an error: a non-ASCII DEFAULT, COMMENT or ENUM / SET member," +
-			" the collation, or a foreign key)"
+			" the collation, a generated latin1 column that reads it, or a foreign key)"
 	}
 	return advice, []string{"--latin1-as-utf8 " + arg}
 }
 
 // shellArg returns s as one word of a POSIX shell, for a recommendation that is
 // pasted into a command line: as it is where the shell reads nothing in it, else
-// single-quoted. It is false for s with a character that does not print (a
-// control or format character, a byte that is not UTF-8), which is not
-// recommended at all.
+// single-quoted. It is false for s that finding.Escape would change (a control or
+// format character, U+2028, U+2029, a byte that is not UTF-8), which is not
+// recommended at all. Other characters that do not print (U+3000, U+00A0,
+// private use) are quoted.
 func shellArg(s string) (string, bool) {
-	if !utf8.ValidString(s) || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+	if finding.Escape(s) != s {
 		return "", false
 	}
 	plain := func(r rune) bool {
@@ -158,6 +161,15 @@ func shownKey(key []string, cols []columnRow, targets []string, tagged map[strin
 	return out
 }
 
+// latin1Unsent is the result of C12 for a latin1 column that is not read, since
+// its name cannot be sent (sendable).
+func latin1Unsent(table, column string) finding.Finding {
+	return finding.Finding{ID: "C12", Severity: finding.Unknown, Scope: finding.Column, Object: table + "." + column,
+		Message: "column " + sqlvalue.QuoteIdent(column) + " is latin1, but its values were not read: check does not send" +
+			" a statement with its name (it has a ;, a #, -- or /* in it, or words of a SELECT that locks or writes," +
+			" such as FOR UPDATE or SLEEP()"}
+}
+
 // sendable tells whether a query that names the column passes
 // checkReadOnlyStatement, which looks into quoted names too.
 func sendable(column string) bool {
@@ -202,9 +214,7 @@ func (s *Snapshot) latin1Findings(ctx context.Context, tables []string, opt Insp
 			switch {
 			case !strings.EqualFold(c.charset, "latin1") || c.generated:
 			case !sendable(c.name):
-				out = append(out, finding.Finding{ID: "C12", Severity: finding.Unknown, Scope: finding.Column, Object: t + "." + c.name,
-					Message: "column " + sqlvalue.QuoteIdent(c.name) + " is latin1, but its values were not read: check does not send" +
-						" a statement with its name (a ;, a #, -- or /* in it)"})
+				out = append(out, latin1Unsent(t, c.name))
 			default:
 				targets[t] = append(targets[t], c.name)
 			}
@@ -292,27 +302,42 @@ func (s *Snapshot) scanLatin1(ctx context.Context, table string, key []columnRow
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		// The name is built only for a row that a list takes.
 		name := ""
-		if len(key) > 0 {
-			pos := 0
-			for i, c := range ti.Columns {
-				b := raw[pos]
-				pos++
-				var orig sql.RawBytes
-				if hasUnassignedCodes(c.CharacterSet) {
-					orig = raw[pos]
-					pos++
-				}
-				if row[i], err = cellValue(table, c, b, orig); err != nil {
+		for i, v := range values {
+			keys := tallies[i].add(v)
+			if keys == nil || len(key) == 0 {
+				continue
+			}
+			if name == "" {
+				if name, err = latin1RowName(ti, raw, row); err != nil {
 					return nil, err
 				}
 			}
-			// Escaped here, so that no output format holds the bytes as they are.
-			name = finding.Escape(rowName(ti, row, 0))
-		}
-		for i, v := range values {
-			tallies[i].add(v, name)
+			*keys = append(*keys, name)
 		}
 	}
 	return tallies, rows.Err()
+}
+
+// latin1RowName names the row read into raw by the key columns of t, which come
+// first in it. row is the buffer for their values, one for each column of t.
+func latin1RowName(t TableInfo, raw []sql.RawBytes, row []sqlvalue.Value) (string, error) {
+	pos := 0
+	for i, c := range t.Columns {
+		b := raw[pos]
+		pos++
+		var orig sql.RawBytes
+		if hasUnassignedCodes(c.CharacterSet) {
+			orig = raw[pos]
+			pos++
+		}
+		v, err := cellValue(t.Name, c, b, orig)
+		if err != nil {
+			return "", err
+		}
+		row[i] = v
+	}
+	// Escaped here, so that no output format holds the bytes as they are.
+	return finding.Escape(rowName(t, row, 0)), nil
 }
