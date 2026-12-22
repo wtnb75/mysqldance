@@ -419,6 +419,11 @@ func Run(ctx context.Context, opt Options) (err error) {
 			if opt.maskPlan, err = resolveMask(opt, cat); err != nil {
 				return err
 			}
+			// The rows are looked at in the snapshot they are dumped from, before the
+			// output directory is touched (B-222).
+			if err := snap.CheckFoldedKeys(ctx, opt.Mask.FoldedKeys(cat, mask.DefaultRegistry())); err != nil {
+				return err
+			}
 			opt.Log.Info("masking rows", "rules", len(opt.Mask.Entries))
 		}
 	}
