@@ -117,6 +117,82 @@ func TestSQLiteForeignKeyParentKey(t *testing.T) {
 		"INSERT INTO `child` VALUES (1,1,1,5,5,5);")
 }
 
+func TestSQLiteForeignKeyParentGeneratedColumn(t *testing.T) {
+	// g is a generated column of the parent: it is not output, so a foreign key
+	// that references it, alone or as a part of a key, cannot be carried over
+	// although MySQL has a unique index on it.
+	intCols := func(names ...string) []sqlvalue.Column {
+		out := make([]sqlvalue.Column, len(names))
+		for i, n := range names {
+			out[i] = sqlvalue.Column{Name: n, TypeName: "INT"}
+		}
+		return out
+	}
+	intDef := func(name string) source.ColumnDef {
+		return source.ColumnDef{Name: name, Type: "int", DataType: "int", Nullable: name != "id"}
+	}
+	generated := intDef("g")
+	generated.Generated = true
+	key := func(name string, cols ...string) source.IndexDef {
+		parts := make([]source.IndexPart, len(cols))
+		for i, c := range cols {
+			parts[i] = source.IndexPart{Column: c}
+		}
+		return source.IndexDef{Name: name, Unique: true, Kind: "BTREE", Parts: parts}
+	}
+	fk := func(name string, from []string, to ...string) source.ForeignKey {
+		return source.ForeignKey{Name: name, Columns: from, RefSchema: "d", RefTable: "parent", RefColumns: to,
+			OnUpdate: "NO ACTION", OnDelete: "NO ACTION"}
+	}
+	schema := Schema{
+		DB: "d",
+		Tables: []source.TableInfo{
+			{Name: "child", Columns: intCols("id", "a", "b")},
+			{Name: "parent", Columns: intCols("id", "a")},
+		},
+		Defs: map[string]source.TableDef{
+			"parent": {
+				Columns: []source.ColumnDef{intDef("id"), intDef("a"), generated},
+				Indexes: []source.IndexDef{key("PRIMARY", "id"), key("uk_g", "g"), key("uk_ag", "a", "g")},
+			},
+			"child": {
+				Columns: []source.ColumnDef{intDef("id"), intDef("a"), intDef("b")},
+				Indexes: []source.IndexDef{key("PRIMARY", "id")},
+				ForeignKeys: []source.ForeignKey{
+					fk("fk_generated", []string{"a"}, "g"),
+					fk("fk_part_generated", []string{"a", "b"}, "a", "g"),
+				},
+			},
+		},
+	}
+	var warnings []string
+	schema.Warn = func(w Warning) { warnings = append(warnings, w.Message) }
+	var got bytes.Buffer
+	if err := NewSQLite(datafile.Options{}).WriteSchema(&got, schema); err != nil {
+		t.Fatal(err)
+	}
+	ddl := got.String()
+
+	if strings.Contains(ddl, "FOREIGN KEY") {
+		t.Errorf("a foreign key into a generated column was written:\n%s", ddl)
+	}
+	log := strings.Join(warnings, "\n")
+	for _, name := range []string{"fk_generated", "fk_part_generated"} {
+		want := "table `child`: foreign key `" + name + "` references a generated column and is not output"
+		if n := strings.Count(log, want); n != 1 {
+			t.Errorf("%d warnings %q, want 1:\n%s", n, want, log)
+		}
+	}
+	if strings.Contains(log, "primary key or a unique index") {
+		t.Errorf("a generated column was reported as a missing key:\n%s", log)
+	}
+
+	// The schema restores, and with foreign keys on a child row is accepted.
+	db := memDB(t)
+	sqliteExec(t, db, ddl)
+	sqliteExec(t, db, "PRAGMA foreign_keys=ON; INSERT INTO `child` VALUES (1,5,5);")
+}
+
 func TestSQLiteForeignKeyParentNotOutput(t *testing.T) {
 	// The parent is not in Defs (for example --exclude-table removed it), so a
 	// foreign key to it would restore a child that cannot be written to.
