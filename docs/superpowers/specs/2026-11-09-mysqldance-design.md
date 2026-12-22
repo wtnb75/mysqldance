@@ -1930,10 +1930,10 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | --- | --- | --- |
 | o1 `ORDER BY` が `GROUP BY` に無い列 | `column "t.b" must appear in the GROUP BY clause or be used in an aggregate function` | B-217（拒否するようにした） |
 | h7 `HAVING` が別名を読む | `column "n" does not exist` | B-217（拒否するようにした） |
-| c1、c2 `CASE` の枝の boolean 列と整数（`then t.flag else 1`、`then 1 else t.flag`） | `CASE types integer and boolean cannot be matched`（順序で `boolean and integer`） | B-218 |
-| u1、u2、u4、u6 `UNION` の同じ位置の boolean 列と整数（列、リテラル、`u.flag` のように名前が boolean 列と同じ整数列） | `UNION types boolean and integer cannot be matched`（順序で `integer and boolean`） | B-218 |
-| k1、k3、k4、k5 列同士の比較で boolean 列と整数列（`on t.flag = u.flag`、`where t.flag = t.a`、`t.flag <> u.a`、`u.a = t.flag`） | `operator does not exist: boolean = integer` など | B-218 |
-| v1、v2、v4、v5 別のビューを通した boolean 列（`v_flag.active = 1`、`+ 1`、`SUM(...)`、`(0 <> v_flag.active)`） | `operator does not exist: boolean = integer`、`boolean + integer`、`function sum(boolean) does not exist`、`integer <> boolean` | B-218 |
+| c1、c2 `CASE` の枝の boolean 列と整数（`then t.flag else 1`、`then 1 else t.flag`） | `CASE types integer and boolean cannot be matched`（順序で `boolean and integer`） | B-218（拒否するようにした） |
+| u1、u2、u4、u6 `UNION` の同じ位置の boolean 列と整数（列、リテラル、`u.flag` のように名前が boolean 列と同じ整数列） | `UNION types boolean and integer cannot be matched`（順序で `integer and boolean`） | B-218（拒否するようにした） |
+| k1、k3、k4、k5 列同士の比較で boolean 列と整数列（`on t.flag = u.flag`、`where t.flag = t.a`、`t.flag <> u.a`、`u.a = t.flag`） | `operator does not exist: boolean = integer` など | B-218（拒否するようにした） |
+| v1、v2、v4、v5 別のビューを通した boolean 列（`v_flag.active = 1`、`+ 1`、`SUM(...)`、`(0 <> v_flag.active)`） | `operator does not exist: boolean = integer`、`boolean + integer`、`function sum(boolean) does not exist`、`integer <> boolean` | B-280 |
 | x1 `UPPER(整数列)`、x6 `SUBSTR(整数列, 1, 2)`、x2 `text列 + 1`、x5 `text列 = 1`、x9 `text列 = 整数列`、x7 `SUM(text列)`、x3 `整数列 = 'x'`、x4 `COALESCE(整数列, 'x')` | `function upper(integer) does not exist`、`function substr(integer, integer, integer) does not exist`、`operator does not exist: text + integer` / `text = integer`、`function sum(text) does not exist`、`invalid input syntax for type integer: "x"` | なし（型が要る。21.4） |
 
 **(4) 受理されて、今も出力している形（新しい検査が拒否してはいけない形）**: h2 `HAVING` が `GROUP BY` の列、h3 `HAVING` の列が主キーに従属、h4 `HAVING` が集約、o2 `ORDER BY` が `GROUP BY` の列、o3 `ORDER BY` の列が主キーに従属、o4 `ORDER BY` が集約、o5 `ORDER BY` が集約の別名、c3 `CASE WHEN flag`、c4 両方の枝が boolean 列、u3 `UNION ALL` が boolean 列同士、u5 整数列同士、k2 boolean 列同士の比較、v3 ビューの boolean 列を選ぶだけ、a4 別名なしの 2 つのテーブルの主キー、a5 複合主キー全部、a8 `LEFT JOIN` の主キー、e3 `SELECT UPPER(c)` と `GROUP BY UPPER(c)`、e7 `SELECT (a+1)` と `GROUP BY (a+1)`、x8 `整数列 = '1'`（`'1'` は整数に解釈される）。
@@ -1959,7 +1959,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | `HAVING` の、`GROUP BY` に無い列（h1） | 追加なし | `SELECT` 句にも同じ列があり、`SELECT` 句の検査が拒否する。`SELECT` 句に無い列は MySQL が受け付けない（21.2） | 14〜18 | — |
 | `CASE` の枝、`UNION` の同じ位置、列同士の比較で、片方が boolean 列と解決でき、もう片方が数のリテラルか boolean でない列 | 拒否 | 14〜18 が拒否する | 14〜18 | B-218 |
 | 同じで、もう片方が関数や式（型が分からない） | 出力して注意 | 推論しない | — | B-218 |
-| boolean 列をそのまま出すビューの列（`v_flag.active`）を、boolean 列と同じに扱う | 拒否 | ビューの出力列が表の boolean 列の別名なら、その列は boolean（MySQL の出力にある）。ビューの出力列が式なら型が分からないので、出力 | 14〜18 | B-218 |
+| boolean 列をそのまま出すビューの列（`v_flag.active`）を、boolean 列と同じに扱う | 拒否 | ビューの出力列が表の boolean 列の別名なら、その列は boolean（MySQL の出力にある）。ビューの出力列が式なら型が分からないので、出力 | 14〜18 | B-280 |
 | 別名つきテーブルの主キーで `GROUP BY` している列（a1、a2、a10） | 出力（`GROUP BY` の注意はそのまま） | 別名を表に解決して、主キーの免除を当てる | 14〜18 | B-219 |
 | 式の中の列が全部 `GROUP BY` にある（または定数だけの）`SELECT` 句の式（e1、e2、e4、e6、e8） | 出力 | 受理される。式の中に集約・サブクエリがあるものは今のまま | 14〜18 | B-219 |
 | 主キーの一部だけ、`UNIQUE` だけ、片方のテーブルの主キーだけ（a6、a7、a9） | 拒否のまま | 拒否される | 14〜18 | — |
@@ -1972,16 +1972,16 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 - **置き場所**: `internal/writer/postgresview_scope.go`（新しいファイル）。B-220 で作り、B-218・B-219 が使う。B-217 の `ORDER BY` の検査も、同じ部品の上に作る（別名のあるビューを今のまま過剰に拒否しないため）。
 - **中身**: 1 つの `SELECT`（`UNION` の 1 つの枝）の、深さ 0 の `FROM` と `JOIN` から、「修飾子（別名、なければテーブル名）→ テーブル名」を作る。MySQL は `from (`t` join `u` on(...))` と括弧で包み、別名つきは `` `t` `x` `` と出力する。派生テーブル（`(select ...)` `x`）とサブクエリの中は解決しない（解決できない印をつける）。`UNION` の枝とサブクエリは、それぞれ別の対象にする。
-- **環境**: `pgViewEnv` の `BoolCols` / `NotOut`（名前の集合）を、テーブルごとの列の属性（boolean、生成列）に置き換える。解決できないときの例外（21.4）のために、名前の集合も残す。B-218 のために、ビューごとの出力列の属性（boolean 列をそのまま出しているか）を足す。ビューは依存の順に変換するので、読む側のビューを変換するときには、読まれるビューの属性が決まっている。
+- **環境**: `pgViewEnv` の `BoolCols` / `NotOut`（名前の集合）を、テーブルごとの列の属性（boolean、生成列）に置き換える。解決できないときの例外（21.4）のために、名前の集合も残す。B-280 のために、ビューごとの出力列の属性（boolean 列をそのまま出しているか）を足す。ビューは依存の順に変換するので、読む側のビューを変換するときには、読まれるビューの属性が決まっている。
 - SQLite 向けのビュー（`sqliteview.go`）には関係しない。
 
-**B-220 の結果（2026-12-23）**: `postgresview_scope.go` を作り、`pgViewEnv` に表ごとの列の属性 `Tables` を足した。ビューの出力列の属性は B-218 で足す。
+**B-220 の結果（2026-12-23）**: `postgresview_scope.go` を作り、`pgViewEnv` に表ごとの列の属性 `Tables` を足した。ビューの出力列の属性は B-280 で足す。
 
 - `pgBranches` が `UNION` の枝ごとの「修飾子 → 表名」を返し、`resolvePGColumns` が `convert` の前に `修飾子.列` を解決する。
 - 解決するのは、修飾子が枝の一番外側の `FROM` / `JOIN` の表を指し、`Defs` のその表にその列があるときだけ。
 - **ビューの列は解決しない**（`Defs` は表だけを持つ）。ビューを「表の boolean 列ではない」とみなすと、boolean 列をそのまま出すビューの列（`v_flag.flag = 1`）を出力し、PostgreSQL が拒否してリストアが止まる。
 - ほかに解決しないもの: 派生テーブル、`(select ...)` の中の列（外側の表を指す相関参照も）、`db`.`table` の表、同じ修飾子の重複、想定外の形の `FROM`。どれも列名だけで判定する（拒否する側）。
-- 例外: 解決した結果が boolean でも生成でもなくても、名前が別の表の boolean 列・生成列と同じ列は、相手が boolean になりうる次の形を拒否する。(1) `IN` / `BETWEEN` は、相手が数・文字列・`NULL`（括弧と算術を含む）だけでなければ拒否する（`u.flag in (select t.flag from t)` や `u.flag in (true,false)` は `integer = boolean` になる）。(2) 算術は、隣のオペランドが `TRUE` / `FALSE`、または比較・サブクエリ・`CASE`・`IF` などを含めば拒否する。(3) `COALESCE` / `IFNULL` / `NULLIF` は、引数に同じものがあれば拒否する。列同士の型の比較は B-218 で、列そのものはここでは通す。見るのは列の隣のオペランドだけで、`(u.flag + 1) + (select t.flag from t)` のような離れた型の不一致は見つけない。
+- 例外: 解決した結果が boolean でも生成でもなくても、名前が別の表の boolean 列・生成列と同じ列は、相手が boolean になりうる次の形を拒否する。(1) `IN` / `BETWEEN` は、相手が数・文字列・`NULL`（括弧と算術を含む）だけでなければ拒否する（`u.flag in (select t.flag from t)` や `u.flag in (true,false)` は `integer = boolean` になる）。(2) 算術は、隣のオペランドが `TRUE` / `FALSE`、または比較・サブクエリ・`CASE`・`IF` などを含めば拒否する。(3) `COALESCE` / `IFNULL` / `NULLIF` は、引数に同じものがあれば拒否する。列同士の型の比較は B-218 の検査で、列そのものはここでは通す。見るのは列の隣のオペランドだけで、`(u.flag + 1) + (select t.flag from t)` のような離れた型の不一致は見つけない。
 - n1、n2、n3、n5、n6 は出力し、n4、n7、`v_flag.flag = 1` は拒否する。統合テストは `TestPostgresViewColumnScope`（拒否する 3 つは、生のビューを PostgreSQL が拒否することも確かめる）。
 
 **B-217 の結果（2026-12-23）**: `ORDER BY`（o1）と `HAVING` の別名（h7）の検査を `checkGroupBy` に足した。
@@ -1993,10 +1993,18 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - 統合テストは `TestPostgresViewOrderByAndHaving`。PostgreSQL 14〜18 と CockroachDB v26.4.0 に復元して確かめた。MySQL 8.0 / 8.4、MariaDB 10.11 / 11.4、MySQL 5.7 / 5.6 / 5.5 の `SHOW CREATE VIEW` でも、拒否する形と出力する形は同じだった（PostgreSQL 17）。
 - 残る穴: `GROUP BY` のない `HAVING` が列を読むビュー（`select t.a from t having (t.a > 1)`）は出力し、PostgreSQL が拒否する。`ORDER BY` の式の中の別名（`order by (n + 1)`）も調べない。`GROUP BY` のない集約クエリが列で並べるビュー（`select count(0) from t order by t.b`）も出力し、PostgreSQL が拒否する。この `ORDER BY` が `SHOW CREATE VIEW` に残るのは MariaDB 10.11 / 11.4 と MySQL 5.6 / 5.5 で、MySQL 8.4 / 8.0 / 5.7 は消す（拒否は PostgreSQL 17 で確かめた）。
 
+**B-218 の結果（2026-12-23）**: `CASE` の枝（c1、c2）、`UNION` の同じ位置（u1、u2、u4、u6）、比較の両辺（k1、k3〜k5）の検査を `postgresview_mixed.go` に足した。
+
+- boolean 列は、表が解決できるものだけを数える。相手が数のリテラル（符号・括弧つきを含む）か、解決できた boolean でない列なら拒否する。相手が `NULL` / `TRUE` / `FALSE` なら何もしない。それ以外（式、関数、サブクエリ、文字列、解決できない列）は出力して、「PostgreSQL may refuse it」の警告を出す。
+- `IF()` は `CASE` になるので、2 番目と 3 番目の引数を枝として調べる。
+- `UNION` は一番外側の枝だけを比べる。派生テーブルやサブクエリの中の `UNION` は調べない。括弧で囲まれた枝の列は解決しないので、boolean 列がその枝にだけあると、拒否も警告もしない。
+- 調べないもの: 別のビューを通して読む boolean 列（B-280）、条件に使う整数列（B-277）、単純な `CASE` の比較（`case t.flag when 1`）、入れ子の `CASE` の結果の型（`then (case ... then t.flag end) else 1` のように、boolean 列が内側だけにある形）。
+- 統合テストは `TestPostgresViewMixedBoolean`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（`CASE` / `UNION` は SQLSTATE 42804、比較は 42883）。
+
 ### 21.7 B-217 〜 B-220 への反映
 
 - **B-217**: 概要を、21.2 に合わせて直す。`HAVING` の `GROUP BY` に無い列は、MySQL では `SELECT` 句の列だけで、今の検査が拒否する。足すのは、`ORDER BY` の列（o1）と、`HAVING` が別名を読む形（h7）。
-- **B-218**: 依存に B-220 を足す（部品を使う）。ビュー経由の形に、条件に使う（`(0 <> v_flag.active)`、v5）を足す。
+- **B-218**: 依存に B-220 を足す（部品を使う）。ビュー経由の形（v1、v2、v4、v5）は B-280 に分けた。
 - **B-219**: 依存に B-220 を足す（部品を使う）。
 - **B-220**: 部品を作ること、列を解決できないときは今のとおり拒否することを足す。
 
