@@ -79,7 +79,8 @@ type repo struct{ dir string }
 // "git config" at another file (GIT_CONFIG). They are the names of "git rev-parse --local-env-vars" without
 // GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which stay because they pass the
 // user's settings (identity, credentials) through the environment, plus
-// GIT_NAMESPACE and GIT_QUARANTINE_PATH.
+// GIT_NAMESPACE, GIT_QUARANTINE_PATH and GIT_INTERNAL_SUPER_PREFIX (listed by
+// older git only, whose commands such as "git config" die when it is set).
 var scrubbed = []string{
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
 	"GIT_COMMON_DIR",
@@ -88,6 +89,7 @@ var scrubbed = []string{
 	"GIT_GRAFT_FILE",
 	"GIT_IMPLICIT_WORK_TREE",
 	"GIT_INDEX_FILE",
+	"GIT_INTERNAL_SUPER_PREFIX",
 	"GIT_NAMESPACE",
 	"GIT_NO_REPLACE_OBJECTS",
 	"GIT_OBJECT_DIRECTORY",
