@@ -30,3 +30,16 @@ func TestRunRejectsDataWithWriter(t *testing.T) {
 		t.Fatalf("Run = %v, want an error about Data and Writer", err)
 	}
 }
+
+// NoTransaction configures the default writer only, as Data does.
+func TestRunRejectsNoTransactionWithWriter(t *testing.T) {
+	err := Run(context.Background(), Options{
+		DBs:           []string{"d"},
+		OutDir:        t.TempDir(),
+		NoTransaction: true,
+		Writer:        writer.NewMySQL(datafile.Options{}),
+	})
+	if err == nil || !strings.Contains(err.Error(), "NoTransaction") {
+		t.Fatalf("Run = %v, want an error about NoTransaction and Writer", err)
+	}
+}

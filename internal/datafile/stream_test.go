@@ -70,8 +70,9 @@ type closeBuffer struct {
 
 func (c *closeBuffer) Close() error { c.closed = true; return nil }
 
-// streamFiles feeds rows to a Stream and returns the files it wrote.
-func streamFiles(t *testing.T, rows [][]string, keyCols []int, listColumns bool, opt Options) []*closeBuffer {
+// streamFiles feeds rows to a Stream, set up by setup, and returns the files it
+// wrote.
+func streamFiles(t *testing.T, rows [][]string, keyCols []int, listColumns bool, opt Options, setup ...func(*Stream)) []*closeBuffer {
 	t.Helper()
 	var files []*closeBuffer
 	open := func() (io.WriteCloser, error) {
@@ -81,6 +82,9 @@ func streamFiles(t *testing.T, rows [][]string, keyCols []int, listColumns bool,
 	}
 	s := NewStream(open, "H;\n", "F;\n", func(s string) string { return "`" + s + "`" },
 		"t", []string{"a", "b"}, listColumns, keyCols, opt)
+	for _, f := range setup {
+		f(s)
+	}
 	for _, row := range rows {
 		if err := s.Add(row); err != nil {
 			t.Fatal(err)
