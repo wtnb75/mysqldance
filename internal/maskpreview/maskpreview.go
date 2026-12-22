@@ -13,8 +13,8 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"unicode"
 
+	"mysqldance/internal/finding"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/source"
 	"mysqldance/internal/sqlvalue"
@@ -247,36 +247,11 @@ func Write(w io.Writer, previews []TablePreview) error {
 				return err
 			}
 			for _, c := range row {
-				if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", escape(c.Column), escape(c.Before), escape(c.After)); err != nil {
+				if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", finding.Escape(c.Column), finding.Escape(c.Before), finding.Escape(c.After)); err != nil {
 					return err
 				}
 			}
 		}
 	}
 	return nil
-}
-
-// escape writes a control character (and a character that is not valid UTF-8) of
-// s as \xNN or \u{...}, and keeps everything else.
-func escape(s string) string {
-	var b strings.Builder
-	for i, r := range s {
-		switch {
-		case r == '\t':
-			b.WriteString(`\t`)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == unicode.ReplacementChar && !strings.HasPrefix(s[i:], string(unicode.ReplacementChar)):
-			fmt.Fprintf(&b, `\x%02x`, s[i])
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&b, `\x%02x`, r)
-		case unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029:
-			fmt.Fprintf(&b, `\u{%x}`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }

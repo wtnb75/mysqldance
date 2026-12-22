@@ -166,3 +166,27 @@ func TestWriteTableWithoutRecommendations(t *testing.T) {
 		t.Errorf("no recommendation, no list:\n%s", buf.String())
 	}
 }
+
+// A name or a value of the database must not reach the terminal as a control or
+// format character.
+func TestWriteTableEscapesControlCharacters(t *testing.T) {
+	const bad = "a\x1b]0;x\x07\u009b\u202e\u2028\x7f\xffz"
+	var buf bytes.Buffer
+	if err := WriteTable(&buf, []finding.Finding{{ID: "C12", Severity: finding.Warn, Scope: finding.Column,
+		Object: bad, Message: bad + "\nnext", Recommend: []string{bad}}}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, c := range []string{"\x1b", "\x07", "\u009b", "\u202e", "\u2028", "\x7f", "\xff"} {
+		if strings.Contains(out, c) {
+			t.Errorf("%q reached the output: %q", c, out)
+		}
+	}
+	const want = `a\x1b]0;x\x07\u{9b}\u{202e}\u{2028}\x7f\xffz`
+	if n := strings.Count(out, want); n != 3 {
+		t.Errorf("object, message and recommendation are escaped, got %d in %q", n, out)
+	}
+	if !strings.Contains(out, want+" next") {
+		t.Errorf("a line break is still a space: %q", out)
+	}
+}

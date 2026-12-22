@@ -98,7 +98,6 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 	raw := make([]sql.RawBytes, 0, len(t.Columns)+2)
 	check := make([]int, len(t.Columns))
 	cell := make([]int, len(t.Columns))
-	isFloat := make([]bool, len(t.Columns))
 	for i, c := range t.Columns {
 		cell[i] = len(raw)
 		raw = append(raw, nil)
@@ -107,7 +106,6 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 			check[i] = len(raw)
 			raw = append(raw, nil)
 		}
-		isFloat[i] = sqlvalue.IsFloat(c.TypeName)
 	}
 	dest := make([]any, len(raw))
 	for i := range raw {
@@ -164,26 +162,13 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 			if c.Latin1AsUTF8 && b != nil && badUTF8 < 0 && !utf8.Valid(b) {
 				badUTF8 = i
 			}
-			if b != nil && isFloat[i] {
-				if b, err = sqlvalue.ExactFloat(b); err != nil {
-					return fmt.Errorf("table %s, column %s: %w", sqlvalue.QuoteIdent(t.Name),
-						sqlvalue.QuoteIdent(c.Name), err)
-				}
+			var orig sql.RawBytes
+			if check[i] >= 0 {
+				orig = raw[check[i]]
 			}
-			// A value the character set could not give back in utf8mb4 also gets
-			// its original bytes (B-233). The value itself stays what the server
-			// converted, so the output does not change.
-			if check[i] >= 0 && b != nil && raw[check[i]] != nil {
-				orig, err := hex.DecodeString(string(raw[check[i]]))
-				if err != nil {
-					// The text itself is not shown: it is the value.
-					return fmt.Errorf("table %s, column %s: the original bytes of a value are not hex",
-						sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(c.Name))
-				}
-				row[i] = sqlvalue.NewValueWithOriginal(c.TypeName, b, c.CharacterSet, orig)
-				continue
+			if row[i], err = cellValue(t.Name, c, b, orig); err != nil {
+				return err
 			}
-			row[i] = sqlvalue.NewValue(c.TypeName, b, b == nil)
 		}
 		if badUTF8 >= 0 {
 			// The value is not shown; the row is named by its key (see rowName).
@@ -227,6 +212,34 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 		}
 		return fn(row)
 	})
+}
+
+// cellValue is the value of column c of table from b, its item of selectList,
+// and orig, its item of rawCheckSelect (nil where there is none or the value
+// needs none).
+func cellValue(table string, c sqlvalue.Column, b, orig sql.RawBytes) (sqlvalue.Value, error) {
+	var zero sqlvalue.Value
+	if b != nil && sqlvalue.IsFloat(c.TypeName) {
+		exact, err := sqlvalue.ExactFloat(b)
+		if err != nil {
+			return zero, fmt.Errorf("table %s, column %s: %w", sqlvalue.QuoteIdent(table),
+				sqlvalue.QuoteIdent(c.Name), err)
+		}
+		b = exact
+	}
+	// A value the character set could not give back in utf8mb4 also gets its
+	// original bytes (B-233). The value itself stays what the server converted,
+	// so the output does not change.
+	if b != nil && orig != nil {
+		bytes, err := hex.DecodeString(string(orig))
+		if err != nil {
+			// The text itself is not shown: it is the value.
+			return zero, fmt.Errorf("table %s, column %s: the original bytes of a value are not hex",
+				sqlvalue.QuoteIdent(table), sqlvalue.QuoteIdent(c.Name))
+		}
+		return sqlvalue.NewValueWithOriginal(c.TypeName, b, c.CharacterSet, bytes), nil
+	}
+	return sqlvalue.NewValue(c.TypeName, b, b == nil), nil
 }
 
 // rowName names a row for an error: by the values of the key columns that are

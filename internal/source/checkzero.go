@@ -236,5 +236,5 @@ func zeroDateSettings(ctx context.Context, conn *sql.Conn) (finding.Finding, boo
 // absence of a result is not taken for "checked, nothing found".
 func noScanFinding() finding.Finding {
 	return finding.Finding{ID: "C09", Severity: finding.Info, Scope: finding.Server,
-		Message: "--no-scan: the checks that read the rows of the tables were not run (the zero dates in C09); the checks of the structure were"}
+		Message: "--no-scan: the checks that read the rows of the tables were not run (the zero dates in C09, the latin1 columns in C12); the checks of the structure were"}
 }

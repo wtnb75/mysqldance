@@ -768,7 +768,7 @@ mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format ta
 | C09 ゼロ日付とその素地 | `@@GLOBAL.explicit_defaults_for_timestamp`、`@@GLOBAL.sql_mode`（構造）。表の `COLUMN_DEFAULT` が `0000-00-00` で始まるもの（構造）。値の検査: `DATE` / `DATETIME` / `TIMESTAMP` の列で `col < '0001-01-01'` または `DAY(col) = 0` または `MONTH(col) = 0`（値。セッションは `sql_mode = ''`。13.2） | 値がある: 列ごとに件数を出す。`--target postgres`: **error**（ダンプが `is not a date PostgreSQL accepts` で止まる。推奨: `--target mysql` か `sqlite`、またはデータを直す）。`--target mysql` / `sqlite`: **info**（復元はヘッダーの `SET SQL_MODE` で通る。B-079）。`explicit_defaults_for_timestamp = OFF` かつ `sql_mode` に `NO_ZERO_DATE` がない（5.6 の既定）: **info**（「暗黙の `TIMESTAMP` の `DEFAULT '0000-00-00 00:00:00'` が出る。`--target postgres` は既定値を出さずに警告する」） |
 | C10 `lower_case_table_names` | `@@GLOBAL.lower_case_table_names`（構造） | `1` または `2`: **info**（「表名は小文字、または保存された名前のまま比較される」。復元先の設定が違うと、名前の大文字小文字が合わなくなりうる）。`0` で、大文字小文字だけ違う名前の表がある（出力ファイル名が大文字小文字で衝突する）: **error**（ダンプの `output file ... collides case-insensitively` と同じ判定。C15） |
 | C11 `--target` に入らない値 | `--target postgres`: NUL を含む文字列（`LOCATE(CHAR(0), col) > 0`）、`TINYINT(1)` が 0 / 1 以外（`col NOT IN (0, 1)`）、`BIT(n)` の幅に収まらない値、ゼロ日付（C09）。`--target sqlite`: 値で入らないものは**ない**（`TEXT` にする。構造で写せないもの — ビュー、生成列、式の既定値など — はダンプの警告と同じものを C11 に出す）。`--target mysql`: なし。13.7 の方式で、実際のライタの変換に通して判定する | 件数を、表と列ごとに出す: **error**（ダンプがその値で止まる）。推奨: `--target` を変える、またはデータを直す。構造の警告（`sqlite` / `postgres` が写さないもの）: **warn** |
-| C12 `latin1` の列の UTF-8 | 文字セットが `latin1`（と、その別名）の列で、非 ASCII を含むものを数える（値。13.2 の `s <> CONVERT(s USING ascii)`）。UTF-8 のバイト列かどうかの判定は、14.4 で決めた集計問い合わせ（B-081）で行う。検出して推奨するが、ダンプは自動では切り替えない（14.3） | 14.4 の 4 つの分類で報告する: 全部が有効な UTF-8 は **warn**（`--latin1-as-utf8` を推奨）、混在は **warn**（`--latin1-as-utf8` はエラーになる）、全部が不正は **info**。非 ASCII がなければ何も出さない。この項目の実装は、14.7 の 4 |
+| C12 `latin1` の列の UTF-8 | 文字セットが `latin1` の列（基底表の、生成列でないもの）で、非 ASCII を含む値を数える（値。表ごとに 1 回の走査。`CAST(col AS BINARY) <> CAST(CONVERT(col USING ascii) AS BINARY)` の行だけ読む）。UTF-8 かどうかは、ダンプと同じ Go の `utf8.Valid` で判定する（14.4）。検出して推奨するが、ダンプは自動では切り替えない（14.3） | 14.4 の 4 つの分類で報告する: 全部が有効な UTF-8 は **warn**（`--latin1-as-utf8` を、使える場合だけ推奨）、混在は **warn**（`--latin1-as-utf8` はエラーになる）、全部が不正は **info**。非 ASCII がなければ何も出さない。重大度は `--target` で変えない。実装は B-128 |
 | C13 規模 | `TABLE_ROWS` の推定行数が `largeTableRows`（50 万行）を超え、キーがない表（構造） | **warn**（ダンプの警告と同じ文言） |
 | C14 対象 DB | 指定した DB の存在、システム DB（`checkNotSystem` / `checkDatabases`） | 存在しない、またはシステム DB: **error** |
 | C15 出力ファイル名 | 表名と DB 名から作るファイル名の長さ（255 バイト）と、大文字小文字の衝突。`-o` を渡したとき、既存の出力ディレクトリが通常のファイルだけか（`dump.go` の判定） | **error**（ダンプが書き出しの前に失敗する判定と同じ） |
@@ -940,6 +940,8 @@ FROM b081.t WHERE s <> CONVERT(s USING ascii)
 
 結果は `non_ascii = 6`、`valid_utf8 = 3`、`invalid = 3`（id 2、3、5 が有効、4、6、7 が不正）。NULL の行は `WHERE` で除かれる。
 
+**注記（B-128、2026-12-22）:** `IS NULL` で数えるこの SQL は、`sql_mode = ''`（`check` のセッション）では成り立たない。不正なバイト列に `NULL` が返らないためである（14.4）。
+
 ### 14.3 決めること
 
 **【決定】既定は変えない。** 理由:
@@ -970,7 +972,13 @@ FROM b081.t WHERE s <> CONVERT(s USING ascii)
 
 ### 14.4 検出（`check` の C12）
 
-`check` は、`latin1` の列ごとに、14.2 の 5 の集計問い合わせを流す（`WHERE` は、非 ASCII を含む行だけに絞る。値の検査なので、`--no-scan` で省く）。結果を 4 つに分ける:
+`check` は、表ごとに 1 回の走査で、どれかの `latin1` の列に非 ASCII を含む行だけを読み、列ごとに Go で数える（値の検査なので、`--no-scan` で省く）。判定はダンプと同じ `utf8.Valid` である（13.7 の「判定は 1 か所」）。行は `CAST(col AS BINARY) <> CAST(CONVERT(col USING ascii) AS BINARY)`（照合順序に左右されないバイト列の比較）で絞り、`CAST(col AS BINARY)` で読む。
+
+**サーバー側の `CONVERT` では判定できない（B-128、2026-12-22 の実機確認）。** `CONVERT(CAST(s AS BINARY) USING utf8mb4) IS NULL` は、`sql_mode = ''` では使えない。MySQL 5.5 / 5.6.51 / 5.7.44 / 8.0 / 8.4 と MariaDB 10.11 / 11.4 のどれも、不正なバイト列（`E9`、`C328`、`C0AF`、`F4908080`、`82A0`、`E381` など）に `NULL` を返さなかった（MySQL は空文字列、MariaDB は `?` 入りの文字列。サロゲート `EDA080` は、5.x と MariaDB ではそのまま返り、8.0 / 8.4 は空文字列）。
+
+例の行のキーは、最大 5 件を、ダンプと同じキー順で出す。一意キーがない表、キーに `latin1` の列・生成列・読めない列がある表、キー列か対象列に `@mask:` のタグがある表は、件数だけにする。`--latin1-as-utf8` は、全部が有効な列で、SPEC で書ける名前（`.` を含む DB 名と列名、`*` だけの名前は書けない）のときに、`--target sqlite` / `postgres` では常に、`mysql` では MySQL 8.0 / 8.4 だけで推奨する。
+
+結果を 4 つに分ける:
 
 | 分類 | 条件 | 報告 |
 | --- | --- | --- |
