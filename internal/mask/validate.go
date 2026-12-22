@@ -445,8 +445,9 @@ func (r *Rules) columnRules(cat Catalog) map[string]Rule {
 // index after the transform, and on the ordering key sorts them by the new key
 // (so the key must be of types it can sort, see checkSortable). byColumn holds the rules of the file. The message names the
 // kind of key, never a value. "The same rule" gives the same output for the same
-// bytes only; the server matches a key under the collation of the column, which
-// this does not look at (B-222).
+// bytes only, while the server matches a key under the collation of the column.
+// This looks at the catalog alone; the rows that match only under the collation
+// are looked for before the dump (Rules.FoldedKeys, B-222).
 func (c Catalog) checkKeys(db string, tbl CatalogTable, col CatalogColumn, t Transform, rule Rule, byColumn map[string]Rule, perColumn bool) error {
 	// Under a context (--mask-context) a rule without a domain gives each column
 	// a key of its own, so the two sides of a key never match: the domain is what
@@ -495,19 +496,12 @@ func (c Catalog) checkKeys(db string, tbl CatalogTable, col CatalogColumn, t Tra
 		if pos >= len(fk.RefColumns) {
 			return fmt.Errorf("foreign key %q of table %q has %d columns but %d referenced columns, so it cannot be checked", fk.Name, tbl.Name, len(fk.Columns), len(fk.RefColumns))
 		}
-		parentDB, parentTable, parentCol := "", "", fk.RefColumns[pos]
-		if name, tables, ok := c.database(fk.RefDB); ok {
-			for _, pt := range tables {
-				if c.sameTable(pt.Name, fk.RefTable) && !pt.rowsNotOutput() {
-					parentDB, parentTable = name, pt.Name
-					break
-				}
-			}
-		}
-		if parentTable == "" {
+		parentCol := fk.RefColumns[pos]
+		parentDB, parent := c.parentOf(fk)
+		if parent == nil {
 			return keyError(t, col, tbl, fmt.Sprintf("part of the foreign key %q, whose parent table %s.%s is not in the dump", fk.Name, fk.RefDB, fk.RefTable))
 		}
-		other, has := byColumn[c.normKey(parentDB, parentTable, parentCol)]
+		other, has := byColumn[c.normKey(parentDB, parent.Name, parentCol)]
 		if !same(other, has) {
 			return keyError(t, col, tbl, fmt.Sprintf("part of the foreign key %q, and the column it references (%s.%s.%s) has not the same transform, arguments and domain%s", fk.Name, fk.RefDB, fk.RefTable, parentCol, hint))
 		}

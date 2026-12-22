@@ -59,7 +59,8 @@ type Config struct {
 	// ReadTimeout bounds each wait for the server's response, so a server that
 	// stops answering fails the dump instead of stalling it. It is not a limit
 	// on the whole transfer, but it also covers a statement that sends nothing
-	// until it is done (a large ORDER BY, the wait for the global read lock),
+	// until it is done (a large ORDER BY, the wait for the global read lock, the
+	// count of a masked foreign key),
 	// so a small value cuts those off. Zero means no limit; a negative value
 	// is an error.
 	ReadTimeout time.Duration
