@@ -746,6 +746,11 @@ func pgCheckContext(def source.TableDef) (map[string]source.ColumnDef, *pgViewEn
 		return out
 	}
 	env.BoolCols, env.NotOut = lower(env.BoolCols), lower(env.NotOut)
+	columns := make(map[string]pgColumn, len(env.Tables[""]))
+	for name, c := range env.Tables[""] {
+		columns[strings.ToLower(name)] = c
+	}
+	env.Tables[""] = columns
 	return cols, &env
 }
 

@@ -20,23 +20,36 @@ import (
 
 // pgViewEnv is what the checks need to know about the tables of the database.
 type pgViewEnv struct {
+	// Tables maps a table to its columns. A column of a view whose table is
+	// known (see resolvePGColumns) is judged by it.
+	Tables map[string]map[string]pgColumn
 	// BoolCols holds the names of the columns that become boolean (TINYINT(1)),
-	// in any table. A name is enough: a view's column names are not resolved to
-	// tables, so a boolean column and an integer column of the same name in two
-	// tables are both treated as boolean (the view is refused, never wrong).
+	// in any table. It judges a column whose table is not known (of a view, a
+	// derived table or a subquery): an integer column named like a boolean
+	// column of another table is then treated as boolean (the view is refused,
+	// never wrong).
 	BoolCols map[string]bool
 	// PKs maps a table to the columns of its primary key.
 	PKs map[string][]string
 	// NotOut holds the names of the columns that are not output (generated
-	// columns), in any table, by name for the same reason as BoolCols. A view
-	// that reads one fails when PostgreSQL creates it.
+	// columns), in any table, for the same use as BoolCols. A view that reads
+	// one fails when PostgreSQL creates it.
 	NotOut map[string]bool
 }
 
+// pgColumn is what the checks need to know about one column of a table.
+type pgColumn struct {
+	Boolean   bool // becomes boolean
+	Generated bool // is not output
+}
+
 func newPGViewEnv(defs map[string]source.TableDef) pgViewEnv {
-	env := pgViewEnv{BoolCols: map[string]bool{}, PKs: map[string][]string{}, NotOut: map[string]bool{}}
+	env := pgViewEnv{Tables: map[string]map[string]pgColumn{}, BoolCols: map[string]bool{}, PKs: map[string][]string{},
+		NotOut: map[string]bool{}}
 	for table, def := range defs {
+		env.Tables[table] = make(map[string]pgColumn, len(def.Columns))
 		for _, c := range def.Columns {
+			env.Tables[table][c.Name] = pgColumn{Boolean: isPGBoolean(c), Generated: c.Generated}
 			if c.Generated {
 				env.NotOut[c.Name] = true
 			}
@@ -108,7 +121,14 @@ var compareOps = setOf("=", "<", ">", "<=", ">=", "<>", "!=")
 // the view is refused.
 func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 	name := unquoteIdent(toks[i].text)
-	if !c.env.BoolCols[c.colKey(name)] && !c.env.NotOut[c.colKey(name)] {
+	boolean, generated := c.env.BoolCols[c.colKey(name)], c.env.NotOut[c.colKey(name)]
+	if col, ok := c.resolved[&toks[i]]; ok {
+		if (boolean || generated) && !col.Boolean && !col.Generated {
+			return c.checkRange(toks, i, name)
+		}
+		boolean, generated = col.Boolean, col.Generated
+	}
+	if !boolean && !generated {
 		return true
 	}
 	// Only the column of a "table.column" reference counts: the table name and
@@ -119,7 +139,7 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 	if !qualified && !c.bare {
 		return true
 	}
-	if c.env.NotOut[c.colKey(name)] {
+	if generated {
 		// PostgreSQL checks the columns when the view is created.
 		c.reason = fmt.Sprintf("it reads the column %s, which is a generated column and is not output", sqlvalue.QuoteIdent(name))
 		return false
@@ -187,6 +207,40 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 	return true
 }
 
+// checkRange is for the column at toks[i] that is neither boolean nor generated
+// by its table, but is named like such a column of another table. The other
+// side of IN or BETWEEN may be that column, and the types of two columns are
+// not compared here (B-218), so it is refused unless the other side has no
+// identifier.
+func (c *viewConv) checkRange(toks []viewTok, i int, name string) bool {
+	w := nextSignificant(toks, i+1)
+	if w < len(toks) && isWord(toks[w], "not") {
+		w = nextSignificant(toks, w+1)
+	}
+	if w >= len(toks) || !isWord(toks[w], "in") && !isWord(toks[w], "between") {
+		return true
+	}
+	// IN ends with its parenthesis, BETWEEN with the one around it.
+	in := isWord(toks[w], "in")
+	depth := 0
+	for _, t := range toks[w+1:] {
+		switch {
+		case t.kind == tokIdent:
+			c.reason = fmt.Sprintf("the column %s is compared by IN or BETWEEN with something that reads a column, "+
+				"and another table has a boolean or generated column of that name", sqlvalue.QuoteIdent(name))
+			return false
+		case t.kind == tokOp && t.text == "(":
+			depth++
+		case t.kind == tokOp && t.text == ")":
+			depth--
+			if depth < 0 || in && depth == 0 {
+				return true
+			}
+		}
+	}
+	return true
+}
+
 // colKey is the key of a column name in env: a CHECK constraint names its
 // columns as typed (MariaDB keeps the case of the clause), and names do not
 // depend on case, so env holds them in lower case there.
@@ -198,8 +252,8 @@ func (c *viewConv) colKey(name string) string {
 }
 
 // notBoolColumn reports whether t is a column of a CHECK constraint that is not
-// boolean: PostgreSQL has no comparison of it with a boolean. A view's columns
-// are qualified and cannot be resolved here, so only a CHECK counts.
+// boolean: PostgreSQL has no comparison of it with a boolean. Two columns of a
+// view are not compared (B-218), so only a CHECK counts.
 func (c *viewConv) notBoolColumn(t viewTok) bool {
 	return c.bare && t.kind == tokIdent && !c.env.BoolCols[c.colKey(unquoteIdent(t.text))]
 }

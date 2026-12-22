@@ -206,6 +206,8 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 		if reason := checkGroupBy(toks, env); reason != "" {
 			return "", nil, reason
 		}
+		// Before convert, which sees only parts of toks at a time.
+		c.resolved = resolvePGColumns(toks, env)
 	}
 	out := c.convert(toks)
 	if c.reason != "" {
@@ -372,8 +374,10 @@ type viewConv struct {
 	env *pgViewEnv
 	// bare is set for a CHECK constraint, where a column is written without its
 	// table (a view always writes `alias`.`column`).
-	bare    bool
-	caution map[string]bool
+	bare bool
+	// resolved holds the columns of a PostgreSQL view whose table is known.
+	resolved map[*viewTok]pgColumn
+	caution  map[string]bool
 	// shorten makes an identifier over PostgreSQL's limit the name pgShortName
 	// gives it (the name CREATE TABLE has) instead of refusing it; shortened
 	// lists "`name` to `short`" for each such name, once, in token order.
