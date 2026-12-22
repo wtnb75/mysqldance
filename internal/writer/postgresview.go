@@ -440,7 +440,9 @@ var aggregateFuncs = setOf("count", "sum", "min", "max", "avg")
 // checkGroupBy refuses a view whose GROUP BY leaves a selected column
 // ungrouped: MySQL (with ONLY_FULL_GROUP_BY) accepts a column that depends on
 // the grouped columns, and so does PostgreSQL, but only through a primary key
-// that is wholly grouped. An expression is ungrouped unless the same text is
+// that is wholly grouped. It also refuses an alias read in HAVING (see
+// checkHaving) and an ungrouped column in ORDER BY (see checkOrderBy). A
+// selected expression is ungrouped unless the same text is
 // in the GROUP BY or it holds an aggregate; so an expression built only from
 // grouped columns (a + 1) is refused although PostgreSQL accepts it (B-115). A
 // WITH ROLLUP clause is read as part of the last grouping item, so it also
@@ -518,11 +520,18 @@ func joinToks(sig []viewTok) string {
 }
 
 func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
+	if len(sig) == 0 || !isWord(sig[0], "select") {
+		return ""
+	}
+	// Also without GROUP BY: an aggregate query has HAVING on its own.
+	if reason := checkHaving(sig); reason != "" {
+		return reason
+	}
 	groups := depth0(sig, func(i int) bool {
 		return isWord(sig[i], "group") && i+1 < len(sig) && isWord(sig[i+1], "by")
 	})
 	froms := depth0(sig, func(i int) bool { return isWord(sig[i], "from") })
-	if len(groups) == 0 || len(froms) == 0 || len(sig) == 0 || !isWord(sig[0], "select") {
+	if len(groups) == 0 || len(froms) == 0 {
 		return ""
 	}
 	list := sig[1:froms[0]]
@@ -544,8 +553,10 @@ func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
 		}
 	}
 	grouped := map[string]bool{}
+	plainGroups := true
 	for _, g := range splitTop(rest) {
 		grouped[joinToks(g)] = true
+		plainGroups = plainGroups && isColumn(g)
 	}
 	for _, item := range splitTop(list) {
 		if n := len(item); n >= 2 && isWord(item[n-2], "as") {
@@ -563,12 +574,125 @@ func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
 		return fmt.Sprintf("it selects %s without grouping it (PostgreSQL accepts that only for the columns of a grouped primary key)",
 			joinToks(item))
 	}
+	return checkOrderBy(sig, grouped, plainGroups, env)
+}
+
+// checkHaving refuses an alias of the SELECT list read in HAVING: MySQL prints
+// a column there with its table and an alias without, and PostgreSQL does not
+// know the alias there. Subqueries are not checked.
+func checkHaving(sig sigToks) string {
+	havings := depth0(sig, func(i int) bool { return isWord(sig[i], "having") })
+	if len(havings) == 0 {
+		return ""
+	}
+	cond := sig[havings[0]+1:]
+	if ends := depth0(cond, func(i int) bool { return isWord(cond[i], "order") || isWord(cond[i], "limit") }); len(ends) > 0 {
+		cond = cond[:ends[0]]
+	}
+	for i := 0; i < len(cond); i++ {
+		if end := subqueryEnd(cond, i); end >= 0 {
+			i = end
+			continue
+		}
+		if cond[i].kind == tokIdent && !cond.op(i-1, ".") && !cond.op(i+1, ".") {
+			return fmt.Sprintf("it reads %s in HAVING by a name without a table (an alias of the SELECT list), which PostgreSQL does not accept",
+				cond[i].text)
+		}
+	}
 	return ""
 }
 
-func allGrouped(table string, pk []string, grouped map[string]bool) bool {
+// checkOrderBy refuses a grouped query that orders by an ungrouped column,
+// with the same primary key exemption as the SELECT list, but by the qualifier
+// (an alias is resolved to its table). When every GROUP BY item is a column,
+// each column of an ORDER BY expression is checked, except in aggregates and
+// subqueries. Otherwise the expression may be built on a grouped expression,
+// so only an item that is a column is checked. A name without a table is an
+// output column.
+func checkOrderBy(sig sigToks, grouped map[string]bool, plainGroups bool, env *pgViewEnv) string {
+	orders := depth0(sig, func(i int) bool { return isWord(sig[i], "order") && i+1 < len(sig) && isWord(sig[i+1], "by") })
+	if len(orders) == 0 {
+		return ""
+	}
+	rest := sig[orders[0]+2:]
+	if ends := depth0(rest, func(i int) bool { return isWord(rest[i], "limit") }); len(ends) > 0 {
+		rest = rest[:ends[0]]
+	}
+	tables := pgFromTables(sig)
+	for _, part := range splitTop(rest) {
+		item := sigToks(part)
+		if n := len(item); n > 0 && (isWord(item[n-1], "asc") || isWord(item[n-1], "desc")) {
+			item = item[:n-1]
+		}
+		if grouped[joinToks(item)] || !plainGroups && !isColumn(item) {
+			continue
+		}
+		for i := 0; i < len(item); i++ {
+			if end := subqueryEnd(item, i); end >= 0 {
+				i = end
+				continue
+			}
+			if item[i].kind == tokWord && aggregateFuncs[strings.ToLower(item[i].text)] && item.op(i+1, "(") {
+				if end := matchingParen(item, i+1); end >= 0 {
+					i = end
+					continue
+				}
+			}
+			if item[i].kind != tokIdent || !item.op(i+1, ".") {
+				continue
+			}
+			end := i + 1
+			for item.op(end, ".") {
+				end += 2
+			}
+			column := item[i:min(end, len(item))]
+			i = end - 1
+			if grouped[joinToks(column)] {
+				continue
+			}
+			if len(column) == 3 {
+				pk := env.PKs[tables[unquoteIdent(column[0].text)]]
+				if len(pk) > 0 && allGrouped(unquoteIdent(column[0].text), pk, grouped) {
+					continue
+				}
+			}
+			return fmt.Sprintf("it orders by %s without grouping it (PostgreSQL accepts that only for the columns of a grouped primary key)",
+				joinToks(column))
+		}
+	}
+	return ""
+}
+
+// subqueryEnd returns the index of the parenthesis that closes the subquery
+// opened at sig[i], or -1 when no subquery starts there.
+func subqueryEnd(sig sigToks, i int) int {
+	if !sig.op(i, "(") {
+		return -1
+	}
+	end := matchingParen(sig, i)
+	if end < 0 || !isSubquery(sig[i+1:end]) {
+		return -1
+	}
+	return end
+}
+
+// isColumn reports whether toks is a column written with its table.
+func isColumn(toks []viewTok) bool {
+	if len(toks) < 3 || len(toks)%2 == 0 {
+		return false
+	}
+	for i, t := range toks {
+		if i%2 == 0 && t.kind != tokIdent || i%2 == 1 && (t.kind != tokOp || t.text != ".") {
+			return false
+		}
+	}
+	return true
+}
+
+// allGrouped reports whether every column of pk is grouped under qualifier.
+func allGrouped(qualifier string, pk []string, grouped map[string]bool) bool {
 	for _, col := range pk {
-		if !grouped[sqlvalue.QuoteIdent(table)+"."+sqlvalue.QuoteIdent(col)] {
+		if !grouped[sqlvalue.QuoteIdent(qualifier)+"."+sqlvalue.QuoteIdent(col)] {
 			return false
 		}
 	}

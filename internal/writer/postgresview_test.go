@@ -341,3 +341,80 @@ func TestNewPGViewEnv(t *testing.T) {
 		t.Errorf("PKs = %v, want t: id", env.PKs)
 	}
 }
+
+// The ORDER BY of a grouped query and the aliases of HAVING (design section
+// 21.3: o1 and h7 are refused, h2-h4 and o2-o5 are output).
+func TestConvertPostgresViewOrderByAndHaving(t *testing.T) {
+	env := pgViewEnv{PKs: map[string][]string{"t": {"id"}, "two": {"a", "b"}}}
+	const notGrouped, byAlias = "without grouping it", "in HAVING"
+	const from = "select `t`.`a` AS `a`,count(0) AS `n` from `t` group by `t`.`a` "
+	const byID = "select `t`.`id` AS `id` from `t` group by `t`.`id` "
+	tests := []struct {
+		name   string
+		body   string
+		reason string // "" when the view is converted
+	}{
+		{name: "o1 column that is not grouped", body: from + "order by `t`.`b`", reason: notGrouped},
+		{name: "o1 descending", body: from + "order by `t`.`b` desc", reason: notGrouped},
+		{name: "o1 ascending, second item", body: from + "order by `t`.`a` desc,`t`.`b` asc limit 1", reason: notGrouped},
+		{name: "expression of a column that is not grouped", body: from + "order by (`t`.`b` + 1)", reason: notGrouped},
+		{name: "column beside an aggregate", body: from + "order by (sum(`t`.`b`) + `t`.`b`) desc", reason: notGrouped},
+		{name: "plain column with an expression in GROUP BY",
+			body:   "select count(0) AS `n` from `t` group by (`t`.`a` + 1) order by `t`.`b`",
+			reason: notGrouped},
+		{name: "composite primary key grouped in part only",
+			body:   "select `two`.`a` AS `a` from `two` group by `two`.`a` order by `two`.`x`",
+			reason: notGrouped},
+		{name: "primary key grouped under another alias",
+			body:   "select `x`.`id` AS `id` from (`t` `x` join `t` `y`) group by `x`.`id` order by `y`.`a`",
+			reason: notGrouped},
+		{name: "derived table has no primary key",
+			body:   "select `t`.`id` AS `id` from (select `u`.`id` AS `id`,`u`.`b` AS `b` from `u`) `t` group by `t`.`id` order by `t`.`b`",
+			reason: notGrouped},
+		{name: "expression of grouped columns", body: from + "order by (`t`.`a` + 1) desc"},
+		{name: "expression in GROUP BY, ordered by the same expression",
+			body: "select count(0) AS `n` from `t` group by upper(`t`.`a`) order by upper(`t`.`a`) desc"},
+		{name: "expression in ORDER BY is not looked into with an expression in GROUP BY",
+			body: "select count(0) AS `n` from `t` group by (`t`.`a` + 1) order by ((`t`.`a` + 1) * 2)"},
+		{name: "o2 grouped column", body: from + "order by `t`.`a` desc"},
+		{name: "o3 column of a grouped primary key", body: byID + "order by `t`.`b`"},
+		{name: "o3 composite primary key",
+			body: "select `two`.`a` AS `a` from `two` group by `two`.`a`,`two`.`b` order by `two`.`x`"},
+		{name: "o3 primary key of an aliased table",
+			body: "select `x`.`id` AS `id` from `t` `x` group by `x`.`id` order by `x`.`b` desc"},
+		{name: "o4 aggregate", body: from + "order by sum(`t`.`b`) desc"},
+		{name: "o4 aggregate in an expression", body: from + "order by (max(`t`.`b`) + 1)"},
+		{name: "o5 alias of an aggregate", body: from + "order by `n` desc"},
+		{name: "subquery in ORDER BY", body: from + "order by (select max(`u`.`b`) from `u`)"},
+		{name: "ORDER BY of a UNION",
+			body: "select `t`.`a` AS `a` from `t` group by `t`.`a` union select `t`.`a` AS `a` from `t` group by `t`.`a` order by `a`"},
+		{name: "h7 HAVING reads an alias", body: from + "having (`n` > 1)", reason: byAlias},
+		{name: "h7 alias deep in parentheses", body: from + "having ((`t`.`a` > 0) and (abs((`n` - 1)) > 1))", reason: byAlias},
+		{name: "h7 without GROUP BY", body: "select count(0) AS `n` from `t` having (`n` > 0)", reason: byAlias},
+		{name: "h7 alias before ORDER BY", body: from + "having (`n` > 1) order by `t`.`a`", reason: byAlias},
+		{name: "h7 alias beside a subquery", body: from + "having ((select 1) < `n`)", reason: byAlias},
+		{name: "h7 in the first branch of a UNION",
+			body:   "select count(0) AS `n` from `t` having (`n` > 0) union select 1 AS `n`",
+			reason: byAlias},
+		{name: "h2 HAVING reads a grouped column", body: from + "having (`t`.`a` > 1) order by `t`.`a`"},
+		{name: "h3 HAVING reads a column of a grouped primary key",
+			body: "select `t`.`id` AS `id`,`t`.`b` AS `b` from `t` group by `t`.`id` having (`t`.`b` > 1)"},
+		{name: "h4 HAVING reads an aggregate", body: from + "having (count(0) > 1)"},
+		{name: "identifiers in a subquery of HAVING",
+			body: from + "having `t`.`a` in (select `id` AS `id` from `u` where exists(select 1 from `u` where (`b` = 1)))"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, reason := convertPostgresView("v", viewHead+tc.body, env)
+			if tc.reason == "" {
+				if reason != "" || got == "" {
+					t.Fatalf("refused: %s", reason)
+				}
+				return
+			}
+			if !strings.Contains(reason, tc.reason) || got != "" {
+				t.Errorf("got %q, reason %q, want a refusal containing %q", got, reason, tc.reason)
+			}
+		})
+	}
+}
