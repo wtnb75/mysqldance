@@ -75,14 +75,15 @@ type Reader interface {
 // scanned, so an unknown text type is never skipped without a word.
 //
 // notText are the TypeNames (database/sql's DatabaseTypeName) of the columns that
-// are not scanned: the bytes of a binary string, a bit string and a spatial value
-// are not text that a rule written for text can read.
+// are not scanned: the bytes of a binary string, a bit string, a spatial value and
+// a vector are not text that a rule written for text can read.
 var notText = map[string]bool{
 	"BINARY": true, "VARBINARY": true,
 	"TINYBLOB": true, "BLOB": true, "MEDIUMBLOB": true, "LONGBLOB": true,
 	"BIT":      true,
 	"GEOMETRY": true, "POINT": true, "LINESTRING": true, "POLYGON": true,
 	"MULTIPOINT": true, "MULTILINESTRING": true, "MULTIPOLYGON": true, "GEOMETRYCOLLECTION": true,
+	"VECTOR": true,
 }
 
 // Scannable reports whether a column of the type is scanned.

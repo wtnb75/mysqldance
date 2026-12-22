@@ -123,9 +123,9 @@ rules, and reports where it found some: the database, table, column and rule,
 how many rows matched, and how many rows were scanned. Prints counts only,
 never a value. Flags and database names may be mixed; after "--" every argument
 is a database name.
-Binary columns (BINARY, VARBINARY, BLOB, BIT, spatial) are not scanned, and a
-NULL is not scanned. A finding is a hint, not a guarantee that nothing else is
-sensitive.
+Binary columns (BINARY, VARBINARY, BLOB, BIT, spatial, VECTOR) are not scanned,
+and a NULL is not scanned. A finding is a hint, not a guarantee that nothing
+else is sensitive.
 With --dump-dir, it reads the files of a dump (see below) instead of a database,
 so a masked dump can be checked before it is handed over.
 Exit status: 0 scanned (also when something was found), 1 with --check and a

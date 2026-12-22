@@ -1726,7 +1726,7 @@
 ## R-239 scan が、型名の除外リストにない型（`VECTOR`、`UUID` など）を文字列として読む
 - 対象: internal/scanrun/scanrun.go の `Scannable`、`notText`
 - 指摘: 除外リストは未知の型を文字列として読むので、バイナリの列に正規表現が当たる。文字列の型の許可リストにするか、未知の型は読まずに警告するべき。
-- 却下の理由: B-177 の確定した仕様が「検査する列は、`BINARY` / `VARBINARY` / `BLOB` 系 / `BIT` / 空間型でないもの」（除外の形）。対象のサーバーは MySQL 5.6 から 8.4 と MariaDB 10.11 / 11.4 で、`VECTOR` は MySQL 9 以降にしかない。許可リストにすると、未知の文字列型の列を黙って検査から外す（見逃す側に倒れる）。README の「Scanning for sensitive values」に、読まない型を書いた。型を足す必要が出たら `notText` に足す。
+- 却下の理由: B-177 の確定した仕様が「検査する列は、`BINARY` / `VARBINARY` / `BLOB` 系 / `BIT` / 空間型でないもの」（除外の形）。MySQL 9.7.4 の `VECTOR` は B-242 で `notText` に足した。許可リストにすると、未知の文字列型の列を黙って検査から外す（見逃す側に倒れる）。README の「Scanning for sensitive values」に、読まない型を書いた。型を足す必要が出たら `notText` に足す。
 - 初出: B-177
 - 再出: 0
 

@@ -571,6 +571,16 @@ tasks:
           TIMEOUT: "300"
           RESTORE_IMAGE: "mysql:8.4"
 
+  # MySQL 9 is not part of test:integration either: run it when how a value is
+  # written or the types change (VECTOR, B-242). Only 9.7.4 is checked, so the
+  # tag is pinned. No RESTORE_IMAGE: a 9.7.4 dump is restored into 9.7.4 only
+  # (8.4 and MariaDB are not tried).
+  test:integration:mysql9:
+    desc: Run tests against MySQL 9.7.4 (and PostgreSQL 17) started via Docker
+    cmds:
+      - task: test:integration:one
+        vars: { VERSION: "9.7.4" }
+
   test:integration:one:
     internal: true
     requires:
@@ -615,9 +625,9 @@ tasks:
       NAME: '{{.NAME | default "mysqldance-test"}}'
       TIMEOUT: '{{.TIMEOUT | default "180"}}'
       # The container whose mysql client restores a dump (TestMySQLRestoreWithClient).
-      # Only MySQL 8.0 and 8.4 are covered; for the other servers it is empty and
-      # the test is skipped.
-      CLIENT_CONTAINER: '{{if or (eq .VERSION "8.0") (eq .VERSION "8.4")}}{{.NAME}}{{end}}'
+      # Only MySQL 8.0, 8.4 and 9.7.4 are covered; for the other servers it is
+      # empty and the test is skipped.
+      CLIENT_CONTAINER: '{{if or (eq .VERSION "8.0") (eq .VERSION "8.4") (eq .VERSION "9.7.4")}}{{.NAME}}{{end}}'
       # The container that restores the *.sql.gz files (TestGzipDumpRestores)
       # where CLIENT_CONTAINER is empty. Set for MariaDB.
       GZIP_CONTAINER: '{{if .GZIP_IN_SERVER}}{{.NAME}}{{end}}'
