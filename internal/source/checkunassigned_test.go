@@ -88,6 +88,37 @@ func TestUnassignedFindingsSendNoQueryForATableWithoutSuchColumns(t *testing.T) 
 	}
 }
 
+func TestUnassignedFindingsReportATableOrDatabaseNameItCannotSend(t *testing.T) {
+	for _, tt := range []struct{ db, table string }{
+		{"shop", "wait for update"},
+		{"shop", "sleep(1)"},
+		{"lock in share mode", "t"},
+	} {
+		s, srv := columnsSnapshot(t, [][]driver.Value{
+			{tt.table, "a", "varchar", "varchar(5)", "YES", "", "cp932"},
+			{tt.table, "b", "varchar", "varchar(5)", "YES", "", "sjis"},
+		})
+		s.name = tt.db
+		got, err := s.unassignedFindings(context.Background(), []string{tt.table}, InspectOptions{})
+		if err != nil {
+			t.Fatalf("%q.%q: %v", tt.db, tt.table, err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("%q.%q: %+v", tt.db, tt.table, got)
+		}
+		for i, column := range []string{"a", "b"} {
+			f := got[i]
+			if f.ID != "C17" || f.Severity != finding.Unknown || f.Object != tt.table+"."+column ||
+				!strings.Contains(f.Message, "not read") || !strings.Contains(f.Message, "table or database") {
+				t.Errorf("%q.%q: %+v", tt.db, tt.table, f)
+			}
+		}
+		if !slices.Equal(srv.sent, []string{srv.columnsQuery}) {
+			t.Errorf("%q.%q: only the catalog is read: %q", tt.db, tt.table, srv.sent)
+		}
+	}
+}
+
 func TestRowFindingsWithNoScanSendNoQuery(t *testing.T) {
 	s, srv := columnsSnapshot(t, [][]driver.Value{
 		{"a", "v", "varchar", "varchar(5)", "YES", "", "cp932"},

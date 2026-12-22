@@ -37,14 +37,17 @@ type Options struct {
 func Run(ctx context.Context, opt Options) ([]finding.Finding, error) {
 	cfg := opt.Source
 	cfg.Log = opt.Log
-	fs, err := source.InspectWith(ctx, cfg, opt.DBs, source.InspectOptions{
-		Target: opt.Target, NoScan: opt.NoScan, ReplaceUnmappable: opt.ReplaceUnmappable,
-	})
+	fs, err := source.InspectWith(ctx, cfg, opt.DBs, opt.inspectOptions())
 	if err != nil {
 		return nil, err
 	}
 	Sort(fs)
 	return fs, nil
+}
+
+// inspectOptions is what opt says about the dump, as source takes it.
+func (o Options) inspectOptions() source.InspectOptions {
+	return source.InspectOptions{Target: o.Target, NoScan: o.NoScan, ReplaceUnmappable: o.ReplaceUnmappable}
 }
 
 // Sort orders the results by check ID, then by the object (database, table,

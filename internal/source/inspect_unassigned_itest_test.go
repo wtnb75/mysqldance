@@ -148,3 +148,26 @@ func TestInspectUnassignedCodesReportAColumnNameItCannotSend(t *testing.T) {
 		t.Errorf("h.s: %+v", f)
 	}
 }
+
+// TestInspectUnassignedCodesReportATableNameItCannotSend checks that a table
+// whose name the read-only guard refuses in a SELECT is reported, and that the
+// check goes on with the other tables.
+func TestInspectUnassignedCodesReportATableNameItCannotSend(t *testing.T) {
+	cfg, db, conn := testDB(t)
+	mustExec(t, conn,
+		"CREATE TABLE `wait for update` (id INT PRIMARY KEY, v VARCHAR(10) CHARACTER SET cp932) ENGINE=InnoDB",
+		"INSERT INTO `wait for update` VALUES (1, _cp932 X'8540')",
+		"CREATE TABLE z (id INT PRIMARY KEY, v VARCHAR(10) CHARACTER SET cp932) ENGINE=InnoDB",
+		"INSERT INTO z VALUES (1, _cp932 X'8540')")
+	fs, err := InspectWith(context.Background(), cfg, []string{db}, InspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c17ByColumn(db, fs)
+	if f := got["wait for update.v"]; f.Severity != finding.Unknown || !strings.Contains(f.Message, "not read") {
+		t.Errorf("wait for update.v: %+v", f)
+	}
+	if f := got["z.v"]; f.Severity != finding.Info || !strings.Contains(f.Message, "1 value(s)") {
+		t.Errorf("z.v: %+v", f)
+	}
+}
