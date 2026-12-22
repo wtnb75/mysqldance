@@ -1991,7 +1991,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - `ORDER BY` の主キーの免除は、`pgFromTables` で修飾子（別名）を表に解決して当てる。`SELECT` 句の免除は今のまま（別名のあるビューでは免除しない。B-219）。
 - `UNION ALL` の 2 つ目以降の枝は、どちらの検査もしない（B-276）。
 - 統合テストは `TestPostgresViewOrderByAndHaving`。PostgreSQL 14〜18 と CockroachDB v26.4.0 に復元して確かめた。MySQL 8.0 / 8.4、MariaDB 10.11 / 11.4、MySQL 5.7 / 5.6 / 5.5 の `SHOW CREATE VIEW` でも、拒否する形と出力する形は同じだった（PostgreSQL 17）。
-- 残る穴: `GROUP BY` のない `HAVING` が列を読むビュー（`select t.a from t having (t.a > 1)`）は出力し、PostgreSQL が拒否する。`ORDER BY` の式の中の別名（`order by (n + 1)`）も調べない。
+- 残る穴: `GROUP BY` のない `HAVING` が列を読むビュー（`select t.a from t having (t.a > 1)`）は出力し、PostgreSQL が拒否する。`ORDER BY` の式の中の別名（`order by (n + 1)`）も調べない。`GROUP BY` のない集約クエリが列で並べるビュー（`select count(0) from t order by t.b`）も出力し、PostgreSQL が拒否する。この `ORDER BY` が `SHOW CREATE VIEW` に残るのは MariaDB 10.11 / 11.4 と MySQL 5.6 / 5.5 で、MySQL 8.4 / 8.0 / 5.7 は消す（拒否は PostgreSQL 17 で確かめた）。
 
 ### 21.7 B-217 〜 B-220 への反映
 
