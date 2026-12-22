@@ -1928,8 +1928,8 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 | 形 | PostgreSQL のエラー | 項目 |
 | --- | --- | --- |
-| o1 `ORDER BY` が `GROUP BY` に無い列 | `column "t.b" must appear in the GROUP BY clause or be used in an aggregate function` | B-217 |
-| h7 `HAVING` が別名を読む | `column "n" does not exist` | B-217 |
+| o1 `ORDER BY` が `GROUP BY` に無い列 | `column "t.b" must appear in the GROUP BY clause or be used in an aggregate function` | B-217（拒否するようにした） |
+| h7 `HAVING` が別名を読む | `column "n" does not exist` | B-217（拒否するようにした） |
 | c1、c2 `CASE` の枝の boolean 列と整数（`then t.flag else 1`、`then 1 else t.flag`） | `CASE types integer and boolean cannot be matched`（順序で `boolean and integer`） | B-218 |
 | u1、u2、u4、u6 `UNION` の同じ位置の boolean 列と整数（列、リテラル、`u.flag` のように名前が boolean 列と同じ整数列） | `UNION types boolean and integer cannot be matched`（順序で `integer and boolean`） | B-218 |
 | k1、k3、k4、k5 列同士の比較で boolean 列と整数列（`on t.flag = u.flag`、`where t.flag = t.a`、`t.flag <> u.a`、`u.a = t.flag`） | `operator does not exist: boolean = integer` など | B-218 |
@@ -1983,6 +1983,15 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - ほかに解決しないもの: 派生テーブル、`(select ...)` の中の列（外側の表を指す相関参照も）、`db`.`table` の表、同じ修飾子の重複、想定外の形の `FROM`。どれも列名だけで判定する（拒否する側）。
 - 例外: 解決した結果が boolean でも生成でもなくても、名前が別の表の boolean 列・生成列と同じ列は、相手が boolean になりうる次の形を拒否する。(1) `IN` / `BETWEEN` は、相手が数・文字列・`NULL`（括弧と算術を含む）だけでなければ拒否する（`u.flag in (select t.flag from t)` や `u.flag in (true,false)` は `integer = boolean` になる）。(2) 算術は、隣のオペランドが `TRUE` / `FALSE`、または比較・サブクエリ・`CASE`・`IF` などを含めば拒否する。(3) `COALESCE` / `IFNULL` / `NULLIF` は、引数に同じものがあれば拒否する。列同士の型の比較は B-218 で、列そのものはここでは通す。見るのは列の隣のオペランドだけで、`(u.flag + 1) + (select t.flag from t)` のような離れた型の不一致は見つけない。
 - n1、n2、n3、n5、n6 は出力し、n4、n7、`v_flag.flag = 1` は拒否する。統合テストは `TestPostgresViewColumnScope`（拒否する 3 つは、生のビューを PostgreSQL が拒否することも確かめる）。
+
+**B-217 の結果（2026-12-23）**: `ORDER BY`（o1）と `HAVING` の別名（h7）の検査を `checkGroupBy` に足した。
+
+- `HAVING`（h7）: `GROUP BY` がなくても調べる。修飾名でない識別子を、括弧の全部の深さで探し（サブクエリの中は除く）、あれば出力しない。
+- `ORDER BY`（o1）: `GROUP BY` のあるビューで、末尾の `asc` / `desc` を外して調べる。`GROUP BY` の項目が全部ただの列なら、式の中の列を 1 つずつ調べる（集約の引数とサブクエリは除く）。そうでなければ、項目がただの列の場合だけ調べる。修飾名でない識別子は出力列の別名として通す。
+- `ORDER BY` の主キーの免除は、`pgFromTables` で修飾子（別名）を表に解決して当てる。`SELECT` 句の免除は今のまま（別名のあるビューでは免除しない。B-219）。
+- `UNION ALL` の 2 つ目以降の枝は、どちらの検査もしない（B-276）。
+- 統合テストは `TestPostgresViewOrderByAndHaving`。PostgreSQL 14〜18 と CockroachDB v26.4.0 に復元して確かめた。MySQL 8.0 / 8.4、MariaDB 10.11 / 11.4、MySQL 5.7 / 5.6 / 5.5 の `SHOW CREATE VIEW` でも、拒否する形と出力する形は同じだった（PostgreSQL 17）。
+- 残る穴: `GROUP BY` のない `HAVING` が列を読むビュー（`select t.a from t having (t.a > 1)`）は出力し、PostgreSQL が拒否する。`ORDER BY` の式の中の別名（`order by (n + 1)`）も調べない。`GROUP BY` のない集約クエリが列で並べるビュー（`select count(0) from t order by t.b`）も出力し、PostgreSQL が拒否する。この `ORDER BY` が `SHOW CREATE VIEW` に残るのは MariaDB 10.11 / 11.4 と MySQL 5.6 / 5.5 で、MySQL 8.4 / 8.0 / 5.7 は消す（拒否は PostgreSQL 17 で確かめた）。
 
 ### 21.7 B-217 〜 B-220 への反映
 
