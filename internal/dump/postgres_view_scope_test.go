@@ -22,6 +22,9 @@ func TestPostgresViewColumnScope(t *testing.T) {
 	// t.gen is generated where the server has generated columns (not MySQL 5.5
 	// and 5.6); there u.gen has no namesake and n4 is left out.
 	hasGen := !e.isMySQLBefore57(t)
+	// MariaDB, MySQL 5.5 and 5.6 store "flag IN (TRUE, FALSE)" as "in (1,0)",
+	// which is valid on an integer column, so v_bool is output there.
+	boolAsNumber := e.isMariaDB(t) || e.isMySQLBefore57(t)
 	pg := newPGEnv(t)
 	db := uniqueName(t)
 	e.createDB(t, db)
@@ -49,8 +52,18 @@ func TestPostgresViewColumnScope(t *testing.T) {
 	)
 	refused := []string{"view `n7` is not output: the boolean column `flag`", "view `v_flag_eq` is not output: the boolean column `flag`",
 		"view `v_in` is not output: the column `flag` is compared by IN or BETWEEN",
-		"view `v_sum` is not output: the column `flag` is used in arithmetic",
-		"view `v_bool` is not output: the column `flag` is compared by IN or BETWEEN"}
+		"view `v_sum` is not output: the column `flag` is used in arithmetic"}
+	output := []string{`"n1"`, `"n2"`, `"n3"`, `"n5"`, `"n6"`}
+	compared := []struct{ view, columns, order string }{
+		{"n1", "id,v", "id"}, {"n2", "id", "id"}, {"n3", "id,gen", "id"}, {"n5", "id,v", "id"}, {"n6", "v", "v"},
+	}
+	if boolAsNumber {
+		output = append(output, `"v_bool"`)
+		compared = append(compared, struct{ view, columns, order string }{"v_bool", "id", "id"})
+	} else {
+		refused = append(refused, "view `v_bool` is not output: the column `flag` is compared by IN or BETWEEN")
+	}
+	output = append(output, `"v_flag"`)
 	if hasGen {
 		e.exec(t, "CREATE VIEW n4 AS SELECT id, gen FROM t")
 		refused = append(refused, "view `n4` is not output: it reads the column `gen`, which is a generated column")
@@ -66,13 +79,10 @@ func TestPostgresViewColumnScope(t *testing.T) {
 	pg.restore(t, dir)
 	conn := pg.connect(t)
 	my := adminQuery{e}
-	output := []string{`"n1"`, `"n2"`, `"n3"`, `"n5"`, `"n6"`, `"v_flag"`}
 	if got := pgCells(t, conn, db, "SELECT table_name::text FROM information_schema.views WHERE table_schema = current_schema() ORDER BY 1"); !reflect.DeepEqual(got, output) {
 		t.Errorf("views = %q, want %q", got, output)
 	}
-	for _, c := range []struct{ view, columns, order string }{
-		{"n1", "id,v", "id"}, {"n2", "id", "id"}, {"n3", "id,gen", "id"}, {"n5", "id,v", "id"}, {"n6", "v", "v"},
-	} {
+	for _, c := range compared {
 		columns := strings.Split(c.columns, ",")
 		text := slices.Clone(columns)
 		for i := range text {
