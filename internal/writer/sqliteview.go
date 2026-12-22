@@ -143,13 +143,19 @@ func writeViews(out *strings.Builder, sc Schema, d *viewDialect, env *pgViewEnv,
 		shortOf[key] = v.Name
 		// Shortening a name does not change the result, so it gets a notice of
 		// its own instead of the "may differ" caution.
-		var differs []string
+		// A view PostgreSQL may refuse gets a notice of its own too.
+		var differs, refusable []string
 		for _, c := range caution {
-			if strings.HasPrefix(c, shortenedNotePrefix) {
+			if rest, ok := strings.CutPrefix(c, pgMayRefusePrefix); ok {
+				refusable = append(refusable, rest)
+			} else if strings.HasPrefix(c, shortenedNotePrefix) {
 				warnf("view %s is output under shortened names: %s", name, c)
 			} else {
 				differs = append(differs, c)
 			}
+		}
+		if len(refusable) > 0 {
+			warnf("view %s is output, but PostgreSQL may refuse it: %s", name, strings.Join(refusable, "; "))
 		}
 		if len(differs) > 0 {
 			warnf("view %s is output, but its result may differ from MySQL: %s (%s)",
@@ -213,6 +219,13 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 	if c.reason != "" {
 		return "", nil, c.reason
 	}
+	// After convert, so that its reasons come first.
+	var mayRefuse []string
+	if d.postgresql {
+		if reason, mayRefuse = checkPGMixed(toks, c.resolved); reason != "" {
+			return "", nil, reason
+		}
+	}
 	if !d.postgresql {
 		for _, k := range typeCautions(toks, defs) {
 			c.caution[k] = true
@@ -223,6 +236,7 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 			caution = append(caution, k)
 		}
 	}
+	caution = append(caution, mayRefuse...)
 	if len(c.shortened) > 0 {
 		caution = append(caution, fmt.Sprintf("%s%d bytes are shortened (%s)", shortenedNotePrefix, pgMaxIdent, strings.Join(c.shortened, ", ")))
 	}

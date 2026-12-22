@@ -193,18 +193,23 @@ func isSubquery(inner sigToks) bool {
 	return len(depth0(inner, func(i int) bool { return isWord(inner[i], "union") })) > 0
 }
 
-// resolvePGColumns finds the columns written `qualifier`.`column` whose table
-// is known, keyed by the column's token in toks. A column inside a subquery is
-// not resolved, also when its qualifier is a table of the outer query.
-func resolvePGColumns(toks []viewTok, env *pgViewEnv) map[*viewTok]pgColumn {
-	var sig sigToks
-	var at []int // at[i] is the index in toks of sig[i]
+// sigIndex returns the significant tokens of toks, and at[i], the index in toks
+// of sig[i].
+func sigIndex(toks []viewTok) (sig sigToks, at []int) {
 	for i, t := range toks {
 		if t.kind != tokSpace {
 			sig = append(sig, t)
 			at = append(at, i)
 		}
 	}
+	return sig, at
+}
+
+// resolvePGColumns finds the columns written `qualifier`.`column` whose table
+// is known, keyed by the column's token in toks. A column inside a subquery is
+// not resolved, also when its qualifier is a table of the outer query.
+func resolvePGColumns(toks []viewTok, env *pgViewEnv) map[*viewTok]pgColumn {
+	sig, at := sigIndex(toks)
 	out := map[*viewTok]pgColumn{}
 	for _, b := range pgBranches(sig) {
 		for i := b.Start; i < b.End; i++ {

@@ -1,0 +1,125 @@
+package writer
+
+import (
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"mysqldance/internal/schemafile"
+	"mysqldance/internal/source"
+)
+
+// pgMixedEnv has two boolean columns in t (flag, ok), and in u integer columns,
+// one of them named like a boolean column of t.
+func pgMixedEnv() pgViewEnv {
+	num := func(name string) source.ColumnDef { return source.ColumnDef{Name: name, Type: "int", DataType: "int"} }
+	boolean := func(name string) source.ColumnDef {
+		return source.ColumnDef{Name: name, Type: "tinyint(1)", DataType: "tinyint"}
+	}
+	return newPGViewEnv(map[string]source.TableDef{
+		"t": {Columns: []source.ColumnDef{num("id"), num("a"), boolean("flag"), boolean("ok"),
+			{Name: "name", Type: "text", DataType: "text"}}},
+		"u": {Columns: []source.ColumnDef{num("id"), num("a"), num("flag")}},
+	})
+}
+
+// The shapes of design section 21.3 that mix a boolean column and a number: the
+// refused ones, the ones that are output, and the ones PostgreSQL may refuse.
+func TestConvertPostgresViewMixedBoolean(t *testing.T) {
+	const (
+		refused = iota
+		output
+		cautioned
+	)
+	const from = " from `t`"
+	const joined = " from (`t` join `u` on((`t`.`id` = `u`.`id`)))"
+	tests := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"c1", "select (case when (`t`.`a` > 1) then `t`.`flag` else 1 end) AS `v`" + from, refused},
+		{"c2", "select (case when (`t`.`a` > 1) then 1 else `t`.`flag` end) AS `v`" + from, refused},
+		{"c3", "select (case when `t`.`flag` then 1 else 0 end) AS `v`" + from, output},
+		{"c4", "select (case when (`t`.`a` > 1) then `t`.`flag` else `t`.`ok` end) AS `v`" + from, output},
+		{"u1", "select `t`.`flag` AS `v` from `t` union select `u`.`a` AS `a` from `u`", refused},
+		{"u2", "select `t`.`flag` AS `v` from `t` union select 1 AS `1` from `u`", refused},
+		{"u3", "select `t`.`flag` AS `v` from `t` union all select `t`.`ok` AS `ok` from `t`", output},
+		{"u4", "select `u`.`a` AS `v` from `u` union select `t`.`flag` AS `flag` from `t`", refused},
+		{"u5", "select `t`.`a` AS `v` from `t` union select `u`.`a` AS `a` from `u`", output},
+		{"u6", "select `t`.`flag` AS `v` from `t` union select `u`.`flag` AS `flag` from `u`", refused},
+		{"k1", "select `t`.`id` AS `id` from (`t` join `u` on((`t`.`flag` = `u`.`flag`)))", refused},
+		{"k2", "select `t`.`id` AS `id`" + from + " where (`t`.`flag` = `t`.`ok`)", output},
+		{"k3", "select `t`.`id` AS `id`" + from + " where (`t`.`flag` = `t`.`a`)", refused},
+		{"k4", "select `t`.`id` AS `id`" + joined + " where (`t`.`flag` <> `u`.`a`)", refused},
+		{"k5", "select `t`.`id` AS `id`" + joined + " where (`u`.`a` = `t`.`flag`)", refused},
+
+		{"IF() is a CASE", "select if((`t`.`a` > 1),`t`.`flag`,1) AS `v`" + from, refused},
+		{"nested CASE", "select (case when (`t`.`a` > 1) then (case when (`t`.`a` > 2) then `t`.`flag` else 1 end) else NULL end) AS `v`" + from, refused},
+		{"second WHEN", "select (case when (`t`.`a` > 1) then `t`.`flag` when (`t`.`a` > 0) then `t`.`a` end) AS `v`" + from, refused},
+		{"a negative number", "select (case when (`t`.`a` > 1) then `t`.`flag` else -(1) end) AS `v`" + from, refused},
+		{"a text column", "select (case when (`t`.`a` > 1) then `t`.`flag` else `t`.`name` end) AS `v`" + from, refused},
+		{"NULL branch", "select (case when (`t`.`a` > 1) then `t`.`flag` else NULL end) AS `v`" + from, output},
+		{"TRUE and FALSE branches", "select (case when (`t`.`a` > 1) then TRUE when (`t`.`a` > 0) then `t`.`flag` else FALSE end) AS `v`" + from, output},
+		{"simple CASE operand is no branch", "select (case `t`.`a` when 1 then `t`.`flag` end) AS `v`" + from, output},
+		{"third UNION branch, second column", "select `t`.`id` AS `id`,`t`.`flag` AS `flag` from `t` union select `t`.`id` AS `id`,`t`.`ok` AS `ok` from `t` union all select `u`.`id` AS `id`,`u`.`a` AS `a` from `u`", refused},
+		{"UNION with a number and no FROM", "select `t`.`flag` AS `v` from `t` union select 0 AS `0`", refused},
+		{"UNION DISTINCT with ORDER BY", "select distinct `t`.`flag` AS `v` from `t` union select `u`.`a` AS `a` from `u` order by `v`", refused},
+		{"NULL in a UNION", "select `t`.`flag` AS `v` from `t` union select NULL AS `NULL` from `u`", output},
+		{"aliased tables", "select `x`.`id` AS `id` from (`t` `x` join `u` `y` on((`x`.`flag` = `y`.`flag`)))", refused},
+		{"an integer column named like a boolean one", "select (case when (`u`.`a` > 1) then `u`.`flag` else 1 end) AS `v` from `u`", output},
+		{"parenthesized UNION branch", "select `t`.`flag` AS `v` from `t` union (select `u`.`a` AS `a` from `u` limit 1)", cautioned},
+		{"a predicate after the column is one operand", "select `t`.`id` AS `id`" + from + " where (`t`.`flag` = `t`.`a` in (1,2))", cautioned},
+		{"a predicate before the comparison", "select `t`.`id` AS `id`" + from + " where (`t`.`a` in (1) = `t`.`flag`)", cautioned},
+		{"arithmetic is not a column", "select `t`.`id` AS `id`" + joined + " where (`t`.`flag` = `u`.`a` + `u`.`id`)", cautioned},
+
+		{"CASE with a function", "select (case when (`t`.`a` > 1) then `t`.`flag` else abs(`t`.`a`) end) AS `v`" + from, cautioned},
+		{"CASE with a condition", "select (case when (`t`.`a` > 1) then `t`.`flag` else (`t`.`a` > 0) end) AS `v`" + from, cautioned},
+		{"UNION with an expression", "select `t`.`flag` AS `v` from `t` union select (`u`.`a` > 0) AS `v` from `u`", cautioned},
+		{"comparison with an expression", "select `t`.`id` AS `id`" + from + " where (`t`.`flag` = (`t`.`a` > 0))", cautioned},
+		{"comparison with a function", "select `t`.`id` AS `id`" + from + " where (abs(`t`.`a`) = `t`.`flag`)", cautioned},
+		{"comparison with a subquery", "select `t`.`id` AS `id`" + from + " where (`t`.`flag` = (select `u`.`a` from `u`))", cautioned},
+		{"comparison with a view column", "select `t`.`id` AS `id` from (`t` join `v` on((`t`.`flag` = `v`.`x`)))", cautioned},
+		{"view columns alone are not judged", "select `v`.`x` AS `x` from `v` union select `u`.`a` AS `a` from `u`", output},
+	}
+	env := pgMixedEnv()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, caution, reason := convertPostgresView("v", "CREATE VIEW `v` AS "+tt.body, env)
+			mayRefuse := false
+			for _, c := range caution {
+				mayRefuse = mayRefuse || strings.HasPrefix(c, pgMayRefusePrefix)
+			}
+			if tt.want == refused {
+				if stmt != "" || !strings.Contains(reason, "boolean column") || !strings.Contains(reason, "PostgreSQL does not allow") {
+					t.Errorf("reason = %q, stmt = %q, want a refusal", reason, stmt)
+				}
+				return
+			}
+			if reason != "" || stmt == "" {
+				t.Fatalf("not output: %s", reason)
+			}
+			if mayRefuse != (tt.want == cautioned) {
+				t.Errorf("caution = %q, want a may-refuse caution: %v", caution, tt.want == cautioned)
+			}
+		})
+	}
+}
+
+// The caution that PostgreSQL may refuse a view is a warning of its own, apart
+// from the one about results that differ.
+func TestPostgresViewMayRefuseWarning(t *testing.T) {
+	env := pgMixedEnv()
+	sc := Schema{Views: []schemafile.View{{Name: "v", Create: "CREATE VIEW `v` AS select `t`.`id` AS `id` from `t` where (`t`.`flag` = (`t`.`a` > 0))"}}}
+	var out strings.Builder
+	var warnings []string
+	writeViews(&out, sc, pgDialect, &env, map[string]string{}, func(format string, a ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, a...))
+	})
+	want := []string{"view `v` is output, but PostgreSQL may refuse it: " +
+		"the boolean column `flag` is compared with a value whose type is not known"}
+	if !reflect.DeepEqual(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
+	}
+}
