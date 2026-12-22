@@ -1978,7 +1978,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - 解決するのは、修飾子が枝の一番外側の `FROM` / `JOIN` の表を指し、`Defs` のその表にその列があるときだけ。
 - **ビューの列は解決しない**（`Defs` は表だけを持つ）。ビューを「表の boolean 列ではない」とみなすと、boolean 列をそのまま出すビューの列（`v_flag.flag = 1`）を出力し、PostgreSQL が拒否してリストアが止まる。
 - ほかに解決しないもの: 派生テーブル、`(select ...)` の中の列（外側の表を指す相関参照も）、`db`.`table` の表、同じ修飾子の重複、想定外の形の `FROM`。どれも列名だけで判定する（拒否する側）。
-- 例外: 解決した結果が boolean でも生成でもなくても、名前が別の表の boolean 列・生成列と同じ列の `IN` / `BETWEEN` は、相手に識別子（列やサブクエリ）があれば拒否する（`u.flag in (select t.flag from t)` は `integer = boolean` になる）。列同士の型の比較は B-218 で、それまでは列名だけの判定と同じ側に倒す。リテラルだけなら出力する。
+- 例外: 解決した結果が boolean でも生成でもなくても、名前が別の表の boolean 列・生成列と同じ列は、相手が boolean になりうる次の形を拒否する。(1) `IN` / `BETWEEN` は、相手が数・文字列・`NULL`（括弧と算術を含む）だけでなければ拒否する（`u.flag in (select t.flag from t)` や `u.flag in (true,false)` は `integer = boolean` になる）。(2) 算術は、隣のオペランドが `TRUE` / `FALSE`、または比較・サブクエリ・`CASE`・`IF` などを含めば拒否する。(3) `COALESCE` / `IFNULL` / `NULLIF` は、引数に同じものがあれば拒否する。列同士の型の比較は B-218 で、列そのものはここでは通す。見るのは列の隣のオペランドだけで、`(u.flag + 1) + (select t.flag from t)` のような離れた型の不一致は見つけない。
 - n1、n2、n3、n5、n6 は出力し、n4、n7、`v_flag.flag = 1` は拒否する。統合テストは `TestPostgresViewColumnScope`（拒否する 3 つは、生のビューを PostgreSQL が拒否することも確かめる）。
 
 ### 21.7 B-217 〜 B-220 への反映
