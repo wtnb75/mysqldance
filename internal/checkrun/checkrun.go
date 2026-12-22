@@ -113,6 +113,10 @@ func WriteJSON(w io.Writer, fs []finding.Finding) error {
 // oneLine turns the characters that would split a row of the table into spaces.
 var oneLine = strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
 
+// printable is s as WriteTable writes it: on one line, and with nothing that a
+// terminal would act on (names and messages hold text of the database).
+func printable(s string) string { return finding.Escape(oneLine.Replace(s)) }
+
 // WriteTable writes a table of the results, one line each, then the options
 // they recommend, each once, in order.
 func WriteTable(w io.Writer, fs []finding.Finding) error {
@@ -124,7 +128,7 @@ func WriteTable(w io.Writer, fs []finding.Finding) error {
 			object = "-"
 		}
 		// A name or a message with a tab or a line break must not split a row.
-		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.ID, f.Severity, f.Scope, oneLine.Replace(object), oneLine.Replace(f.Message)); err != nil {
+		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.ID, f.Severity, f.Scope, printable(object), printable(f.Message)); err != nil {
 			return err
 		}
 		recommend = append(recommend, f.Recommend...)
@@ -141,7 +145,7 @@ func WriteTable(w io.Writer, fs []finding.Finding) error {
 		return err
 	}
 	for _, r := range recommend {
-		if _, err := fmt.Fprintf(w, "  %s\n", r); err != nil {
+		if _, err := fmt.Fprintf(w, "  %s\n", printable(r)); err != nil {
 			return err
 		}
 	}

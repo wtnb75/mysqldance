@@ -22,8 +22,9 @@ const errTableAccessDenied = 1142
 // catalogFindings runs the checks of mysqldance check that read the catalog of
 // one database (design document, section 13.4): C04 (the definition of the
 // views), C05 (the columns and the triggers the account may read), C06 (tables
-// that are not InnoDB), C07 (objects of a type that cannot be dumped) and C09
-// (the zero dates of the columns, the only one of them that reads rows). Where
+// that are not InnoDB), C07 (objects of a type that cannot be dumped), C09
+// (the zero dates of the columns) and C12 (latin1 columns with bytes that are not
+// ASCII). C09 and C12 are the ones that read rows. Where
 // the dump stops at the first problem, this collects every one. It sends reads
 // only, and takes no lock and no snapshot: s is the connection of the check with
 // the name of the database, not an opened snapshot.
@@ -83,6 +84,11 @@ func (s *Snapshot) catalogFindings(ctx context.Context, opt InspectOptions) ([]f
 			return nil, err
 		}
 		out = append(out, s.qualify(zfs)...)
+		lfs, err := s.latin1Findings(ctx, tables, opt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s.qualify(lfs)...)
 	}
 	return out, nil
 }
@@ -206,7 +212,8 @@ func (s *Snapshot) triggerFindings(ctx context.Context) ([]finding.Finding, erro
 }
 
 // checkSnapshot is what the checks of the catalog read through: the connection
-// of the check, with db as the database. Nothing was opened or locked.
-func checkSnapshot(conn *sql.Conn, d dialect, db string, lg *slog.Logger) *Snapshot {
-	return &Snapshot{conn: conn, dialect: d, name: db, log: lg}
+// of the check, with db as the database, and version the SELECT VERSION() of the
+// server. Nothing was opened or locked.
+func checkSnapshot(conn *sql.Conn, d dialect, version, db string, lg *slog.Logger) *Snapshot {
+	return &Snapshot{conn: conn, dialect: d, version: version, name: db, log: lg}
 }
