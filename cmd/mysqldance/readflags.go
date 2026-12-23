@@ -29,8 +29,8 @@ func (f *readFlags) register(fs *flag.FlagSet) {
 }
 
 // registerConn adds only the flags of the connection and of the log. check uses
-// it alone: the flags of the tables and of the lock come with the checks that
-// use them.
+// it, and adds --no-lock and --jobs itself: the flags of the tables come with
+// the checks that use them.
 func (f *readFlags) registerConn(fs *flag.FlagSet) {
 	fs.StringVar(&f.host, "h", "127.0.0.1", "")
 	fs.StringVar(&f.host, "host", "127.0.0.1", "")

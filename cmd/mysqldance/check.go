@@ -9,6 +9,7 @@ import (
 
 	"mysqldance/internal/checkrun"
 	"mysqldance/internal/finding"
+	"mysqldance/internal/source"
 )
 
 // subcommandCheck is the name that makes the command check the source server
@@ -89,15 +90,16 @@ session variables, START TRANSACTION READ ONLY and ROLLBACK, takes no lock and
 writes no file. Standard output holds the results only; the log goes to standard
 error. Flags and database names may be mixed; after "--" every argument is a
 database name.
-Checks: C01 server version and dialect, C02 TLS of this connection, C04 views
-whose definition the account may not read, C05 columns it may not read and the
-TRIGGER privilege, C06 tables that are not InnoDB, C07 objects that cannot be
-dumped (a MariaDB SEQUENCE), C09 zero dates (the columns that hold one, and the
-settings and defaults that make one), C12 latin1 columns with non-ASCII bytes
-(whether they are UTF-8, with the keys of example rows in the output), C14 the
-databases (a system database, or one that does not exist), C17 values with bytes
-their character set has no character for (cp932, sjis and others; a count per
-column).
+Checks: C01 server version and dialect, C02 TLS of this connection, C03 the
+RELOAD privilege of the global read lock that the dump needs, C04 views whose
+definition the account may not read, C05 columns it may not read and the TRIGGER
+privilege, C06 tables that are not InnoDB (a warn with --no-lock), C07 objects
+that cannot be dumped (a MariaDB SEQUENCE), C09 zero dates (the columns that
+hold one, and the settings and defaults that make one), C12 latin1 columns with
+non-ASCII bytes (whether they are UTF-8, with the keys of example rows in the
+output), C14 the databases (a system database, or one that does not exist), C17
+values with bytes their character set has no character for (cp932, sjis and
+others; a count per column).
 Exit status: 0 no finding at --fail-on or above, 1 at least one, 2 could not
 check (a wrong flag, no connection or login, a failed query). A failed TLS
 handshake is a finding (C02), so it exits 1.
@@ -126,6 +128,10 @@ password of --defaults-file.
       --replace-unmappable   the --replace-unmappable of the dump to ask about:
                              with --target sqlite or postgres, C17 is a warn
                              instead of an error. No effect with --target mysql
+  -j, --jobs N               the --jobs of the dump to ask about, 1 to 64 (default
+                             1); above 1 the dump needs RELOAD (C03)
+      --no-lock              the --no-lock of the dump to ask about; it cannot be
+                             combined with --jobs above 1
       --no-scan              do not read the rows of the tables (C09 counts the
                              zero dates in them, C12 the latin1 values, C17 the
                              codes without a character); the checks of the
@@ -143,7 +149,11 @@ password of --defaults-file.
 	var rf readFlags
 	var format, failOn, target string
 	var noScan, replaceUnmappable bool
+	var jobs int
 	rf.registerConn(fs)
+	fs.BoolVar(&rf.noLock, "no-lock", false, "")
+	fs.IntVar(&jobs, "j", 1, "")
+	fs.IntVar(&jobs, "jobs", 1, "")
 	fs.StringVar(&target, "target", targetMySQL, "")
 	fs.BoolVar(&noScan, "no-scan", false, "")
 	fs.BoolVar(&replaceUnmappable, "replace-unmappable", false, "")
@@ -166,6 +176,12 @@ password of --defaults-file.
 	if !validTarget(target) {
 		return checkOptions{}, usage("%s", targetUsage(target))
 	}
+	if jobs < 1 || jobs > source.MaxJobs {
+		return checkOptions{}, usage(jobsRangeUsage, source.MaxJobs)
+	}
+	if jobs > 1 && rf.noLock {
+		return checkOptions{}, usage(jobsNoLockUsage)
+	}
 	level, err := checkrun.ParseFailOn(failOn)
 	if err != nil {
 		return checkOptions{}, usage("%v", err)
@@ -174,6 +190,7 @@ password of --defaults-file.
 	if err != nil {
 		return checkOptions{}, err
 	}
+	src.Jobs = jobs
 	return checkOptions{
 		Options: checkrun.Options{
 			Source: src, DBs: dbs, Log: logger,

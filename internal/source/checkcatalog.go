@@ -69,7 +69,7 @@ func (s *Snapshot) catalogFindings(ctx context.Context, opt InspectOptions) ([]f
 	}
 	out = append(out, tfs...)
 
-	out = append(out, lockFindings(s.dialect, engines)...)
+	out = append(out, lockFindings(s.dialect, s.noLock, engines)...)
 	out = append(out, s.qualify(tableTypeFindings(list))...)
 
 	// C09: the default is read from the catalog, so it is checked also with
@@ -106,14 +106,20 @@ func (s *Snapshot) rowFindings(ctx context.Context, tables []string, opt Inspect
 }
 
 // lockFindings is the check C06 as `check` words it. A dialect without a
-// global read lock (TiDB) takes none for a dump, so it has no result.
-func lockFindings(d dialect, engines []engineRow) []finding.Finding {
+// global read lock (TiDB) takes none for a dump, so it has no result. With
+// --no-lock the tables are read without consistency, which is a warning.
+func lockFindings(d dialect, noLock bool, engines []engineRow) []finding.Finding {
 	if d.noGlobalLock {
 		return nil
 	}
 	var out []finding.Finding
 	for _, f := range nonInnoDBFindings(engines) {
-		f.Message += " is not InnoDB, so a dump takes a global read lock to read it consistently"
+		if noLock {
+			f.Severity = finding.Warn
+			f.Message += " is not InnoDB, and with --no-lock its data is not covered by the consistent snapshot"
+		} else {
+			f.Message += " is not InnoDB, so a dump takes a global read lock to read it consistently"
+		}
 		out = append(out, f)
 	}
 	return out

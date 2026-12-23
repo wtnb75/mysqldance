@@ -20,8 +20,10 @@ const errSyntax = 1064
 
 // Inspect runs the checks of mysqldance check that need a connection only
 // (design document, section 13): C01 (the version and the dialect), C02 (TLS),
-// C14 (the databases), C04 to C07, C09, C12 and C17 (the catalog of each database
-// that exists, and for C09, C12 and C17 its rows unless opt.NoScan). It returns every result, where Open stops at the first error. A failure that is a result (an unsupported version, a TLS
+// C03 (the privilege for the global read lock), C14 (the databases), C04 to
+// C07, C09, C12 and C17 (the catalog of each database that exists, and for C09,
+// C12 and C17 its rows unless opt.NoScan). It returns every result, where Open
+// stops at the first error. A failure that is a result (an unsupported version, a TLS
 // handshake that failed, a missing database) is a finding; a failure that stops
 // the check from running (no connection, a wrong password, a broken query) is
 // the error.
@@ -29,7 +31,8 @@ const errSyntax = 1064
 // The connection is read-only by construction (section 13.6): every statement
 // goes through checkReadOnlyStatement, and the session works inside
 // START TRANSACTION READ ONLY where the server has it. No lock is taken and no
-// snapshot is started. cfg.Jobs, NoLock and ExcludeTables do not matter here.
+// snapshot is started. cfg.Jobs and NoLock are the --jobs and --no-lock of the
+// dump asked about (C03 and C06); cfg.ExcludeTables does not matter here.
 func Inspect(ctx context.Context, cfg Config, dbs []string) ([]finding.Finding, error) {
 	return InspectWith(ctx, cfg, dbs, InspectOptions{})
 }
@@ -120,22 +123,32 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 		return fs, nil
 	}
 	// The catalog checks go through the databases that exist, in order.
-	checked := false
+	var checked []string
 	for _, f := range dfs {
 		if f.ID != "C14" || f.Severity != finding.OK {
 			continue
 		}
-		checked = true
-		cfs, err := checkSnapshot(conn, d, version, f.Object, lg).catalogFindings(ctx, opt)
+		checked = append(checked, f.Object)
+		snap := checkSnapshot(conn, d, version, f.Object, lg)
+		snap.noLock = cfg.NoLock
+		cfs, err := snap.catalogFindings(ctx, opt)
 		if err != nil {
 			return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 		}
 		fs = append(fs, cfs...)
 	}
-	if !checked {
+	if len(checked) == 0 {
 		// Every database was reported by C14: C09, C12 and C17 do not run, so neither
-		// do the server-wide notes.
+		// do the server-wide notes, nor C03.
 		return fs, nil
+	}
+	// A server without a global read lock (TiDB) has no privilege for it to check.
+	if !d.noGlobalLock {
+		f, err := checkSnapshot(conn, d, version, checked[0], lg).serverLockFinding(ctx, cfg, checked)
+		if err != nil {
+			return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
+		}
+		fs = append(fs, f)
 	}
 	zf, found, err := zeroDateSettings(ctx, conn)
 	if err != nil {
