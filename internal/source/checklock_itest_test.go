@@ -3,10 +3,13 @@ package source
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
 	"mysqldance/internal/finding"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // roleAccount creates an account whose RELOAD comes only from a role that is in
@@ -15,6 +18,11 @@ func roleAccount(t *testing.T, cfg Config, db string, conn *sql.Conn) (Config, b
 	t.Helper()
 	role, user := testUser("lkr_", db), testUser("lku_", db)
 	if _, err := conn.ExecContext(context.Background(), "CREATE ROLE '"+role+"'"); err != nil {
+		// Only MySQL 5.x has no roles; anywhere else the case must not vanish.
+		var me *mysql.MySQLError
+		if !errors.As(err, &me) || me.Number != errSyntax || !isMySQL5(t, conn) {
+			t.Fatalf("CREATE ROLE: %v", err)
+		}
 		t.Logf("no roles on this server: %v", err)
 		return Config{}, false
 	}
@@ -100,8 +108,15 @@ func TestInspectLockPrivilege(t *testing.T) {
 		if err == nil {
 			_ = s.Close()
 		}
-		if (err != nil) != (want == finding.Error) {
-			t.Errorf("C03 is %s but the dump gave %v", f.Severity, err)
+		if want != finding.Error {
+			if err != nil {
+				t.Errorf("C03 is %s but the dump gave %v", f.Severity, err)
+			}
+			return
+		}
+		var me *mysql.MySQLError
+		if !errors.As(err, &me) || me.Number != errAccessDenied || !strings.Contains(err.Error(), "FLUSH TABLES WITH READ LOCK") {
+			t.Errorf("C03 is %s, so the dump must be refused the lock, but it gave %v", f.Severity, err)
 		}
 	}
 
