@@ -233,6 +233,9 @@ func TestCheckValuesLogsAConnectionWarningOnce(t *testing.T) {
 	e.createDB(t, second)
 	cfg := e.cfg
 	cfg.TLSLegacyCiphers = true
+	if err := cfg.ValidateSSL(); err != nil {
+		t.Skipf("this server is reached without TLS: %v", err)
+	}
 	var log bytes.Buffer
 	if _, err := checkrun.Run(context.Background(), checkrun.Options{Source: cfg, DBs: []string{first, second},
 		Target: source.TargetPostgres, Log: slog.New(slog.NewTextHandler(&log, nil))}); err != nil {

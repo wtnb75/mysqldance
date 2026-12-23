@@ -221,7 +221,9 @@ func OpenCheckSnapshot(ctx context.Context, cfg Config, db string, sent func(str
 			lg.Debug("closing the connection of check failed", "error", cerr)
 		}
 	}
-	s = checkSnapshot(conn, dialect{}, "", db, lg)
+	// The snapshot logs nothing: what it would warn about (the privileges that
+	// are not checked), InspectWith has already logged for db.
+	s = checkSnapshot(conn, dialect{}, "", db, slog.New(slog.DiscardHandler))
 	// noLock: Tables must not fail for a table that is not InnoDB (C06 reports it).
 	s.noLock, s.readTimeout = true, cfg.ReadTimeout
 	s.largeTableRows = largeTableRowsOrDefault(cfg.LargeTableRows)
