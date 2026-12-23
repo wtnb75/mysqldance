@@ -36,7 +36,7 @@ func TestConvertSQLiteCheck(t *testing.T) {
 		{"between and in", "((`a` between 1 and 9) and (`b` in (1,2,3)))", "(`a` between 1 and 9) and (`b` in (1,2,3))", nil},
 		{"null test", "(`a` is not null)", "`a` is not null", nil},
 		{"introducer is dropped", "(`bin` in (_utf8mb4'x',_utf8mb4'y'))", "`bin` in ('x','y')", []string{"a string literal"}},
-		{"a case-insensitive column compared", "(`code` <> _utf8mb4'x')", "`code` <> 'x'",
+		{"a case-insensitive column compared", "(`code` > _utf8mb4'x')", "`code` > 'x'",
 			[]string{"a string literal", cautionCaseText}},
 		{"a division", "((`a` / `b`) > 1)", "(`a` / `b`) > 1", []string{"a division"}},
 		{"if() becomes CASE", "(if((`a` > 0),1,0) = 1)", "CASE WHEN (`a` > 0) THEN 1 ELSE 0 END = 1", nil},

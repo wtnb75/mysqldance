@@ -34,7 +34,7 @@ func TestConvertPostgresCheck(t *testing.T) {
 		{"a boolean column used as a condition", "((`flag` is not null) or (`id` > 0))", `("flag" is not null) or ("id" > 0)`, nil},
 		{"an integer column that is not boolean", "(`small` in (0,1))", `"small" in (0,1)`, nil},
 		{"a string", "(`code` <> _utf8mb4'bad')", `"code" <> 'bad'`, []string{"a string literal"}},
-		{"a case-insensitive column compared", "(`ci` <> _utf8mb4'x')", `"ci" <> 'x'`,
+		{"a case-insensitive column compared", "(`ci` > _utf8mb4'x')", `"ci" > 'x'`,
 			[]string{"a string literal", cautionCaseTextPG}},
 	}
 	for _, c := range cases {
