@@ -30,7 +30,8 @@ func TestPostgresChecks(t *testing.T) {
 			// A CHECK on a column and on the table come out the same way. It has no
 			// name here: MariaDB takes no CONSTRAINT name on a column.
 			" age INT NOT NULL CHECK (age >= 0),"+
-			" name VARCHAR(20) NOT NULL,"+
+			// Case-sensitive, so that the comparisons on it are output.
+			" name VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,"+
 			" price DECIMAL(10,2) NOT NULL,"+
 			" flag TINYINT(1) NOT NULL,"+
 			" CONSTRAINT ck_id CHECK (id BETWEEN 1 AND 1000),"+

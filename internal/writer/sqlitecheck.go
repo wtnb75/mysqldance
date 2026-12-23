@@ -76,6 +76,9 @@ func convertCheck(d *viewDialect, env *pgViewEnv, clause string, cols map[string
 	if c.reason != "" {
 		return "", nil, c.reason
 	}
+	if reason := refusedComparison(sig, cols, d.target); reason != "" {
+		return "", nil, reason
+	}
 	// MySQL writes the whole clause in parentheses; CHECK (...) has its own.
 	// convert writes "(" and ")" as they are, so out starts and ends with the
 	// parentheses that sig starts and ends with (review ledger R-295).
