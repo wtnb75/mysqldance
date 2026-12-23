@@ -127,47 +127,23 @@ func TestInspectUnassignedCodesWithASelectOnlyAccount(t *testing.T) {
 	}
 }
 
-// TestInspectUnassignedCodesReportAColumnNameItCannotSend checks that a column
-// whose name the read-only guard refuses is reported, and does not stop the
-// check.
-func TestInspectUnassignedCodesReportAColumnNameItCannotSend(t *testing.T) {
+// TestInspectUnassignedCodesAreCountedWithMarksInNames checks that a column and a
+// table whose names look like a comment or a locking SELECT are read.
+func TestInspectUnassignedCodesAreCountedWithMarksInNames(t *testing.T) {
 	cfg, db, conn := testDB(t)
 	mustExec(t, conn,
-		"CREATE TABLE h (id INT PRIMARY KEY, `a--b` VARCHAR(10) CHARACTER SET cp932,"+
-			" s VARCHAR(10) CHARACTER SET cp932) ENGINE=InnoDB",
-		"INSERT INTO h VALUES (1, _cp932 X'8540', _cp932 X'8540')")
-	fs, err := InspectWith(context.Background(), cfg, []string{db}, InspectOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := c17ByColumn(db, fs)
-	if f := got["h.a--b"]; f.Severity != finding.Unknown || !strings.Contains(f.Message, "not read") {
-		t.Errorf("h.a--b: %+v", f)
-	}
-	if f := got["h.s"]; f.Severity != finding.Info || !strings.Contains(f.Message, "1 value(s)") {
-		t.Errorf("h.s: %+v", f)
-	}
-}
-
-// TestInspectUnassignedCodesReportATableNameItCannotSend checks that a table
-// whose name the read-only guard refuses in a SELECT is reported, and that the
-// check goes on with the other tables.
-func TestInspectUnassignedCodesReportATableNameItCannotSend(t *testing.T) {
-	cfg, db, conn := testDB(t)
-	mustExec(t, conn,
+		"CREATE TABLE h (id INT PRIMARY KEY, `a--b` VARCHAR(10) CHARACTER SET cp932) ENGINE=InnoDB",
+		"INSERT INTO h VALUES (1, _cp932 X'8540')",
 		"CREATE TABLE `wait for update` (id INT PRIMARY KEY, v VARCHAR(10) CHARACTER SET cp932) ENGINE=InnoDB",
-		"INSERT INTO `wait for update` VALUES (1, _cp932 X'8540')",
-		"CREATE TABLE z (id INT PRIMARY KEY, v VARCHAR(10) CHARACTER SET cp932) ENGINE=InnoDB",
-		"INSERT INTO z VALUES (1, _cp932 X'8540')")
+		"INSERT INTO `wait for update` VALUES (1, _cp932 X'8540')")
 	fs, err := InspectWith(context.Background(), cfg, []string{db}, InspectOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := c17ByColumn(db, fs)
-	if f := got["wait for update.v"]; f.Severity != finding.Unknown || !strings.Contains(f.Message, "not read") {
-		t.Errorf("wait for update.v: %+v", f)
-	}
-	if f := got["z.v"]; f.Severity != finding.Info || !strings.Contains(f.Message, "1 value(s)") {
-		t.Errorf("z.v: %+v", f)
+	for _, obj := range []string{"h.a--b", "wait for update.v"} {
+		if f := got[obj]; f.Severity != finding.Info || !strings.Contains(f.Message, "1 value(s)") {
+			t.Errorf("%s: %+v", obj, f)
+		}
 	}
 }

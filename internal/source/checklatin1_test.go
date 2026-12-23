@@ -192,8 +192,8 @@ func TestLatin1ShownKey(t *testing.T) {
 		{"mask tag on the key", []string{"id"}, []string{"id"}, false},
 		{"mask tag on a target", []string{"id"}, []string{"s"}, false},
 		{"mask tag elsewhere", []string{"id"}, []string{"u"}, true},
-		{"key name the guard refuses", []string{"no#"}, nil, false},
-		{"key name that reads as a locking SELECT", []string{"for update"}, nil, false},
+		{"key name with a comment mark", []string{"no#"}, nil, true},
+		{"key name that reads as a locking SELECT", []string{"for update"}, nil, true},
 	} {
 		tagged := map[string]bool{}
 		for _, c := range tt.tagged {
@@ -234,24 +234,6 @@ func TestLatin1FindingQuotesTheRecommendationForAShell(t *testing.T) {
 			}
 		} else if !slices.Equal(f.Recommend, []string{tt.want}) {
 			t.Errorf("%q: recommend %q, want %q", tt.table, f.Recommend, tt.want)
-		}
-	}
-}
-
-// The message for a column that is not read names each reason the guard has.
-func TestLatin1UnsentColumnSaysWhy(t *testing.T) {
-	for _, name := range []string{"a;b", "a#", "a--b", "a/*b", "for update", "sleep(x)"} {
-		if sendable(name) {
-			t.Errorf("%q: want a name the guard refuses", name)
-		}
-		f := latin1Unsent("t", name)
-		if f.ID != "C12" || f.Severity != finding.Unknown || f.Scope != finding.Column || f.Object != "t."+name {
-			t.Errorf("%q: %+v", name, f)
-		}
-		for _, want := range []string{"not read", "/*", "FOR UPDATE", "SLEEP("} {
-			if !strings.Contains(f.Message, want) {
-				t.Errorf("%q: %q lacks %q", name, f.Message, want)
-			}
 		}
 	}
 }

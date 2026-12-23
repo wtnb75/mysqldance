@@ -142,8 +142,7 @@ func latin1Spec(c latin1Column) (string, bool) {
 // shownKey returns the columns of key, in key order, when C12 may show the key of
 // a row, and nil when it gives counts only: there is no key (the rows have no
 // order), a key column is latin1 (its value is not shown, as in rowName), is
-// generated (rowName cannot show it either), cannot be seen by the account or has
-// a name that cannot be sent (sendable), or
+// generated (rowName cannot show it either) or cannot be seen by the account, or
 // a key column or a target has a mask tag (which may be there to keep the key out
 // of logs).
 func shownKey(key []string, cols []columnRow, targets []string, tagged map[string]bool) []columnRow {
@@ -153,27 +152,12 @@ func shownKey(key []string, cols []columnRow, targets []string, tagged map[strin
 	var out []columnRow
 	for _, k := range key {
 		i := slices.IndexFunc(cols, func(c columnRow) bool { return c.name == k })
-		if i < 0 || cols[i].generated || strings.EqualFold(cols[i].charset, "latin1") || tagged[k] || !sendable(k) {
+		if i < 0 || cols[i].generated || strings.EqualFold(cols[i].charset, "latin1") || tagged[k] {
 			return nil
 		}
 		out = append(out, cols[i])
 	}
 	return out
-}
-
-// latin1Unsent is the result of C12 for a latin1 column that is not read, since
-// its name cannot be sent (sendable).
-func latin1Unsent(table, column string) finding.Finding {
-	return finding.Finding{ID: "C12", Severity: finding.Unknown, Scope: finding.Column, Object: table + "." + column,
-		Message: "column " + sqlvalue.QuoteIdent(column) + " is latin1, but its values were not read: check does not send" +
-			" a statement with its name (it has a ;, a #, -- or /* in it, or words of a SELECT that locks or writes," +
-			" such as FOR UPDATE or SLEEP())"}
-}
-
-// sendable tells whether a query that names the column passes
-// checkReadOnlyStatement, which looks into quoted names too.
-func sendable(column string) bool {
-	return checkReadOnlyStatement("SELECT "+sqlvalue.QuoteIdent(column)) == nil
 }
 
 // latin1Query reads, in one pass over the table, the key items (keys, "" for
@@ -196,8 +180,7 @@ func (s *Snapshot) latin1Query(table, keys string, targets []string, orderBy str
 
 // latin1Findings is the check C12 for the tables (base tables, sorted by name):
 // one result for each latin1 column, not a generated one, that holds a value that
-// is not ASCII. It reads each table with such a column once. A column whose name
-// cannot be sent is an unknown result, not left out silently. The Object is
+// is not ASCII. It reads each table with such a column once. The Object is
 // "table.column".
 func (s *Snapshot) latin1Findings(ctx context.Context, tables []string, opt InspectOptions) ([]finding.Finding, error) {
 	if len(tables) == 0 {
@@ -208,20 +191,15 @@ func (s *Snapshot) latin1Findings(ctx context.Context, tables []string, opt Insp
 		return nil, err
 	}
 	targets := map[string][]string{}
-	var out []finding.Finding
 	for _, t := range tables {
 		for _, c := range columns[t] {
-			switch {
-			case !strings.EqualFold(c.charset, "latin1") || c.generated:
-			case !sendable(c.name):
-				out = append(out, latin1Unsent(t, c.name))
-			default:
+			if strings.EqualFold(c.charset, "latin1") && !c.generated {
 				targets[t] = append(targets[t], c.name)
 			}
 		}
 	}
 	if len(targets) == 0 {
-		return out, nil
+		return nil, nil
 	}
 	keys, err := s.listUniqueKeys(ctx)
 	if err != nil {
@@ -238,6 +216,7 @@ func (s *Snapshot) latin1Findings(ctx context.Context, tables []string, opt Insp
 		}
 		tagged[t.Table][t.Column] = true
 	}
+	var out []finding.Finding
 	for _, t := range tables {
 		if len(targets[t]) == 0 {
 			continue

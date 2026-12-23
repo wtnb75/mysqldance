@@ -31,9 +31,7 @@ func (s *Snapshot) unassignedQuery(table string, cols []columnRow) string {
 // name): one result for each column that holds a value with bytes its character
 // set has no character for, with the number of them. It reads each table with a
 // column of such a character set once, and no other. A generated column is left
-// out, as the dump does not write it. A column that cannot be read, because a
-// statement with its name or with that of its table or database cannot be sent,
-// is an unknown result, not left out silently. No value is in a result.
+// out, as the dump does not write it. No value is in a result.
 func (s *Snapshot) unassignedFindings(ctx context.Context, tables []string, opt InspectOptions) ([]finding.Finding, error) {
 	if len(tables) == 0 {
 		return nil, nil
@@ -46,28 +44,14 @@ func (s *Snapshot) unassignedFindings(ctx context.Context, tables []string, opt 
 	for _, t := range tables {
 		var targets []columnRow
 		for _, c := range columns[t] {
-			switch {
-			case !hasUnassignedCodes(c.charset) || c.generated:
-			case !sendable(c.name):
-				out = append(out, unassignedUnsent(t, c, "its name"))
-			default:
+			if hasUnassignedCodes(c.charset) && !c.generated {
 				targets = append(targets, c)
 			}
 		}
 		if len(targets) == 0 {
 			continue
 		}
-		query := s.unassignedQuery(t, targets)
-		// The guard looks into quoted names too, so the names of the table and of
-		// the database can make it refuse the query, which would stop the whole
-		// check.
-		if checkReadOnlyStatement(query) != nil {
-			for _, c := range targets {
-				out = append(out, unassignedUnsent(t, c, "the name of its table or database"))
-			}
-			continue
-		}
-		counts, err := s.countRow(ctx, query, len(targets))
+		counts, err := s.countRow(ctx, s.unassignedQuery(t, targets), len(targets))
 		if err != nil {
 			return nil, fmt.Errorf("table %s: %w", sqlvalue.QuoteIdent(t), err)
 		}
@@ -104,14 +88,4 @@ func unassignedFinding(table string, c columnRow, n int64, opt InspectOptions) f
 		f.Recommend = []string{"--target mysql", "--replace-unmappable"}
 	}
 	return f
-}
-
-// unassignedUnsent is the result of C17 for a column that is not read, since a
-// statement with name (what of the column cannot be sent) is refused by
-// checkReadOnlyStatement.
-func unassignedUnsent(table string, c columnRow, name string) finding.Finding {
-	return finding.Finding{ID: "C17", Severity: finding.Unknown, Scope: finding.Column, Object: table + "." + c.name,
-		Message: "column " + sqlvalue.QuoteIdent(c.name) + " is " + c.charset + ", but its values were not read: check does not send" +
-			" a statement with " + name + " (it has a ;, a #, -- or /* in it, or words of a SELECT that locks or writes," +
-			" such as FOR UPDATE or SLEEP())"}
 }
