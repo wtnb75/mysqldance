@@ -29,8 +29,8 @@ import (
 // test:integration:cockroach, B-150): cockroach says so, and a test that
 // checks what is PostgreSQL's own reads the difference or skips with a reason.
 type pgEnv struct {
-	dsn       string // DSN of the database created for this test
-	cockroach bool   // the server is CockroachDB, not PostgreSQL
+	config    *pgx.ConnConfig // connects to the database created for this test
+	cockroach bool            // the server is CockroachDB, not PostgreSQL
 }
 
 // isCockroach reports whether the server behind conn is CockroachDB. Its
@@ -86,13 +86,15 @@ func newPGEnv(t *testing.T) *pgEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Connect with the config itself: its ConnString() is still admin, so it
+	// does not carry the database set here.
 	cfg.Database = name
-	return &pgEnv{dsn: cfg.ConnString(), cockroach: cockroach}
+	return &pgEnv{config: cfg, cockroach: cockroach}
 }
 
 func (p *pgEnv) connect(t *testing.T) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(context.Background(), p.dsn)
+	conn, err := pgx.ConnectConfig(context.Background(), p.config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +112,7 @@ func (p *pgEnv) restore(t *testing.T, dir string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn, err := pgx.Connect(context.Background(), p.dsn)
+		conn, err := pgx.ConnectConfig(context.Background(), p.config)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,6 +121,33 @@ func (p *pgEnv) restore(t *testing.T, dir string) {
 		_ = conn.Close(context.Background())
 		if err != nil {
 			t.Fatalf("PostgreSQL rejected %s: %v", name, err)
+		}
+	}
+}
+
+// connect and restore reach the database newPGEnv created, not the one named in
+// MYSQLDANCE_TEST_PG_DSN: a shared database would keep the schemas one test (or
+// an earlier run) restored, and the next restore would collide with them.
+func TestPostgresEnvUsesItsOwnDatabase(t *testing.T) {
+	pg := newPGEnv(t)
+	dir := t.TempDir()
+	script := "CREATE TABLE public.restored_in AS SELECT current_database()::text AS db;\n"
+	if err := os.WriteFile(filepath.Join(dir, "restored_in.sql"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pg.restore(t, dir)
+	conn := pg.connect(t)
+
+	for _, c := range []struct{ name, query string }{
+		{"connect", "SELECT current_database()::text"},
+		{"restore", "SELECT db FROM public.restored_in"},
+	} {
+		var got string
+		if err := conn.QueryRow(context.Background(), c.query).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != pg.config.Database {
+			t.Errorf("%s reaches database %q, want %q", c.name, got, pg.config.Database)
 		}
 	}
 }
