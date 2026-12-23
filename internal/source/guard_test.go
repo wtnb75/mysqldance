@@ -24,6 +24,17 @@ func TestCheckReadOnlyStatement(t *testing.T) {
 		"START TRANSACTION READ ONLY",
 		"start transaction read only",
 		"ROLLBACK",
+		// Names of the server, quoted with backticks, may hold anything.
+		"SHOW CREATE TABLE `order#1`",
+		"SHOW CREATE TABLE `d--b`.`c;d`",
+		"SHOW CREATE VIEW `d/*`.`v*/`",
+		"SHOW CREATE DATABASE `x;#`",
+		"SELECT `a``b`, `it's`, `say \"x\"`, `back\\slash` FROM `d#`.`t;`",
+		"SELECT `for update`, `sleep(x)` FROM `into outfile`",
+		"SELECT `a```, ``` -- ` FROM `t`",
+		"SHOW GRANTS FOR CURRENT_USER() USING `r#`@`%`",
+		"SELECT 'a', \"b\" FROM `t`",
+		"SELECT 'it''s' FROM `t`",
 	}
 	for _, q := range allowed {
 		if err := checkReadOnlyStatement(q); err != nil {
@@ -69,6 +80,24 @@ func TestCheckReadOnlyStatement(t *testing.T) {
 		"SET @x = 1",
 		"SET",
 		"",
+		"SELECT '`' INTO OUTFILE '/tmp/`'",
+		"SELECT `a` INTO OUTFILE '/tmp/x'",
+		"SELECT `a`INTO OUTFILE '/tmp/x'",
+		"SELECT * FROM `t` FOR UPDATE",
+		"SHOW CREATE TABLE `t`; DROP TABLE `t`",
+		"SELECT `a` -- x",
+		"SELECT `a` # x",
+		"SELECT /* ` */ 1 INTO OUTFILE '/tmp/`'",
+		"SELECT `a",
+		"SELECT `a``",
+		"SELECT 'a",
+		"SELECT \"a",
+		"SELECT 'a`'",
+		"SELECT \"a`\"",
+		"SELECT 'a\\'",
+		"SELECT '\\' INTO OUTFILE '/tmp/x'",
+		"SELECT ';'",
+		"SELECT '--'",
 	}
 	for _, q := range denied {
 		if err := checkReadOnlyStatement(q); err == nil {

@@ -241,22 +241,22 @@ func TestInspectLatin1WithASelectOnlyAccount(t *testing.T) {
 	}
 }
 
-// TestInspectLatin1ReportsAColumnNameItCannotSend checks that a column whose name
-// the read-only guard refuses is reported, and does not stop the check.
-func TestInspectLatin1ReportsAColumnNameItCannotSend(t *testing.T) {
+// TestInspectLatin1ReadsColumnsWithMarksInTheirNames checks that a column whose
+// name looks like a comment or a locking SELECT is read, and that such a name of
+// a key column is shown in the examples.
+func TestInspectLatin1ReadsColumnsWithMarksInTheirNames(t *testing.T) {
 	cfg, db, conn := testDB(t)
 	mustExec(t, conn,
 		"CREATE TABLE h (`id#` int PRIMARY KEY, `a--b` varchar(10) CHARACTER SET latin1,"+
 			" s varchar(10) CHARACTER SET latin1, `for update` varchar(10) CHARACTER SET latin1) ENGINE=InnoDB",
 		"INSERT INTO h VALUES (1, 0xC3A9, 0xC3A9, 0xC3A9)")
 	got := c12(t, cfg, db, InspectOptions{})
-	for _, obj := range []string{"h.a--b", "h.for update"} {
-		if f := got[obj]; f.Severity != finding.Unknown || !strings.Contains(f.Message, "not read") {
+	for _, obj := range []string{"h.a--b", "h.s", "h.for update"} {
+		f := got[obj]
+		if f.Severity != finding.Warn || !strings.Contains(f.Message, "1 value(s)") ||
+			!strings.HasSuffix(f.Message, "; examples: key `id#`=1") {
 			t.Errorf("%s: %+v", obj, f)
 		}
-	}
-	if f := got["h.s"]; f.Severity != finding.Warn || strings.Contains(f.Message, "example") {
-		t.Errorf("h.s is counted, without the key: %+v", f)
 	}
 	if len(got) != 3 {
 		t.Errorf("%+v", got)

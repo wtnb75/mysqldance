@@ -12,17 +12,27 @@ import (
 
 // checkReadOnlyStatement fails unless q is one of the statements that
 // mysqldance check may send (design document, section 13.6): SELECT, SHOW, SET
-// of a session variable, START TRANSACTION READ ONLY and ROLLBACK. It looks at
-// the first words only, so it is a guard against a statement that check was
-// never meant to send, not a SQL parser: no statement of check holds a
-// semicolon or a comment (anywhere in it), so any of them is refused, and so are
-// the forms of SELECT and SET that change the server or take a lock.
+// of a session variable, START TRANSACTION READ ONLY and ROLLBACK. The kind of
+// a statement is told by its first words, and it is a guard against a statement
+// that check was never meant to send, not a SQL parser: no statement of check
+// holds a semicolon or a comment, so any of them is refused, and so are the
+// forms of SELECT and SET that change the server or take a lock. In a SELECT or
+// SHOW, what is inside a backtick-quoted identifier is not looked at, since the
+// names of the server may hold anything (see emptyIdentifiers); string literals
+// are.
 func checkReadOnlyStatement(q string) error {
 	s := strings.TrimSpace(q)
+	words := strings.Fields(strings.ToUpper(s))
+	if len(words) > 0 && (words[0] == "SELECT" || words[0] == "SHOW") {
+		var readable bool
+		if s, readable = emptyIdentifiers(s); !readable {
+			return fmt.Errorf("check is read-only: refusing the statement %q", q)
+		}
+		words = strings.Fields(strings.ToUpper(s))
+	}
 	if s == "" || strings.ContainsAny(s, ";#") || strings.Contains(s, "/*") || strings.Contains(s, "--") {
 		return fmt.Errorf("check is read-only: refusing the statement %q", q)
 	}
-	words := strings.Fields(strings.ToUpper(s))
 	joined := " " + strings.Join(words, " ") + " "
 	ok := false
 	switch words[0] {
@@ -46,10 +56,48 @@ func checkReadOnlyStatement(q string) error {
 	return nil
 }
 
+// emptyIdentifiers returns q with each backtick-quoted identifier emptied to a
+// pair of backticks, which is no word and keeps its neighbors apart. It is false
+// when a quote is not closed, or when a string literal holds a backslash (where
+// such a string ends depends on sql_mode) or a backtick (no statement of check
+// has one there). Strings are otherwise kept as they are.
+func emptyIdentifiers(q string) (string, bool) {
+	var b strings.Builder
+	var quote byte // 0 outside quotes
+	for i := 0; i < len(q); i++ {
+		c := q[i]
+		switch quote {
+		case 0:
+			if c == '`' || c == '\'' || c == '"' {
+				quote = c
+			}
+		case '`':
+			if c != '`' {
+				continue
+			}
+			if i+1 < len(q) && q[i+1] == '`' {
+				i++
+				continue
+			}
+			quote = 0
+		default:
+			if c == '`' || c == '\\' {
+				return "", false
+			}
+			if c == quote {
+				quote = 0
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String(), quote == 0
+}
+
 // lockingSelect matches the parts of a SELECT that write a file on the server or
-// take a lock, in the upper-cased statement. It is a filter for the statements
-// check never sends, not a proof that any other SELECT is harmless: the server's
-// READ ONLY transaction is the other barrier.
+// take a lock, in the upper-cased statement without the names in its
+// identifiers. It is a filter for the statements check never sends, not a proof
+// that any other SELECT is harmless: the server's READ ONLY transaction is the
+// other barrier.
 var lockingSelect = regexp.MustCompile(`\bINTO\s+(OUTFILE|DUMPFILE)\b|\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|` +
 	`\b(GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS|IS_FREE_LOCK|IS_USED_LOCK|SLEEP)\s*\(`)
 
