@@ -379,8 +379,10 @@ func isTLSError(err error) bool {
 
 // connectFinding is the check C02 for err, the failure to connect with cfg, and
 // whether it is one. Old servers (MySQL 5.5.62, 5.7.21) hang up on a handshake
-// they cannot do, which arrives as io.ErrUnexpectedEOF; a proxy that hangs up
-// before the handshake looks the same, so with TLS every such EOF is a result.
+// they cannot do, which arrives as io.ErrUnexpectedEOF. Something on the path
+// that cuts a TLS record short looks the same, so with TLS every such error is a
+// result. Other hang-ups are not: before the greeting the driver reports an
+// invalid connection, and a close between TLS records is a plain io.EOF.
 func connectFinding(cfg Config, err error) (finding.Finding, bool) {
 	switch {
 	case isTLSError(err):
