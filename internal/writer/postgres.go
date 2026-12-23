@@ -267,6 +267,10 @@ func writePostgresTable(out *strings.Builder, t source.TableInfo, def source.Tab
 		written[c.Name] = true
 	}
 
+	byName := make(map[string]source.ColumnDef, len(cols))
+	for _, c := range cols {
+		byName[c.Name] = c
+	}
 	var indexes []string
 	for _, ix := range def.Indexes {
 		myName := sqlvalue.QuoteIdent(ix.Name)
@@ -294,8 +298,23 @@ func writePostgresTable(out *strings.Builder, t source.TableInfo, def source.Tab
 			warn("index %s uses a generated column and is not output", myName)
 			continue
 		}
+		using := ""
 		if slices.ContainsFunc(ix.Parts, func(p source.IndexPart) bool { return p.Prefix }) {
-			warn("index %s covers a column prefix; the whole column is indexed", myName)
+			if isPrimary {
+				warn("index %s covers a column prefix; the whole column is indexed", myName)
+			} else {
+				converted, err := postgresPrefixIndex(ix, byName)
+				if err != nil {
+					lost := ""
+					if ix.Unique {
+						lost = " (uniqueness is not enforced)"
+					}
+					warn("index %s covers a column prefix and is not output%s: %s", myName, lost, err)
+					continue
+				}
+				using, cl = converted.using, converted.keys
+				warn("index %s covers a column prefix; %s", myName, converted.became)
+			}
 		}
 		// An index name is built from two MySQL names, so MySQL's own limits do not
 		// keep it within PostgreSQL's. It is built from the table's MySQL name, not
@@ -319,9 +338,9 @@ func writePostgresTable(out *strings.Builder, t source.TableInfo, def source.Tab
 		case isPrimary:
 			lines = append(lines, "CONSTRAINT "+sqlvalue.QuotePGIdent(full)+" PRIMARY KEY ("+cl+")")
 		case ix.Unique:
-			indexes = append(indexes, "CREATE UNIQUE INDEX "+sqlvalue.QuotePGIdent(full)+" ON "+table+" ("+cl+");\n")
+			indexes = append(indexes, "CREATE UNIQUE INDEX "+sqlvalue.QuotePGIdent(full)+" ON "+table+" "+using+"("+cl+");\n")
 		default:
-			indexes = append(indexes, "CREATE INDEX "+sqlvalue.QuotePGIdent(full)+" ON "+table+" ("+cl+");\n")
+			indexes = append(indexes, "CREATE INDEX "+sqlvalue.QuotePGIdent(full)+" ON "+table+" "+using+"("+cl+");\n")
 		}
 	}
 	// The CHECK constraints are written by WriteConstraints, after the data.

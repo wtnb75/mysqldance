@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -190,6 +191,35 @@ func TestPostgresLatin1AsUTF8RoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("restored rows:\n%q\nwant\n%q", got, want)
+	}
+}
+
+// A latin1 column read as UTF-8 can hold characters of four bytes, so the size
+// of a prefix index on it is counted as for utf8mb4 (B-251).
+func TestPostgresLatin1AsUTF8PrefixIndex(t *testing.T) {
+	e := newEnv(t)
+	e.skipBeforeMySQL57(t, "index prefixes over 767 bytes")
+	pg := newPGEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE t (id INT PRIMARY KEY, body TEXT CHARACTER SET latin1, UNIQUE KEY u (body(897)))",
+		fmt.Sprintf("INSERT INTO t VALUES (1, 0x%X)", pgIncompressible(1000, prefixEmoji)),
+	)
+	dir := t.TempDir()
+	var log bytes.Buffer
+	err := Run(context.Background(), Options{Source: e.cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&log),
+		Writer: writer.NewPostgres(datafile.Options{}), Latin1AsUTF8: []string{db + ".t.body"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "is not output") {
+		t.Errorf("no warning about the index that is left out:\n%s", log.String())
+	}
+	pg.restore(t, dir)
+	got := pgCells(t, pg.connect(t), db, "SELECT length(body)::text FROM t")
+	if want := []string{`"1000"`}; !reflect.DeepEqual(got, want) {
+		t.Errorf("restored lengths = %q, want %q", got, want)
 	}
 }
 

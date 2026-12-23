@@ -87,8 +87,10 @@ type IndexPart struct {
 	// Column is empty for a functional key part.
 	Column string
 	Desc   bool
-	// Prefix is true when only a prefix of the column is indexed.
-	Prefix bool
+	// Prefix is true when only a prefix of the column is indexed. PrefixLen is
+	// its length: characters for a string column, bytes for a binary one.
+	Prefix    bool
+	PrefixLen int
 }
 
 // ForeignKey is one foreign key of a TableDef.
@@ -184,7 +186,7 @@ func (s *Snapshot) defIndexes(ctx context.Context, defs map[string]*TableDef) er
 		if !ok {
 			continue
 		}
-		part := IndexPart{Column: col.String, Desc: collation.String == "D", Prefix: sub.Valid}
+		part := IndexPart{Column: col.String, Desc: collation.String == "D", Prefix: sub.Valid, PrefixLen: int(sub.Int64)}
 		if n := len(d.Indexes); n > 0 && d.Indexes[n-1].Name == name {
 			d.Indexes[n-1].Parts = append(d.Indexes[n-1].Parts, part)
 		} else {

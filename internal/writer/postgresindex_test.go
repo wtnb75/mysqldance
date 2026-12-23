@@ -1,0 +1,204 @@
+package writer
+
+import (
+	"strings"
+	"testing"
+
+	"mysqldance/internal/source"
+	"mysqldance/internal/sqlvalue"
+)
+
+// prefixSchema is a table "t" with the columns cols and one index "k" over parts.
+func prefixSchema(unique bool, cols []source.ColumnDef, parts ...source.IndexPart) Schema {
+	info := source.TableInfo{Name: "t"}
+	for _, c := range cols {
+		info.Columns = append(info.Columns, sqlvalue.Column{Name: c.Name})
+	}
+	return Schema{
+		DB:     "d",
+		Tables: []source.TableInfo{info},
+		Defs: map[string]source.TableDef{"t": {
+			Columns: cols,
+			Indexes: []source.IndexDef{{Name: "k", Unique: unique, Kind: "BTREE", Parts: parts}},
+		}},
+	}
+}
+
+func textCol(name, typ, charset string) source.ColumnDef {
+	dataType, _, _ := strings.Cut(typ, "(")
+	return source.ColumnDef{Name: name, Type: typ, DataType: dataType, CharacterSet: charset}
+}
+
+func nullableCol(c source.ColumnDef) source.ColumnDef {
+	c.Nullable = true
+	return c
+}
+
+func prefixPart(col string, n int) source.IndexPart {
+	return source.IndexPart{Column: col, Prefix: true, PrefixLen: n}
+}
+
+func TestPostgresPrefixIndex(t *testing.T) {
+	body := textCol("body", "longtext", "utf8mb4")
+	raw := textCol("raw", "longblob", "")
+	id := source.ColumnDef{Name: "id", Type: "int", DataType: "int"}
+	a := textCol("a", "text", "ascii")
+	b := textCol("b", "text", "ascii")
+	part := func(col string) source.IndexPart { return source.IndexPart{Column: col} }
+	desc := func(p source.IndexPart) source.IndexPart { p.Desc = true; return p }
+
+	for _, tc := range []struct {
+		name   string
+		unique bool
+		cols   []source.ColumnDef
+		parts  []source.IndexPart
+		// want is the CREATE statement, or empty if the index is not output.
+		want, warn string
+	}{
+		{name: "single non-unique", cols: []source.ColumnDef{body}, parts: []source.IndexPart{prefixPart("body", 100)},
+			want: `CREATE INDEX "t__k" ON "t" USING hash ("body");`, warn: "hash index"},
+		{name: "single non-unique of any length", cols: []source.ColumnDef{raw}, parts: []source.IndexPart{prefixPart("raw", 3072)},
+			want: `CREATE INDEX "t__k" ON "t" USING hash ("raw");`, warn: "hash index"},
+		{name: "hash takes no order", cols: []source.ColumnDef{body}, parts: []source.IndexPart{desc(prefixPart("body", 100))},
+			want: `CREATE INDEX "t__k" ON "t" USING hash ("body");`, warn: "hash index"},
+		{name: "unique text", unique: true, cols: []source.ColumnDef{body}, parts: []source.IndexPart{prefixPart("body", 673)},
+			want: `CREATE UNIQUE INDEX "t__k" ON "t" (left("body", 673));`, warn: `left("body", 673)`},
+		{name: "unique text over the limit", unique: true, cols: []source.ColumnDef{body}, parts: []source.IndexPart{prefixPart("body", 674)},
+			warn: "is not output"},
+		{name: "unique bytes", unique: true, cols: []source.ColumnDef{raw}, parts: []source.IndexPart{desc(prefixPart("raw", 2692))},
+			want: `CREATE UNIQUE INDEX "t__k" ON "t" (substring("raw" FROM 1 FOR 2692) DESC);`, warn: "substring"},
+		{name: "unique bytes over the limit", unique: true, cols: []source.ColumnDef{raw}, parts: []source.IndexPart{prefixPart("raw", 2693)},
+			warn: "is not output"},
+		{name: "unique ascii at the limit", unique: true, cols: []source.ColumnDef{a}, parts: []source.IndexPart{prefixPart("a", 2692)},
+			want: `CREATE UNIQUE INDEX "t__k" ON "t" (left("a", 2692));`, warn: "left"},
+		// PostgreSQL holds UTF-8: a latin1 character can take 3 bytes there.
+		{name: "unique latin1 at the limit", unique: true, cols: []source.ColumnDef{textCol("body", "text", "latin1")},
+			parts: []source.IndexPart{prefixPart("body", 897)},
+			want:  `CREATE UNIQUE INDEX "t__k" ON "t" (left("body", 897));`, warn: "left"},
+		{name: "unique latin1 over the limit", unique: true, cols: []source.ColumnDef{textCol("body", "text", "latin1")},
+			parts: []source.IndexPart{prefixPart("body", 898)}, warn: "is not output"},
+
+		// Several columns: what each takes in the index, header and alignment
+		// included, so two text columns reach 2688 and not 2692.
+		{name: "text without a prefix", cols: []source.ColumnDef{a, b},
+			parts: []source.IndexPart{part("a"), prefixPart("b", 1)}, warn: "column `a` has no size limit"},
+		{name: "two prefixes at the limit", cols: []source.ColumnDef{a, b},
+			parts: []source.IndexPart{prefixPart("a", 1344), desc(prefixPart("b", 1344))},
+			want:  `CREATE INDEX "t__k" ON "t" (left("a", 1344), left("b", 1344) DESC);`, warn: "left"},
+		{name: "two prefixes over the limit", cols: []source.ColumnDef{a, b},
+			parts: []source.IndexPart{prefixPart("a", 1345), prefixPart("b", 1344)}, warn: "is not output"},
+		{name: "unique two prefixes over the limit", unique: true, cols: []source.ColumnDef{a, b},
+			parts: []source.IndexPart{prefixPart("a", 1345), prefixPart("b", 1344)}, warn: "uniqueness is not enforced"},
+		{name: "fixed column and prefix", unique: true, cols: []source.ColumnDef{id, body},
+			parts: []source.IndexPart{part("id"), prefixPart("body", 100)},
+			want:  `CREATE UNIQUE INDEX "t__k" ON "t" ("id", left("body", 100));`, warn: "left"},
+		{name: "varchar and prefix", cols: []source.ColumnDef{textCol("v", "varchar(500)", "utf8mb4"), a},
+			parts: []source.IndexPart{part("v"), prefixPart("a", 684)},
+			want:  `CREATE INDEX "t__k" ON "t" ("v", left("a", 684));`, warn: "left"},
+		{name: "varchar and prefix over the limit", cols: []source.ColumnDef{textCol("v", "varchar(500)", "utf8mb4"), a},
+			parts: []source.IndexPart{part("v"), prefixPart("a", 689)}, warn: "is not output"},
+		// A NULL adds a bitmap to the header of the index row.
+		{name: "nullable column", cols: []source.ColumnDef{a, nullableCol(id)},
+			parts: []source.IndexPart{prefixPart("a", 2684), part("id")},
+			want:  `CREATE INDEX "t__k" ON "t" (left("a", 2684), "id");`, warn: "left"},
+		{name: "nullable column over the limit", cols: []source.ColumnDef{a, nullableCol(id)},
+			parts: []source.IndexPart{prefixPart("a", 2685), part("id")}, warn: "is not output"},
+		{name: "enum and prefix", cols: []source.ColumnDef{textCol("e", "enum('x','y')", "utf8mb4"), a},
+			parts: []source.IndexPart{part("e"), prefixPart("a", 100)},
+			want:  `CREATE INDEX "t__k" ON "t" ("e", left("a", 100));`, warn: "left"},
+		// An enum takes its longest member, not the whole list.
+		{name: "enum of many members and prefix", unique: true,
+			cols:  []source.ColumnDef{textCol("e", "enum("+strings.Repeat("'aaaaaaaaaaaaaaaaaaaa',", 199)+"'b')", "ascii"), a},
+			parts: []source.IndexPart{part("e"), prefixPart("a", 2000)},
+			want:  `CREATE UNIQUE INDEX "t__k" ON "t" ("e", left("a", 2000));`, warn: "left"},
+		{name: "blob without a prefix", cols: []source.ColumnDef{raw, a},
+			parts: []source.IndexPart{part("raw"), prefixPart("a", 1)}, warn: "column `raw` has no size limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warns := writeSchemaText(t, prefixSchema(tc.unique, tc.cols, tc.parts...))
+			switch {
+			case tc.want == "" && strings.Contains(got, "INDEX"):
+				t.Errorf("the index is output:\n%s", got)
+			case tc.want != "" && !strings.Contains(got, tc.want+"\n"):
+				t.Errorf("no %q in:\n%s", tc.want, got)
+			}
+			if !containsAny(warns, "index `k` covers a column prefix") || !containsAny(warns, tc.warn) {
+				t.Errorf("warnings = %q, want one with %q", warns, tc.warn)
+			}
+		})
+	}
+}
+
+// A primary key prefix and an index without a prefix are written as before.
+func TestPostgresPrefixLeavesOtherIndexes(t *testing.T) {
+	body := textCol("body", "longtext", "utf8mb4")
+	s := prefixSchema(false, []source.ColumnDef{body}, source.IndexPart{Column: "body"})
+	d := s.Defs["t"]
+	d.Indexes = append([]source.IndexDef{{Name: "PRIMARY", Unique: true, Kind: "BTREE",
+		Parts: []source.IndexPart{prefixPart("body", 100)}}}, d.Indexes...)
+	s.Defs["t"] = d
+	got, warns := writeSchemaText(t, s)
+	for _, want := range []string{`CONSTRAINT "t__PRIMARY" PRIMARY KEY ("body")`, `CREATE INDEX "t__k" ON "t" ("body");`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+	if !containsAny(warns, "index `PRIMARY` covers a column prefix; the whole column is indexed") {
+		t.Errorf("warnings = %q", warns)
+	}
+}
+
+// An index that is not output does not take its name.
+func TestPostgresDroppedPrefixIndexTakesNoName(t *testing.T) {
+	long := strings.Repeat("i", 70)
+	s := prefixSchema(true, []source.ColumnDef{textCol("body", "longtext", "utf8mb4")}, prefixPart("body", 700))
+	s.Defs["t"].Indexes[0].Name = long
+	_, warns := writeSchemaText(t, s)
+	if containsAny(warns, "is named") {
+		t.Errorf("a name is reported for an index that is not output: %q", warns)
+	}
+}
+
+// The bound of a column that has no prefix, by the PostgreSQL type it becomes.
+func TestPostgresIndexValueSize(t *testing.T) {
+	for _, tc := range []struct {
+		typ, dataType, charset string
+		want                   int
+		unbounded              bool
+	}{
+		{typ: "tinyint(1)", dataType: "tinyint", want: 4},
+		{typ: "int", dataType: "int", want: 4},
+		{typ: "int unsigned", dataType: "int", want: 12},
+		{typ: "bigint", dataType: "bigint", want: 12},
+		{typ: "bigint unsigned", dataType: "bigint", want: 20},
+		{typ: "decimal(65,30)", dataType: "decimal", want: 44},
+		{typ: "double", dataType: "double", want: 12},
+		{typ: "date", dataType: "date", want: 4},
+		{typ: "datetime(6)", dataType: "datetime", want: 12},
+		{typ: "timestamp", dataType: "timestamp", want: 12},
+		{typ: "time(3)", dataType: "time", want: 20},
+		{typ: "bit(64)", dataType: "bit", want: 16},
+		{typ: "char(10)", dataType: "char", charset: "utf8mb4", want: 44},
+		{typ: "char(0)", dataType: "char", charset: "utf8mb4", want: 4},
+		{typ: "varbinary(100)", dataType: "varbinary", want: 104},
+		{typ: "set('a','b')", dataType: "set", want: 16},
+		// The longest member, in characters of the column's character set.
+		{typ: "enum('a','bbbbbbbb')", dataType: "enum", charset: "utf8mb4", want: 36},
+		{typ: "enum('','x')", dataType: "enum", charset: "ascii", want: 8},
+		// A quote is doubled and a comma can be part of a member: not split there.
+		{typ: "enum('aaaa'',''bbbb','c')", dataType: "enum", charset: "ascii", want: 20},
+		{typ: "text", dataType: "text", unbounded: true},
+		{typ: "blob", dataType: "blob", unbounded: true},
+		{typ: "json", dataType: "json", unbounded: true},
+	} {
+		c := source.ColumnDef{Name: "c", Type: tc.typ, DataType: tc.dataType, CharacterSet: tc.charset}
+		typ, _, err := pgColumnType(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, bounded := pgIndexValueSize(c, typ, source.IndexPart{Column: "c"})
+		if bounded == tc.unbounded || got != tc.want {
+			t.Errorf("%s: size = %d, bounded = %v; want %d, %v", tc.typ, got, bounded, tc.want, !tc.unbounded)
+		}
+	}
+}

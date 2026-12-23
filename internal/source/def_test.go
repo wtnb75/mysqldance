@@ -111,7 +111,7 @@ func TestDefs(t *testing.T) {
 		t.Errorf("PRIMARY = %+v", ix)
 	}
 	ix := idx["idx_note"]
-	if ix.Unique || len(ix.Parts) != 2 || ix.Parts[0].Column != "note" || !ix.Parts[0].Prefix ||
+	if ix.Unique || len(ix.Parts) != 2 || ix.Parts[0].Column != "note" || !ix.Parts[0].Prefix || ix.Parts[0].PrefixLen != 10 ||
 		ix.Parts[1].Column != "created" || ix.Parts[1].Desc == mysql57 {
 		t.Errorf("idx_note = %+v", ix)
 	}
