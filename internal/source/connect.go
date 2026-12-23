@@ -98,6 +98,9 @@ type Config struct {
 	// take the lock and start the snapshots (Debug). Nil discards them. It never
 	// gets the password.
 	Log *slog.Logger
+	// tlsWarned is set where the warning about a changed TLS setting was
+	// already logged for this run.
+	tlsWarned bool
 }
 
 // MaxJobs is the largest Config.Jobs: each job is a server connection.
@@ -759,9 +762,9 @@ func driverConfig(cfg Config) (*mysql.Config, *slog.Logger, error) {
 	if mc.TLS, mc.AllowFallbackToPlaintext, err = tlsConfig(cfg, host); err != nil {
 		return nil, nil, err
 	}
-	// Open and Inspect build the configuration once. C11 of check builds it again
-	// for each database (OpenCheckSnapshot), so this is logged again there.
-	if cfg.tlsChanged() {
+	// Open and Inspect build the configuration once, so this is logged once. C11
+	// of check builds it again for each database and sets tlsWarned.
+	if cfg.tlsChanged() && !cfg.tlsWarned {
 		lg.Warn(tlsChangedWarning)
 	}
 	// Interpolate parameters client-side so no statement is ever prepared:

@@ -80,7 +80,7 @@ func TestExitCode(t *testing.T) {
 func TestParseFailOn(t *testing.T) {
 	for in, want := range map[string]finding.Severity{"error": finding.Error, "warn": finding.Warn} {
 		got, err := ParseFailOn(in)
-		if err != nil || !reflect.DeepEqual(got, want) {
+		if err != nil || got != want {
 			t.Errorf("ParseFailOn(%q) = %v, %v", in, got, err)
 		}
 	}

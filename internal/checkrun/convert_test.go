@@ -16,7 +16,7 @@ import (
 	"mysqldance/internal/writer"
 )
 
-// fakeReader is a database as convertDatabase reads it.
+// fakeReader is a database as conversion.database reads it.
 type fakeReader struct {
 	tables   []source.TableInfo
 	defs     map[string]source.TableDef

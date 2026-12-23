@@ -122,7 +122,7 @@ func (c *conversion) unreadable(ctx context.Context, scope finding.Scope, object
 		return err
 	}
 	c.out = append(c.out, finding.Finding{ID: "C11", Severity: finding.Unknown, Scope: scope, Object: object,
-		Message: fmt.Sprintf("%s could not be read, so they were not checked for --target %s: %v", what, c.target, err)})
+		Message: fmt.Sprintf("not checked for --target %s, since %s could not be read: %v", c.target, what, err)})
 	return nil
 }
 

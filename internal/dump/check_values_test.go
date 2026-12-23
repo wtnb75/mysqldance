@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"slices"
@@ -68,6 +69,11 @@ func TestCheckValuesAgreeWithThePostgresDump(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			// The case must really fail, or the agreement below proves nothing.
+			wantFail := tt.column != "" || tt.other != ""
+			if (dumpErr != nil) != wantFail {
+				t.Errorf("the dump returned %v, want an error: %v", dumpErr, wantFail)
+			}
 			var errs []finding.Finding
 			for _, f := range fs {
 				if f.Severity == finding.Error {
@@ -79,16 +85,19 @@ func TestCheckValuesAgreeWithThePostgresDump(t *testing.T) {
 					}
 				}
 			}
-			if (dumpErr == nil) != (len(errs) == 0) {
-				t.Errorf("the dump returned %v but check has the errors %+v", dumpErr, errs)
-			}
+			reported := false
 			for _, f := range errs {
 				switch {
 				case tt.column != "" && f.ID == "C11" && f.Object == db+".t."+tt.column:
-				case tt.other != "" && f.ID == tt.other:
+					reported = true
+				case tt.other != "" && f.ID == tt.other && f.Object == db+".t.d":
+					reported = true
 				default:
 					t.Errorf("unexpected error %+v", f)
 				}
+			}
+			if reported != wantFail {
+				t.Errorf("check reported the expected error: %v, want %v (errors %+v)", reported, wantFail, errs)
 			}
 			reads := 0
 			for _, q := range sent {
@@ -212,5 +221,24 @@ func TestCheckValuesOfADatabaseTheAccountCannotUse(t *testing.T) {
 	}
 	if !slices.ContainsFunc(fs, func(f finding.Finding) bool { return f.ID == "C11" && f.Severity == finding.Unknown }) {
 		t.Errorf("no unknown result of C11: %+v", fs)
+	}
+}
+
+// C11 opens a session for each database, and must not repeat the warnings about
+// the connection that the first session of check has given.
+func TestCheckValuesLogsAConnectionWarningOnce(t *testing.T) {
+	e := newEnv(t)
+	first, second := uniqueName(t), uniqueName(t)
+	e.createDB(t, first)
+	e.createDB(t, second)
+	cfg := e.cfg
+	cfg.TLSLegacyCiphers = true
+	var log bytes.Buffer
+	if _, err := checkrun.Run(context.Background(), checkrun.Options{Source: cfg, DBs: []string{first, second},
+		Target: source.TargetPostgres, Log: slog.New(slog.NewTextHandler(&log, nil))}); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(log.String(), "forward secrecy"); n != 1 {
+		t.Errorf("the TLS warning was logged %d times:\n%s", n, log.String())
 	}
 }

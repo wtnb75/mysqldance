@@ -167,7 +167,7 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 		fs = append(fs, zf)
 	}
 	if opt.NoScan {
-		fs = append(fs, noScanFinding())
+		fs = append(fs, noScanFinding(opt))
 	}
 	return fs, nil
 }
@@ -190,8 +190,11 @@ func startReadOnly(ctx context.Context, conn *sql.Conn, lg *slog.Logger) error {
 // the dump has it after USE (SHOW CREATE VIEW then leaves names of db
 // unqualified): guarded, with the settings of the dump and in a read-only
 // transaction. No lock is taken. The caller calls done when it has read what it
-// needs; sent is as InspectOptions.Sent. db must exist.
+// needs; sent is as InspectOptions.Sent. db must exist. It is called after
+// InspectWith for the same cfg, so the warnings about the connection that
+// InspectWith gave are not logged again.
 func OpenCheckSnapshot(ctx context.Context, cfg Config, db string, sent func(string)) (s *Snapshot, done func(), err error) {
+	cfg.tlsWarned = true
 	mc, lg, err := driverConfig(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -227,7 +230,8 @@ func OpenCheckSnapshot(ctx context.Context, cfg Config, db string, sent func(str
 		err = pinSession(ctx, conn, s.dialect)
 	}
 	if err == nil {
-		err = startReadOnly(ctx, conn, lg)
+		// Its warning, for a server without the statement, is InspectWith's.
+		err = startReadOnly(ctx, conn, slog.New(slog.DiscardHandler))
 	}
 	if err != nil {
 		done()

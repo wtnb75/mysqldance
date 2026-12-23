@@ -66,9 +66,17 @@ func TestZeroDateSettingFinding(t *testing.T) {
 }
 
 func TestNoScanFindingIsOneInfo(t *testing.T) {
-	f := noScanFinding()
+	f := noScanFinding(InspectOptions{NoScan: true})
 	if f.ID != "C09" || f.Severity != finding.Info || f.Scope != finding.Server || !strings.Contains(f.Message, "--no-scan") {
 		t.Errorf("%+v", f)
+	}
+	// C11 reads the rows with --target postgres only, so only there does
+	// --no-scan leave something of it out.
+	for target, want := range map[string]bool{"": false, TargetSQLite: false, TargetPostgres: true} {
+		m := noScanFinding(InspectOptions{Target: target, NoScan: true}).Message
+		if strings.Contains(m, "C11") != want {
+			t.Errorf("target %q: %s", target, m)
+		}
 	}
 }
 

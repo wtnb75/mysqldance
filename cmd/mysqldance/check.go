@@ -140,7 +140,8 @@ password of --defaults-file.
       --no-scan              do not read the rows of the tables (C09 counts the
                              zero dates in them, C11 the values, C12 the latin1
                              values, C17 the codes without a character); the
-                             checks of the structure run, and one info says what was left out
+                             checks of the structure run, and one info says what
+                             was left out
       --format FORMAT        table or json (one JSON object per line: id,
                              severity, scope, object, message, recommend);
                              default table
