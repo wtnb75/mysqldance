@@ -210,7 +210,7 @@ func (c tlsHintConnector) Connect(ctx context.Context) (driver.Conn, error) {
 }
 
 // tlsHintError is a handshake failure with tlsHint. Its type tells
-// tlsFailureFinding the hint is already there.
+// tlsFailureFinding and hangUpFinding the hint is already there.
 type tlsHintError struct{ err error }
 
 func (e *tlsHintError) Error() string { return fmt.Sprintf("%v (%s)", e.err, tlsHint) }

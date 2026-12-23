@@ -498,7 +498,8 @@ tasks:
   # test:integration: run it when internal/source/tls.go or the TLS flags
   # change. MySQL 5.5.62, 5.7.21 and 5.7.44 get a throwaway certificate
   # (scripts/tls-test-certs.sh, needs OpenSSL 3), and TestOldServerTLS dumps each
-  # over TLS with --ssl-mode required and verify-ca, without GODEBUG.
+  # over TLS with --ssl-mode required and verify-ca, without GODEBUG;
+  # TestCheckOldServerTLS runs check with the defaults, which gives C02.
   test:integration:tls:
     desc: Dump MySQL 5.5.62, 5.7.21 and 5.7.44 over TLS with the legacy TLS options (Docker, openssl)
     cmds:
@@ -547,7 +548,7 @@ tasks:
         env -u GODEBUG MYSQLDANCE_TEST_DSN='root:root@tcp({{.HOST}}:{{.PORT}})/' \
           MYSQLDANCE_TEST_TLS_CA="$certs/server/ca.pem" MYSQLDANCE_TEST_TLS_OTHER_CA="$certs/other/ca.pem" \
           MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.MIN}}' MYSQLDANCE_TEST_TLS_VERSION='{{.NEGOTIATED}}' \
-          go test -count=1 -v -run '^TestOldServerTLS$' ./internal/dump/
+          go test -count=1 -v -run '^(TestOldServerTLS|TestCheckOldServerTLS)$' ./internal/dump/ ./cmd/mysqldance/
 
   # TiDB is not part of test:integration: run it when the dialect, the session
   # settings or the catalog queries change. Only v8.5.7 is checked (the tag is
