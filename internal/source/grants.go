@@ -240,6 +240,23 @@ func (g grantSet) covers(db string, privs ...string) bool {
 	return false
 }
 
+// coversGlobal reports whether the account holds one of privs through a grant on
+// *.*, which is the only way to hold a global privilege such as RELOAD: a grant
+// on a database pattern (even `%`) never carries it, so covers is not used.
+func (g grantSet) coversGlobal(privs ...string) bool {
+	for _, gr := range g {
+		if gr.db != "*" {
+			continue
+		}
+		for _, have := range gr.privs {
+			if have == allPrivileges || slices.Contains(privs, have) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // matchDBPattern reports whether name matches a database name of a grant: _ is
 // any one character and % any run, and a backslash makes either one literal.
 // The comparison is case-sensitive on purpose: folding the case would pass a

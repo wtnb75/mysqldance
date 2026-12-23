@@ -99,9 +99,10 @@ func TestParseCheckRefusals(t *testing.T) {
 		{"--fail-on", "info", "shop"},        // only error and warn
 		{"--ssl-ca", "ca.pem", "shop"},       // a CA needs a mode that checks it
 		{"-P", "0", "shop"},                  // port out of range
-		{"--no-lock", "shop"},                // belongs to the checks that come later
-		{"--exclude-table", "a.b", "shop"},   // the same
-		{"--jobs", "2", "shop"},              // the same
+		{"--exclude-table", "a.b", "shop"},   // belongs to the checks that come later
+		{"--jobs", "0", "shop"},              // below the range of the dump
+		{"--jobs", "65", "shop"},             // above it
+		{"--jobs", "2", "--no-lock", "shop"}, // cannot be combined
 		{"--target", "oracle", "shop"},       // unknown target
 		{"--target", "", "shop"},             // empty target
 		{"--log-level", "loud", "shop"},      // unknown level
@@ -109,6 +110,46 @@ func TestParseCheckRefusals(t *testing.T) {
 	} {
 		if _, err := parseCheck(args, noEnv, io.Discard); err == nil {
 			t.Errorf("parseCheck(%v) must fail", args)
+		}
+	}
+}
+
+func TestParseCheckJobsAndNoLock(t *testing.T) {
+	got, err := parseCheck([]string{"shop"}, noEnv, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source.Jobs != 1 || got.Source.NoLock {
+		t.Errorf("defaults: jobs %d, no-lock %v", got.Source.Jobs, got.Source.NoLock)
+	}
+	for _, args := range [][]string{{"--jobs", "4", "shop"}, {"-j", "4", "shop"}, {"shop", "--jobs=4"}} {
+		got, err := parseCheck(args, noEnv, io.Discard)
+		if err != nil || got.Source.Jobs != 4 {
+			t.Errorf("parseCheck(%v): jobs %d, %v", args, got.Source.Jobs, err)
+		}
+	}
+	got, err = parseCheck([]string{"--no-lock", "--jobs", "1", "shop"}, noEnv, io.Discard)
+	if err != nil || !got.Source.NoLock || got.Source.Jobs != 1 {
+		t.Errorf("--no-lock --jobs 1: %+v, %v", got.Source, err)
+	}
+}
+
+// The usage errors of --jobs and --no-lock are those of the dump, with exit 2.
+func TestCheckJobsUsageErrorsAreThoseOfTheDump(t *testing.T) {
+	for _, args := range [][]string{
+		{"--jobs", "0"},
+		{"--jobs", "65"},
+		{"--jobs", "2", "--no-lock"},
+	} {
+		var checkOut, checkErr, dumpErr bytes.Buffer
+		if got := runCheck(append(args, "shop"), noEnv, &checkOut, &checkErr); got != checkCannotRun {
+			t.Errorf("%v: exit %d, want %d", args, got, checkCannotRun)
+		}
+		run(append(args, "-o", t.TempDir(), "shop"), noEnv, io.Discard, &dumpErr)
+		first, _, _ := strings.Cut(dumpErr.String(), "\n")
+		_, msg, _ := strings.Cut(first, ": ")
+		if !strings.HasPrefix(msg, "--jobs") || !strings.Contains(checkErr.String(), "mysqldance check: "+msg+"\n") {
+			t.Errorf("%v: check wrote %q, the dump %q", args, checkErr.String(), first)
 		}
 	}
 }
@@ -157,7 +198,7 @@ func TestRunCheckExitCodes(t *testing.T) {
 		{"help", []string{"--help"}, 0},
 		{"usage error", []string{}, 2},
 		{"bad format", []string{"--format", "xml", "shop"}, 2},
-		{"unknown flag", []string{"--jobs", "2", "shop"}, 2},
+		{"unknown flag", []string{"--exclude-table", "a.b", "shop"}, 2},
 		{"cannot connect", []string{"--socket", filepath.Join(t.TempDir(), "no.sock"), "shop"}, 2},
 	} {
 		var out, errOut bytes.Buffer

@@ -84,10 +84,10 @@ func TestNonInnoDBFindingsReturnsAll(t *testing.T) {
 
 func TestLockFindingsNotForTiDB(t *testing.T) {
 	engines := []engineRow{{schema: "d1", table: "m", engine: "MyISAM"}}
-	if fs := lockFindings(dialect{noGlobalLock: true}, engines); len(fs) != 0 {
+	if fs := lockFindings(dialect{noGlobalLock: true}, false, engines); len(fs) != 0 {
 		t.Errorf("no-global-lock dialect: got %+v, want none", fs)
 	}
-	fs := lockFindings(dialect{}, engines)
+	fs := lockFindings(dialect{}, false, engines)
 	if len(fs) != 1 || fs[0].ID != "C06" {
 		t.Errorf("got %+v, want one C06", fs)
 	}

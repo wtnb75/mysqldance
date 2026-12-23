@@ -299,6 +299,13 @@ func (l *stringList) Set(v string) error {
 	return nil
 }
 
+// The usage errors of --jobs, which check gives in the same words.
+const (
+	jobsRangeUsage  = "--jobs must be between 1 and %d"
+	jobsNoLockUsage = "--jobs above 1 cannot be combined with --no-lock: the lock is what makes " +
+		"the connections show the same point in time"
+)
+
 // parseArgs parses the command line into dump options without connecting.
 func parseArgs(args []string, getenv func(string) string) (dump.Options, error) {
 	return parseArgsTo(args, getenv, io.Discard)
@@ -718,7 +725,7 @@ rule of a column). They count only as the first argument.
 	case port <= 0 || port > 65535:
 		return usage("--port must be between 1 and 65535")
 	case jobs < 1 || jobs > source.MaxJobs:
-		return usage("--jobs must be between 1 and %d", source.MaxJobs)
+		return usage(jobsRangeUsage, source.MaxJobs)
 	case lockTimeout < 0:
 		return usage("--lock-timeout must not be negative")
 	case connectTimeout < 0:
@@ -732,8 +739,7 @@ rule of a column). They count only as the first argument.
 			progressAuto, progressBar, progressLog, progressNone, progressMode)
 	case jobs > 1 && noLock:
 		// Without the lock the snapshots of the connections cannot be aligned.
-		return usage("--jobs above 1 cannot be combined with --no-lock: the lock is what makes " +
-			"the connections show the same point in time")
+		return usage(jobsNoLockUsage)
 	}
 	// A directory is never replaced by an archive, nor a file by a directory.
 	if err := dump.CheckOutput(output, archive == archiveTar); err != nil {

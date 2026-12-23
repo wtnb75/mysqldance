@@ -137,7 +137,8 @@ func TestInspectHealthyDatabaseHasNoErrorOrWarn(t *testing.T) {
 		cfg  Config
 	}{
 		{"root", cfg},
-		{"limited", catalogAccount(t, cfg, db, conn, "SELECT, SHOW VIEW, TRIGGER ON {db}.*")},
+		// RELOAD: the MyISAM table makes a dump take the global read lock (C03).
+		{"limited", catalogAccount(t, cfg, db, conn, "SELECT, SHOW VIEW, TRIGGER ON {db}.*", "RELOAD ON *.*")},
 	} {
 		t.Run(who.name, func(t *testing.T) {
 			fs, err := Inspect(context.Background(), who.cfg, []string{db})
