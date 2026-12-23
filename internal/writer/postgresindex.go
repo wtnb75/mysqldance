@@ -1,0 +1,130 @@
+package writer
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"mysqldance/internal/source"
+	"mysqldance/internal/sqlvalue"
+)
+
+// A btree index row of PostgreSQL (8 kB pages) takes at most pgMaxIndexRow
+// bytes: a header, which grows when one of the values is NULL, and each value
+// with its own header and alignment.
+const (
+	pgMaxIndexRow       = 2704
+	pgIndexHeader       = 8
+	pgIndexHeaderOfNull = 16
+)
+
+// pgPrefixIndex is how an index over a column prefix is created: the access
+// method ("" for btree, else "USING hash "), the key list, and what the warning
+// says it became.
+type pgPrefixIndex struct {
+	using, keys, became string
+}
+
+// postgresPrefixIndex converts a secondary index that has a prefix key part. A
+// btree over the whole column would stop the restore on a long value, so a
+// single non-unique column becomes a hash index, and any other index one over
+// expressions of the prefixes, if its rows are certain to fit. The error says
+// why the index cannot be output. cols holds every column of ix by name.
+func postgresPrefixIndex(ix source.IndexDef, cols map[string]source.ColumnDef) (pgPrefixIndex, error) {
+	if len(ix.Parts) == 1 && !ix.Unique {
+		// A hash index has no size limit, and no order either.
+		return pgPrefixIndex{
+			using:  "USING hash ",
+			keys:   pgQuote(ix.Parts[0].Column),
+			became: "it is a hash index on the whole column, which serves equality but not ranges or ORDER BY",
+		}, nil
+	}
+	keys := make([]string, len(ix.Parts))
+	sum, smallestNullable := 0, 0
+	for i, p := range ix.Parts {
+		c := cols[p.Column]
+		typ, _, err := pgColumnType(c)
+		if err != nil {
+			return pgPrefixIndex{}, err
+		}
+		keys[i] = pgQuote(p.Column)
+		size, bounded := pgIndexValueSize(c, typ, p)
+		if !bounded {
+			return pgPrefixIndex{}, fmt.Errorf("column %s has no size limit", sqlvalue.QuoteIdent(p.Column))
+		}
+		if p.Prefix {
+			if typ == "bytea" {
+				keys[i] = "substring(" + keys[i] + " FROM 1 FOR " + strconv.Itoa(p.PrefixLen) + ")"
+			} else {
+				keys[i] = "left(" + keys[i] + ", " + strconv.Itoa(p.PrefixLen) + ")"
+			}
+		}
+		if p.Desc {
+			keys[i] += " DESC"
+		}
+		sum += size
+		if c.Nullable && (smallestNullable == 0 || size < smallestNullable) {
+			smallestNullable = size
+		}
+	}
+	if pgIndexHeader+sum > pgMaxIndexRow ||
+		smallestNullable > 0 && pgIndexHeaderOfNull+sum-smallestNullable > pgMaxIndexRow {
+		return pgPrefixIndex{}, fmt.Errorf("its key can be longer than PostgreSQL's btree takes")
+	}
+	list := strings.Join(keys, ", ")
+	return pgPrefixIndex{keys: list, became: "it is created on " + list + ", which a query on the whole of a prefixed column cannot use for that column"}, nil
+}
+
+// pgIndexValueSize returns the most bytes the key part p of column c (of the
+// PostgreSQL type typ) takes in a btree index row, or false if it has no limit.
+func pgIndexValueSize(c source.ColumnDef, typ string, p source.IndexPart) (int, bool) {
+	// A variable-length value has a header of up to 4 bytes and is aligned to 4.
+	variable := func(n int) (int, bool) { return (4 + n + 3) / 4 * 4, true }
+	if p.Prefix {
+		if typ == "bytea" {
+			return variable(p.PrefixLen)
+		}
+		return variable(p.PrefixLen * utf8Width(c.CharacterSet))
+	}
+	// declared is the n of "varchar(n)" or "binary(n)".
+	declared, _ := strconv.Atoi(pgPrecision(c.Type))
+	switch c.DataType {
+	case "char", "varchar":
+		return variable(declared * utf8Width(c.CharacterSet))
+	case "binary", "varbinary":
+		return variable(declared)
+	case "enum", "set":
+		// The type lists every member, so no value is longer than it.
+		return variable(len(c.Type))
+	case "bit":
+		return variable(4 + (declared+7)/8)
+	}
+	switch name, _, _ := strings.Cut(typ, "("); name {
+	case "boolean", "smallint", "integer", "real", "date":
+		return 4, true
+	case "bigint", "double precision", "timestamp", "timestamptz":
+		return 12, true // 8 bytes, after up to 4 of alignment
+	case "interval":
+		return 20, true
+	case "numeric": // DECIMAL, and BIGINT UNSIGNED
+		// Two bytes for every four digits, rounded up on both sides of the point.
+		precision, _ := strconv.Atoi(parenPair.FindStringSubmatch(typ)[1])
+		return variable(2 + 2*(precision/4+2))
+	}
+	return 0, false
+}
+
+// utf8Width is the most bytes one character of the MySQL character set takes in
+// UTF-8, which is what PostgreSQL holds.
+func utf8Width(charset string) int {
+	switch charset {
+	case "ascii":
+		return 1
+	case "armscii8", "big5", "cp1250", "cp1251", "cp1256", "cp1257", "cp850", "cp852", "cp866", "cp932",
+		"dec8", "eucjpms", "euckr", "gb2312", "gbk", "geostd8", "greek", "hebrew", "hp8", "keybcs2",
+		"koi8r", "koi8u", "latin1", "latin2", "latin5", "latin7", "macce", "macroman", "sjis", "swe7",
+		"tis620", "ucs2", "ujis", "utf8", "utf8mb3":
+		return 3
+	}
+	return 4
+}

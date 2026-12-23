@@ -85,7 +85,7 @@ func relationalSchema() Schema {
 					{Name: "PRIMARY", Unique: true, Kind: "BTREE", Parts: []source.IndexPart{{Column: "id"}}},
 					{Name: "ft_note", Kind: "FULLTEXT", Parts: []source.IndexPart{{Column: "note"}}},
 					{Name: "fn", Kind: "BTREE", Parts: []source.IndexPart{{}}},
-					{Name: "idx_note", Kind: "BTREE", Parts: []source.IndexPart{{Column: "note", Prefix: true}, {Column: "created", Desc: true}}},
+					{Name: "idx_note", Kind: "BTREE", Parts: []source.IndexPart{{Column: "note", Prefix: true, PrefixLen: 10}, {Column: "created", Desc: true}}},
 				},
 				ForeignKeys: []source.ForeignKey{
 					{Name: "fk_parent", Columns: []string{"parent_id", "code"}, RefSchema: "d", RefTable: "parent",
