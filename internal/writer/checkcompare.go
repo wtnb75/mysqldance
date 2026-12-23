@@ -1,6 +1,7 @@
 package writer
 
 import (
+	"slices"
 	"strings"
 
 	"mysqldance/internal/source"
@@ -114,21 +115,71 @@ func isNumberOperand(own, other sigToks, cols map[string]source.ColumnDef) bool 
 			return true
 		}
 	}
+	return isNumberValue(other, cols)
+}
+
+// isNumberValue reports whether the value of the operand may be a number. A
+// number that only selects or cuts a string does not make it one.
+func isNumberValue(operand sigToks, cols map[string]source.ColumnDef) bool {
 	// A condition is the number 1 or 0.
-	if isCondition(other) {
+	if isCondition(operand) {
 		return true
 	}
-	for _, t := range other {
+	if branches, ok := stringBranches(operand, cols); ok {
+		return slices.ContainsFunc(branches, func(b sigToks) bool { return isNumberValue(b, cols) })
+	}
+	for _, t := range operand {
 		if t.kind == tokNumber {
 			return true
 		}
 	}
-	for _, col := range operandColumns(other, cols) {
+	for _, col := range operandColumns(operand, cols) {
 		if numberTypes[col.DataType] {
 			return true
 		}
 	}
 	return false
+}
+
+// stringFuncs return a string whatever their arguments are.
+var stringFuncs = setOf("concat", "lower", "replace", "substr", "substring", "trim", "upper")
+
+// stringBranches looks into an operand that is, as a whole, one call whose
+// result is not made from all of its arguments: the two values of IF(), or none
+// for a function that returns a string. A call that may use an ENUM or SET
+// column as a number (the condition of IF(), the position of SUBSTR()) is not
+// looked into.
+func stringBranches(operand sigToks, cols map[string]source.ColumnDef) (branches []sigToks, ok bool) {
+	for len(operand) > 1 && operand.op(0, "(") && matchingParen(operand, 0) == len(operand)-1 {
+		operand = operand[1 : len(operand)-1]
+	}
+	if len(operand) < 3 || operand[0].kind != tokWord || !operand.op(1, "(") || matchingParen(operand, 1) != len(operand)-1 {
+		return nil, false
+	}
+	name := strings.ToLower(operand[0].text)
+	// decides holds the arguments that are not the result of the call.
+	var decides sigToks
+	switch {
+	case name == "if":
+		args := splitArgs(operand[2 : len(operand)-1])
+		if len(args) != 3 {
+			return nil, false
+		}
+		decides, branches = args[0], []sigToks{args[1], args[2]}
+	case stringFuncs[name]:
+		decides = operand
+	default:
+		return nil, false
+	}
+	for _, t := range decides {
+		if t.kind != tokIdent {
+			continue
+		}
+		if col := cols[strings.ToLower(unquoteIdent(t.text))]; col.DataType == "enum" || col.DataType == "set" {
+			return nil, false
+		}
+	}
+	return branches, true
 }
 
 // checkComparisons lists the comparisons of the expression.

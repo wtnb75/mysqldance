@@ -30,7 +30,6 @@ func convertCheck(d *viewDialect, env *pgViewEnv, clause string, cols map[string
 	}
 	// The clause names the columns of its own table only, in backticks and without
 	// the table (information_schema prints it so).
-	var used []source.ColumnDef
 	for i, t := range sig {
 		// TRUE and FALSE are keywords of SQLite 3.23 and later. Older versions read
 		// them as column names, which CREATE TABLE refuses, and 3.7.16 is the oldest
@@ -68,7 +67,6 @@ func convertCheck(d *viewDialect, env *pgViewEnv, clause string, cols map[string
 		} else if typ, _ := sqliteType(col); isNumericText(col) || typ == "BLOB" {
 			return "", nil, "it uses the column " + sqlvalue.QuoteIdent(name) + ", which " + d.target + " holds as " + typ
 		}
-		used = append(used, col)
 	}
 
 	c := &viewConv{d: d, env: env, bare: true, caution: map[string]bool{}}
@@ -85,7 +83,7 @@ func convertCheck(d *viewDialect, env *pgViewEnv, clause string, cols map[string
 	if sig.op(0, "(") && matchingParen(sig, 0) == len(sig)-1 {
 		out = strings.TrimSpace(out[1 : len(out)-1])
 	}
-	if slices.ContainsFunc(used, isCaseInsensitiveText) && comparesValues(sig) {
+	if ordersCaseInsensitiveText(sig, cols) {
 		if d.postgresql {
 			c.caution[cautionCaseTextPG] = true
 		} else {
@@ -100,13 +98,21 @@ func convertCheck(d *viewDialect, env *pgViewEnv, clause string, cols map[string
 	return out, caution, ""
 }
 
-// comparesValues reports whether the expression compares values, where the
-// collation of a column decides the result.
-func comparesValues(sig sigToks) bool {
+// ordersCaseInsensitiveText reports whether the expression orders or matches
+// (LIKE) the value of a case-insensitive text column, where the collation may
+// decide the result. The constraints that compare such a column for equality are
+// not output (refusedComparison).
+func ordersCaseInsensitiveText(sig sigToks, cols map[string]source.ColumnDef) bool {
+	var operands []sigToks
+	for _, c := range checkComparisons(sig) {
+		operands = append(operands, c.left, c.right)
+	}
 	for i := range sig {
-		if sig.opIn(i, viewCmpOps) || sig.word(i, "in") || sig.word(i, "like") || sig.word(i, "between") {
-			return true
+		if sig.word(i, "like") {
+			operands = append(operands, operandBefore(sig, i), sig[i+1:operandEnd(sig, i+1)])
 		}
 	}
-	return false
+	return slices.ContainsFunc(operands, func(o sigToks) bool {
+		return slices.ContainsFunc(operandColumns(o, cols), isCaseInsensitiveText)
+	})
 }
