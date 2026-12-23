@@ -765,7 +765,7 @@ mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format ta
 | C05 全列の `SELECT` と `TRIGGER` | 各表の `SHOW CREATE TABLE` の列と `information_schema.COLUMNS` の列を比べる（`checkAllColumnsVisible`）。トリガーのある DB では、`SHOW CREATE TRIGGER` が文を返すかを見る | 読めない列がある表を全部挙げる: **error**（推奨: 列の権限を付ける。ダンプはその表を部分的に出さずに止まる）。`TRIGGER` 権限がない: **error** |
 | C06 非 InnoDB | `information_schema.TABLES` の `ENGINE`（構造）。`NULL` はビュー | 非 InnoDB の表を挙げる: **info**（ロックが要る旨。C03 と組む）。`--no-lock` が指定されていれば **warn**（「その表は一貫性の範囲の外」。ダンプの警告と同じ） |
 | C07 対応しない `TABLE_TYPE` | `BASE TABLE` と `VIEW` 以外（MariaDB の `SEQUENCE` / `SYSTEM VERSIONED`。`checkTableType`） | 全部挙げる: **error**（ダンプは最初の 1 つで止まる。推奨: 対象の DB から外す。出力できない） |
-| C08 `show_create_table_verbosity` | `@@GLOBAL.show_create_table_verbosity`（8.0 系と 5.7.22 以降。変数がなければ**この項目を出さない**） | 8.x と 5.7.22 以降: ダンプは接続のセッションで 0 に固定するので影響しない: **ok**（5.7 は B-141 で固定を送るようにした。版は見分けず、変数のない版のエラー 1193 だけ無視する。R-069）。5.7.21 以前と 5.6 と MariaDB: この変数がないので **ok** |
+| C08 `show_create_table_verbosity` | なし（**検査に出さない**。B-247） | どの版でも結果が ok になる（8.x と 5.7.22 以降はダンプが接続のセッションで 0 に固定し、5.7.21 以前、5.6、MariaDB には変数がない。版は見分けず、エラー 1193 だけ無視する。R-069）。利用者にできる対応がないので、行を出さない |
 | C09 ゼロ日付とその素地 | `@@GLOBAL.explicit_defaults_for_timestamp`、`@@GLOBAL.sql_mode`（構造）。表の `COLUMN_DEFAULT` が `0000-00-00` で始まるもの（構造）。値の検査: `DATE` / `DATETIME` / `TIMESTAMP` の列で `col < '0001-01-01'` または `DAY(col) = 0` または `MONTH(col) = 0`（値。セッションは `sql_mode = ''`。13.2） | 値がある: 列ごとに件数を出す。`--target postgres`: **error**（ダンプが `is not a date PostgreSQL accepts` で止まる。推奨: `--target mysql` か `sqlite`、またはデータを直す）。`--target mysql` / `sqlite`: **info**（復元はヘッダーの `SET SQL_MODE` で通る。B-079）。`explicit_defaults_for_timestamp = OFF` かつ `sql_mode` に `NO_ZERO_DATE` がない（5.6 の既定）: **info**（「暗黙の `TIMESTAMP` の `DEFAULT '0000-00-00 00:00:00'` が出る。`--target postgres` は既定値を出さずに警告する」） |
 | C10 `lower_case_table_names` | `@@GLOBAL.lower_case_table_names`（構造） | `1` または `2`: **info**（「表名は小文字、または保存された名前のまま比較される」。復元先の設定が違うと、名前の大文字小文字が合わなくなりうる）。`0` で、大文字小文字だけ違う名前の表がある（出力ファイル名が大文字小文字で衝突する）: **error**（ダンプの `output file ... collides case-insensitively` と同じ判定。C15） |
 | C11 `--target` に入らない値 | `--target postgres`: NUL を含む文字列（`LOCATE(CHAR(0), col) > 0`）、`TINYINT(1)` が 0 / 1 以外（`col NOT IN (0, 1)`）、`BIT(n)` の幅に収まらない値、ゼロ日付（C09）。`--target sqlite`: 値で入らないものは**ない**（`TEXT` にする。構造で写せないもの — ビュー、生成列、式の既定値など — はダンプの警告と同じものを C11 に出す）。`--target mysql`: なし。13.7 の方式で、実際のライタの変換に通して判定する | 件数を、表と列ごとに出す: **error**（ダンプがその値で止まる）。推奨: `--target` を変える、またはデータを直す。構造の警告（`sqlite` / `postgres` が写さないもの）: **warn** |
@@ -788,7 +788,7 @@ mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format ta
 
 - **人が読む表**（`--format table`。既定）: 標準出力に、項目 ID ごとの 1 行（`ok` / `warn` / `error` / `info` / `unknown`、対象、メッセージ）と、末尾に**推奨するオプションの一覧**（例: `--ssl-mode required`、`--jobs 1`）。ログ（`--log-level` / `--log-format`）は今まで通り標準エラー出力で、標準出力は結果だけにする（`--version` と同じ流儀）。
 - **機械が読める形式**（`--format json`）: 1 行 1 検査結果の JSON Lines。各行は `{"id":"C03","severity":"error","scope":"server","object":"","message":"...","recommend":["--jobs 1"]}`。`scope` は `server` / `database` / `table` / `column`、`object` は DB・表・列の名前。
-- **決定性**: 結果は ID、DB、表、列の順に並べる。時刻や接続のスレッド ID などを入れない（出力を git で管理しても、サーバーが変わらなければ同じになる）。
+- **決定性**: 結果は ID、DB、表、列の順に並べる。時刻や接続のスレッド ID などを入れない（出力を git で管理しても、サーバーが変わらなければ同じになる）。例外は C13 で、文言はダンプの警告と同じで推定行数（`TABLE_ROWS`）を含むので、サーバーが統計を更新すると値が変わり、しきい値の近くの表は出たり消えたりする。
 - **メッセージ**: ダンプのエラーと同じ文言を使う（13.7）。パスワードと `SHOW GRANTS` の行の全文（ハッシュが入る）は出さない。
 - **終了コード**（`check` のみ。既存のダンプは 0 と 1 のまま）:
 
@@ -857,7 +857,7 @@ C11 を「ライタの変換に通す」方式にすると、検査の遅さの�
 
 1. `Finding` と、ダンプの判定を「結果の列を返す関数 + 先頭を返す包み」に分ける。**動作は変えない**。ダンプの既存のテストが通ることが条件（13.7）。
 2. `check` の骨組み: 接続、C01、C02、C14、表と JSON の出力、終了コード（13.5）。読み取りだけの保証（13.6）のテストを同時に入れる。
-3. 構造の検査: C03 から C08、C10、C13、C16。
+3. 構造の検査: C03 から C07、C10、C13、C16（C08 は出さない）。
 4. 値の検査: C09、C11（`--target postgres` と、構造の警告）、`--no-scan`。
 5. C12 は B-081 の後。TLS の診断（C02 の下限の部分）は B-082 の後。5.6 を拒否しない（B-095）後は、C01 の方言の表に 5.6 を足す。
 6. C15（`-o` つき）は、必要になったときに。

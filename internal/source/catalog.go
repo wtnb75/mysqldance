@@ -27,6 +27,21 @@ func largeTableRowsOrDefault(n int64) int64 {
 	return n
 }
 
+// largeUnkeyed tells whether a table with the key key (from chooseKey) and rows
+// estimated rows is large and has to be sorted through temporary files. The
+// dump warns about it, and mysqldance check reports it (C13).
+func largeUnkeyed(key []string, rows, threshold int64) bool {
+	return len(key) == 0 && rows > threshold
+}
+
+// largeTableMessage is the text of that warning.
+func largeTableMessage(table string, rows int64) string {
+	return fmt.Sprintf(
+		"table %s has about %d rows, far beyond the scale this tool is designed for; "+
+			"its rows are sorted through temporary files because it has no primary key or NOT NULL unique key, which is slow for a table this large",
+		sqlvalue.QuoteIdent(table), rows)
+}
+
 // CreateDatabase returns the statement from SHOW CREATE DATABASE.
 func (s *Snapshot) CreateDatabase(ctx context.Context) (string, error) {
 	var name, create string
@@ -308,11 +323,8 @@ func (s *Snapshot) Tables(ctx context.Context) (_ []TableInfo, _ []Warning, err 
 		}
 		// A table with a key is streamed, and needs neither a sort nor scratch files.
 		// A table without data is not read, so nothing is sorted.
-		if len(ti.OrderBy) == 0 && ti.ApproxRows > s.largeTableRows && !ti.NoData {
-			warnings = append(warnings, Warning{Table: ti.Name, Message: fmt.Sprintf(
-				"table %s has about %d rows, far beyond the scale this tool is designed for; "+
-					"its rows are sorted through temporary files because it has no primary key or NOT NULL unique key, which is slow for a table this large",
-				sqlvalue.QuoteIdent(ti.Name), ti.ApproxRows), Kind: WarnSort})
+		if largeUnkeyed(ti.OrderBy, ti.ApproxRows, s.largeTableRows) && !ti.NoData {
+			warnings = append(warnings, Warning{Table: ti.Name, Message: largeTableMessage(ti.Name, ti.ApproxRows), Kind: WarnSort})
 		}
 		out = append(out, ti)
 	}
