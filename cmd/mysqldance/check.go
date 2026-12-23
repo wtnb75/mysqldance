@@ -107,7 +107,8 @@ database, C17 values with bytes their character set has no character for (cp932,
 sjis and others; a count per column).
 Exit status: 0 no finding at --fail-on or above, 1 at least one, 2 could not
 check (a wrong flag, no connection or login, a failed query). A failed TLS
-handshake is a finding (C02), so it exits 1.
+handshake is a finding (C02), so it exits 1; so is, with TLS, a connection cut
+with "unexpected EOF".
 The password is read from --password-file, else from MYSQL_PWD, else from the
 password of --defaults-file.
 

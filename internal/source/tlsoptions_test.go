@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mysqldance/internal/finding"
 )
 
 // rsaKexSuites are the suites that Config.TLSLegacyCiphers adds. 3DES and RC4
@@ -333,12 +335,26 @@ func TestTLSOptionsCompleteHandshake(t *testing.T) {
 	}
 }
 
-func TestInspectTLSHint(t *testing.T) {
+// TestInspectHangUpIsC02: a server that hangs up during the handshake, as MySQL
+// 5.5.62 does, is a C02 result, with the options given or not.
+func TestInspectHangUpIsC02(t *testing.T) {
 	cfg, _ := tlsServer(t, nil)
-	if _, err := Inspect(context.Background(), cfg, []string{"app"}); err == nil || !strings.Contains(err.Error(), hintFlags) {
-		t.Errorf("Inspect error = %v, want the TLS hint", err)
+	changed := cfg
+	changed.TLSMinVersion = "1.0"
+	for name, c := range map[string]Config{"defaults": cfg, "option given": changed} {
+		fs, err := Inspect(context.Background(), c, []string{"app"})
+		if err != nil || len(fs) != 1 || fs[0].ID != "C02" || fs[0].Severity != finding.Error {
+			t.Errorf("%s: Inspect = %+v, %v; want one C02 error", name, fs, err)
+			continue
+		}
+		if n := strings.Count(fs[0].Message, "--tls-min-version"); n != 1 {
+			t.Errorf("%s: the hint appears %d times: %s", name, n, fs[0].Message)
+		}
 	}
-	cfg, _ = tlsServer(t, &tls.Config{Certificates: []tls.Certificate{rsaTestCert(t)}, MaxVersion: tls.VersionTLS12,
+}
+
+func TestInspectTLSHint(t *testing.T) {
+	cfg, _ := tlsServer(t, &tls.Config{Certificates: []tls.Certificate{rsaTestCert(t)}, MaxVersion: tls.VersionTLS12,
 		CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}})
 	fs, err := Inspect(context.Background(), cfg, []string{"app"})
 	if err != nil || len(fs) != 1 || fs[0].ID != "C02" || !strings.Contains(fs[0].Message, hintFlags) {

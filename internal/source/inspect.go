@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 
@@ -69,8 +70,8 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 	conn, err := connWithin(ctx, sdb, cfg.ConnectTimeout)
 	if err != nil {
 		// A failed handshake is a result, and is never retried in plaintext (R-006).
-		if isTLSError(err) {
-			return []finding.Finding{tlsFailureFinding(err)}, nil
+		if f, ok := connectFinding(cfg, err); ok {
+			return []finding.Finding{f}, nil
 		}
 		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 	}
@@ -374,6 +375,35 @@ func isTLSError(err error) bool {
 	// taken for a TLS failure.
 	msg := innermost(err).Error()
 	return strings.HasPrefix(msg, "tls: ") || strings.HasPrefix(msg, "x509: ")
+}
+
+// connectFinding is the check C02 for err, the failure to connect with cfg, and
+// whether it is one. Old servers (MySQL 5.5.62, 5.7.21) hang up on a handshake
+// they cannot do, which arrives as io.ErrUnexpectedEOF; a proxy that hangs up
+// before the handshake looks the same, so with TLS every such EOF is a result.
+func connectFinding(cfg Config, err error) (finding.Finding, bool) {
+	switch {
+	case isTLSError(err):
+		return tlsFailureFinding(err), true
+	case cfg.usesTLS() && errors.Is(err, io.ErrUnexpectedEOF):
+		return hangUpFinding(err), true
+	}
+	return finding.Finding{}, false
+}
+
+// hangUpFinding is the check C02 for a connection with TLS that was cut while
+// it was being set up. It does not say that TLS failed, only that it may have.
+func hangUpFinding(err error) finding.Finding {
+	// With no TLS option given, err already carries tlsHint.
+	note := "check --tls-min-version and --tls-legacy-ciphers; the tool never falls back to plaintext by itself; " +
+		"--ssl-mode disabled sends the password and every row in plaintext"
+	if _, ok := errors.AsType[*tlsHintError](err); ok {
+		note = "the tool never falls back to plaintext by itself"
+	}
+	return finding.Finding{ID: "C02", Severity: finding.Error, Scope: finding.Server,
+		Message: fmt.Sprintf("the connection was cut while it was being set up, which a mismatch of TLS version "+
+			"or cipher suites can cause: %v (%s)", err, note),
+		Recommend: []string{"--ssl-mode disabled"}}
 }
 
 // tlsFailureFinding is the check C02 for a connection that failed in the TLS

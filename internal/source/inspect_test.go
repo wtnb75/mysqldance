@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -146,6 +147,45 @@ func TestTLSFailureFindingNamesThePlaintextOption(t *testing.T) {
 	}
 	if fmt.Sprint(f.Recommend) != "[--ssl-mode disabled]" {
 		t.Errorf("recommend %v", f.Recommend)
+	}
+}
+
+// TestConnectFindingUnexpectedEOF: with TLS, a connection that is cut is a C02
+// result; without it, it stays a failure to connect.
+func TestConnectFindingUnexpectedEOF(t *testing.T) {
+	eof := fmt.Errorf("connect: %w", io.ErrUnexpectedEOF)
+	for name, cfg := range map[string]Config{
+		"default":        {},
+		"preferred":      {SSLMode: SSLPreferred},
+		"required":       {SSLMode: SSLRequired},
+		"socket, asked":  {SSLMode: SSLRequired, Socket: "/tmp/mysql.sock"},
+		"version given":  {SSLMode: SSLRequired, TLSMinVersion: "1.0"},
+		"suites given":   {TLSLegacyCiphers: true},
+		"both are given": {TLSMinVersion: "1.0", TLSLegacyCiphers: true},
+	} {
+		f, ok := connectFinding(cfg, withTLSHint(eof, cfg))
+		if !ok || f.ID != "C02" || f.Severity != finding.Error || f.Scope != finding.Server {
+			t.Errorf("%s: got %+v, %v; want a C02 error", name, f, ok)
+			continue
+		}
+		// One hint, and no claim that TLS is what failed.
+		for _, s := range []string{"--tls-min-version", "--tls-legacy-ciphers", "--ssl-mode disabled"} {
+			if n := strings.Count(f.Message, s); n != 1 {
+				t.Errorf("%s: %q appears %d times: %s", name, s, n, f.Message)
+			}
+		}
+		if strings.Contains(f.Message, "TLS connection failed") || !strings.Contains(f.Message, "connection was cut") ||
+			!strings.Contains(f.Message, "unexpected EOF") {
+			t.Errorf("%s: message %q", name, f.Message)
+		}
+	}
+	for name, cfg := range map[string]Config{
+		"disabled":            {SSLMode: SSLDisabled},
+		"preferred on socket": {Socket: "/tmp/mysql.sock"},
+	} {
+		if f, ok := connectFinding(cfg, withTLSHint(eof, cfg)); ok {
+			t.Errorf("%s: got %+v, want a failure to connect", name, f)
+		}
 	}
 }
 
