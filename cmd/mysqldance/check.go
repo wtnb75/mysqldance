@@ -97,7 +97,9 @@ privilege, C06 tables that are not InnoDB (a warn with --no-lock), C07 objects
 that cannot be dumped (a MariaDB SEQUENCE), C09 zero dates (the columns that
 hold one, and the settings and defaults that make one), C10
 lower_case_table_names (where it is 0, the file names of a dump without
---case-safe-names that collide ignoring case), C12 latin1 columns with non-ASCII
+--case-safe-names that collide ignoring case), C11 what --target postgres or
+sqlite cannot hold (the values the dump would stop on, and what it would warn
+it does not carry over), C12 latin1 columns with non-ASCII
 bytes (whether they are UTF-8, with the keys of example rows in the output), C13
 large tables without a key, C14 the databases (a system database, or one that
 does not exist), C16 the character sets and collations of the columns of each
@@ -125,9 +127,9 @@ password of --defaults-file.
       --tls-legacy-ciphers   also offer RSA key exchange cipher suites. Both only
                              with a mode that uses TLS
       --target DBMS          mysql, sqlite or postgres: the --target of the dump to
-                             ask about; it sets the severity of C09 and C17 and
-                             whether C12 recommends --latin1-as-utf8 (default
-                             mysql)
+                             ask about; it sets the severity of C09 and C17, what
+                             C11 reports and whether C12 recommends
+                             --latin1-as-utf8 (default mysql)
       --replace-unmappable   the --replace-unmappable of the dump to ask about:
                              with --target sqlite or postgres, C17 is a warn
                              instead of an error. No effect with --target mysql
@@ -136,9 +138,10 @@ password of --defaults-file.
       --no-lock              the --no-lock of the dump to ask about; it cannot be
                              combined with --jobs above 1
       --no-scan              do not read the rows of the tables (C09 counts the
-                             zero dates in them, C12 the latin1 values, C17 the
-                             codes without a character); the checks of the
-                             structure run, and one info says what was left out
+                             zero dates in them, C11 the values, C12 the latin1
+                             values, C17 the codes without a character); the
+                             checks of the structure run, and one info says what
+                             was left out
       --format FORMAT        table or json (one JSON object per line: id,
                              severity, scope, object, message, recommend);
                              default table

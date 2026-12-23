@@ -49,6 +49,27 @@ func QuotePGIdent(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
 
+// ValueError is the error of a value PostgreSQL cannot hold. Error names the
+// value, Reason does not, for output that must not hold data.
+type ValueError struct {
+	Reason string
+	// ZeroDate is set for a date with a year of 0, or a month or a day of 0.
+	ZeroDate bool
+	msg      string
+}
+
+func (e *ValueError) Error() string { return e.msg }
+
+func valueError(reason, format string, a ...any) *ValueError {
+	return &ValueError{Reason: reason, msg: fmt.Sprintf(format, a...)}
+}
+
+// isZeroDate tells whether raw, a date or a datetime as the server writes it,
+// has a year of 0 or a month or a day of 0.
+func isZeroDate(raw []byte) bool {
+	return len(raw) >= 10 && (string(raw[:4]) == "0000" || string(raw[5:7]) == "00" || string(raw[8:10]) == "00")
+}
+
 // PostgresLiteral formats raw (as returned by the MySQL text protocol) as a
 // PostgreSQL literal for column c. The session must have
 // standard_conforming_strings on, so that a backslash in '...' is literal.
@@ -80,11 +101,12 @@ func PostgresLiteral(c PGColumn, raw []byte, isNull bool) (string, error) {
 		case "1":
 			return "true", nil
 		}
-		return "", fmt.Errorf("value %q of a TINYINT(1) column is not 0 or 1, which PostgreSQL boolean cannot hold", raw)
+		return "", valueError("a TINYINT(1) value is not 0 or 1, which PostgreSQL boolean cannot hold",
+			"value %q of a TINYINT(1) column is not 0 or 1, which PostgreSQL boolean cannot hold", raw)
 	case PGBit:
 		n := new(big.Int).SetBytes(raw)
 		if c.Bits <= 0 || n.BitLen() > c.Bits {
-			return "", fmt.Errorf("value 0x%X does not fit BIT(%d)", raw, c.Bits)
+			return "", valueError(fmt.Sprintf("a value does not fit BIT(%d)", c.Bits), "value 0x%X does not fit BIT(%d)", raw, c.Bits)
 		}
 		digits := n.Text(2)
 		return "B'" + strings.Repeat("0", c.Bits-len(digits)) + digits + "'", nil
@@ -92,17 +114,21 @@ func PostgresLiteral(c PGColumn, raw []byte, isNull bool) (string, error) {
 		return `'\x` + hexBody(raw) + "'", nil
 	case PGDate:
 		if d, err := time.Parse("2006-01-02", string(raw)); err != nil || d.Year() < 1 {
-			return "", fmt.Errorf("%q is not a date PostgreSQL accepts", raw)
+			e := valueError("not a date PostgreSQL accepts", "%q is not a date PostgreSQL accepts", raw)
+			e.ZeroDate = isZeroDate(raw)
+			return "", e
 		}
 		return "'" + string(raw) + "'", nil
 	case PGTimestamp:
 		if d, err := time.Parse("2006-01-02 15:04:05.999999", string(raw)); err != nil || d.Year() < 1 {
-			return "", fmt.Errorf("%q is not a date and time PostgreSQL accepts", raw)
+			e := valueError("not a date and time PostgreSQL accepts", "%q is not a date and time PostgreSQL accepts", raw)
+			e.ZeroDate = isZeroDate(raw)
+			return "", e
 		}
 		return "'" + string(raw) + "'", nil
 	case PGTime:
 		if !mysqlTime.Match(raw) {
-			return "", fmt.Errorf("%q is not a time of the form [-]H:MM:SS[.ffffff]", raw)
+			return "", valueError("not a time of the form [-]H:MM:SS[.ffffff]", "%q is not a time of the form [-]H:MM:SS[.ffffff]", raw)
 		}
 		return "'" + string(raw) + "'", nil
 	}
@@ -113,7 +139,8 @@ var mysqlTime = regexp.MustCompile(`^-?\d{1,3}:[0-5]\d:[0-5]\d(\.\d{1,6})?$`)
 
 func pgText(raw []byte) (string, error) {
 	if bytes.IndexByte(raw, 0) >= 0 {
-		return "", fmt.Errorf("a text value holds a NUL byte, which PostgreSQL cannot store")
+		const reason = "a text value holds a NUL byte, which PostgreSQL cannot store"
+		return "", valueError(reason, reason)
 	}
 	s := strings.ReplaceAll(string(raw), "'", "''")
 	if !strings.ContainsAny(s, "\n\r") {

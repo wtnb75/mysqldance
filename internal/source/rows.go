@@ -92,25 +92,8 @@ type rowScanner interface {
 // eachRowOf is the part of EachRow after the query: it types the rows, applies
 // t.Mask, and orders and passes them on.
 func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalue.Value) error) (err error) {
-	// The query of selectList returns each column, and after a column whose
-	// character set has unassigned codes, the item that reads its original bytes.
-	// check[i] is the position of that item for column i, or -1.
-	raw := make([]sql.RawBytes, 0, len(t.Columns)+2)
-	check := make([]int, len(t.Columns))
-	cell := make([]int, len(t.Columns))
-	for i, c := range t.Columns {
-		cell[i] = len(raw)
-		raw = append(raw, nil)
-		check[i] = -1
-		if hasUnassignedCodes(c.CharacterSet) {
-			check[i] = len(raw)
-			raw = append(raw, nil)
-		}
-	}
-	dest := make([]any, len(raw))
-	for i := range raw {
-		dest[i] = &raw[i]
-	}
+	layout := newCellLayout(t.Columns)
+	raw, check, cell, dest := layout.raw, layout.check, layout.cell, layout.dest
 
 	// The sorter of each unique index and the one that orders a table without a key
 	// share the memory budget (without a check the one sorter has all of it).
@@ -212,6 +195,67 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 		}
 		return fn(row)
 	})
+}
+
+// cellLayout is where the values of the columns are in a row of selectList: the
+// query returns each column, and after a column whose character set has
+// unassigned codes, the item that reads its original bytes. check[i] is the
+// position of that item for column i, or -1.
+type cellLayout struct {
+	raw         []sql.RawBytes
+	cell, check []int
+	dest        []any
+}
+
+func newCellLayout(cols []sqlvalue.Column) cellLayout {
+	raw := make([]sql.RawBytes, 0, len(cols)+2)
+	l := cellLayout{cell: make([]int, len(cols)), check: make([]int, len(cols))}
+	for i, c := range cols {
+		l.cell[i] = len(raw)
+		raw = append(raw, nil)
+		l.check[i] = -1
+		if hasUnassignedCodes(c.CharacterSet) {
+			l.check[i] = len(raw)
+			raw = append(raw, nil)
+		}
+	}
+	l.raw, l.dest = raw, make([]any, len(raw))
+	for i := range raw {
+		l.dest[i] = &raw[i]
+	}
+	return l
+}
+
+// ScanRows calls fn with each row of t, typed as EachRow types it, in the order
+// the server sends them: no ORDER BY and no sort, for a reader that only looks at
+// every row (mysqldance check, C11). No mask is applied.
+func (s *Snapshot) ScanRows(ctx context.Context, t TableInfo, fn func(row []sqlvalue.Value) error) (err error) {
+	defer func() { err = s.hint(err) }()
+	rows, err := s.conn.QueryContext(ctx, "SELECT "+selectList(t.Columns)+" FROM "+s.qualified(t.Name))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	layout := newCellLayout(t.Columns)
+	for rows.Next() {
+		if err := rows.Scan(layout.dest...); err != nil {
+			return err
+		}
+		row := make([]sqlvalue.Value, len(t.Columns))
+		for i, c := range t.Columns {
+			var orig sql.RawBytes
+			if layout.check[i] >= 0 {
+				orig = layout.raw[layout.check[i]]
+			}
+			if row[i], err = cellValue(t.Name, c, layout.raw[layout.cell[i]], orig); err != nil {
+				return err
+			}
+		}
+		if err := fn(row); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 // cellValue is the value of column c of table from b, its item of selectList,

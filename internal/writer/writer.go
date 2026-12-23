@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/schemafile"
@@ -94,6 +95,53 @@ type Writer interface {
 	// The error is a table-level problem found before any row (a table the
 	// target cannot hold); a bad row is reported by Write.
 	NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowWriter, error)
+}
+
+// ValueChecker is implemented by a writer whose target cannot hold every value
+// (mysqldance check, C11). NewValueCheck returns a function that converts a row
+// of t as the data files do and calls bad for each column whose value cannot be
+// converted, with the error that would stop the dump. The error of NewValueCheck
+// is a table the target cannot hold. A value with original bytes (B-233) is not
+// looked at here: that is C17.
+type ValueChecker interface {
+	NewValueCheck(t source.TableInfo) (func(row []sqlvalue.Value, bad func(column int, err error)), error)
+}
+
+// Omitted is an object that a writer cannot carry over, with the message of the
+// dump and its log attributes besides the database.
+type Omitted struct {
+	Table, Message string
+	Attrs          []any
+}
+
+// DropUnsupported removes the triggers, routines and events that w cannot write
+// from their lists, and returns one Omitted for each, so none is left out without
+// a word.
+func DropUnsupported(w Writer, triggers *[]schemafile.Trigger, routines *[]schemafile.Routine, events *[]schemafile.Event) []Omitted {
+	var out []Omitted
+	if _, ok := w.(TriggerWriter); !ok {
+		for _, t := range *triggers {
+			out = append(out, Omitted{Table: t.Table, Message: fmt.Sprintf("trigger %s on table %s is not output",
+				sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(t.Table)),
+				Attrs: []any{"table", t.Table, "trigger", t.Name}})
+		}
+		*triggers = nil
+	}
+	if _, ok := w.(RoutineWriter); !ok {
+		for _, r := range *routines {
+			out = append(out, Omitted{Message: fmt.Sprintf("%s %s is not output", strings.ToLower(r.Type), sqlvalue.QuoteIdent(r.Name)),
+				Attrs: []any{"routine", r.Name, "type", r.Type}})
+		}
+		*routines = nil
+	}
+	if _, ok := w.(EventWriter); !ok {
+		for _, ev := range *events {
+			out = append(out, Omitted{Message: fmt.Sprintf("event %s is not output", sqlvalue.QuoteIdent(ev.Name)),
+				Attrs: []any{"event", ev.Name}})
+		}
+		*events = nil
+	}
+	return out
 }
 
 // Marked is implemented by a writer that can put the masked-output line (B-175)

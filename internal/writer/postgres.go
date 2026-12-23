@@ -529,15 +529,9 @@ func (p *Postgres) NewRowWriter(db string, t source.TableInfo, open OpenFile) (R
 	if t.Def == nil {
 		return fail(fmt.Errorf("no table definition was read"))
 	}
-	defs, err := outputColumns(t, *t.Def, nil)
+	defs, kinds, err := pgKinds(t)
 	if err != nil {
 		return fail(err)
-	}
-	kinds := make([]sqlvalue.PGColumn, len(defs))
-	for i, c := range defs {
-		if _, kinds[i], err = pgColumnType(c); err != nil {
-			return fail(fmt.Errorf("column %s: %w", sqlvalue.QuoteIdent(c.Name), err))
-		}
 	}
 
 	guard := newUnmappableGuard("postgres", db, t, p.replace)
@@ -550,7 +544,7 @@ func (p *Postgres) NewRowWriter(db string, t source.TableInfo, open OpenFile) (R
 		}
 		out := make([]string, len(row))
 		for i, v := range row {
-			lit, err := sqlvalue.PostgresLiteral(kinds[i], v.Bytes(), v.IsNull())
+			lit, err := pgLiteral(kinds[i], v)
 			if err != nil {
 				return nil, wrap(fmt.Errorf("column %s: %w", sqlvalue.QuoteIdent(defs[i].Name), err))
 			}
@@ -561,6 +555,47 @@ func (p *Postgres) NewRowWriter(db string, t source.TableInfo, open OpenFile) (R
 	header := pgSettings + datafile.MarkLine(p.mark) + pgSearchPath(p.schemaOf(db)) + "BEGIN;\n"
 	// pgQuote names the table and its columns as WriteSchema created them.
 	return &pgRowWriter{RowWriter: newStreamWriter(t, open, header, "COMMIT;\n", pgQuote, p.data, literal), guard: guard}, nil
+}
+
+// pgKinds returns the columns of t that are written and how the values of each
+// are written. t.Def must be set.
+func pgKinds(t source.TableInfo) ([]source.ColumnDef, []sqlvalue.PGColumn, error) {
+	defs, err := outputColumns(t, *t.Def, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	kinds := make([]sqlvalue.PGColumn, len(defs))
+	for i, c := range defs {
+		if _, kinds[i], err = pgColumnType(c); err != nil {
+			return nil, nil, fmt.Errorf("column %s: %w", sqlvalue.QuoteIdent(c.Name), err)
+		}
+	}
+	return defs, kinds, nil
+}
+
+// pgLiteral is the literal of v in the data files.
+func pgLiteral(c sqlvalue.PGColumn, v sqlvalue.Value) (string, error) {
+	return sqlvalue.PostgresLiteral(c, v.Bytes(), v.IsNull())
+}
+
+// NewValueCheck implements ValueChecker.
+func (p *Postgres) NewValueCheck(t source.TableInfo) (func(row []sqlvalue.Value, bad func(column int, err error)), error) {
+	if t.Def == nil {
+		return nil, fmt.Errorf("no table definition was read")
+	}
+	_, kinds, err := pgKinds(t)
+	if err != nil {
+		return nil, err
+	}
+	return func(row []sqlvalue.Value, bad func(int, error)) {
+		for i, v := range row {
+			if i < len(kinds) {
+				if _, err := pgLiteral(kinds[i], v); err != nil {
+					bad(i, err)
+				}
+			}
+		}
+	}, nil
 }
 
 // pgRowWriter reports the values --replace-unmappable replaced (B-235).

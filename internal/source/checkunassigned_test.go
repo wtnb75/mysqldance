@@ -130,7 +130,7 @@ func TestRowFindingsWithNoScanSendNoQuery(t *testing.T) {
 	if len(got) != 0 || len(srv.sent) != 0 {
 		t.Errorf("findings %+v, sent %q", got, srv.sent)
 	}
-	if f := noScanFinding(); f.Severity != finding.Info || !strings.Contains(f.Message, "C17") {
+	if f := noScanFinding(InspectOptions{NoScan: true}); f.Severity != finding.Info || !strings.Contains(f.Message, "C17") {
 		t.Errorf("the info of --no-scan must name C17: %+v", f)
 	}
 }
