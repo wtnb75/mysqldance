@@ -2100,7 +2100,7 @@ InnoDB の表 `inno` と MyISAM の表 `myi` を作り、同じ列の主キー�
 - `--target mysql` のデータファイルは、22.6 の形で包む。既定。`--no-transaction`（`dump.Options.NoTransaction`）は、B-243 より前の出力とバイト一致する形にする。`--target sqlite` / `postgres` に指定すると使い方のエラー。
 - 2 行はファイルのヘッダとフッタではなく、`datafile.Stream.WrapStatements` が、ファイルの最初の `INSERT` の直前と最後の `INSERT` の直後に書く。このため `INSERT` の無いファイル（空の表、`--no-data-table`、`--where` で 0 行）には書かない。`--rows-per-file` で分けた表は、ファイルごとに 1 トランザクション。`INSERT` の区切り（`--max-insert-bytes` の数え方も）とファイルの区切りは変わらない。
 - スキーマ、ルーチン、ビュー、トリガ、イベントのファイルは包まない（DDL は暗黙に commit される）。
-- 確認（2026-12-23）: 統合テスト `TestMySQLDataFilesAreTransactions` は、複数ファイルに分かれる表と空の表を持つ DB のダンプを復元し、2 回の実行と `--jobs 3` の出力がバイト一致し、2 行を除くと `--no-transaction` の出力と同じになることを確かめる。`task test:integration`（MySQL 8.0 / 8.4）、`:mariadb`（10.11 / 11.4）、`:mysql57`、`:mysql56`、`:mysql55`、`:mysql9` が通った。
+- 確認（2026-12-23）: 統合テスト `TestMySQLDataFilesAreTransactions` は、複数ファイルに分かれる表と空の表を持つ DB のダンプを復元し、2 回の実行と `--jobs 3` の出力がバイト一致し、2 行を除くと `--no-transaction` の出力と同じになることを確かめる。`task test:integration`（MySQL 8.0 / 8.4）、`:mariadb`（10.11 / 11.4）、`:mysql57`、`:mysql56`、`:mysql55`、`:mysql9` が通った。`task test:integration:tidb`（TiDB v8.5.7）では `TestTiDBRoundTrip`（TiDB と MySQL 8.4 への復元）、`TestTiDBRefusesParallelJobs`、`TestMySQLDataFilesAreTransactions`（TiDB への復元）が通った。タスク全体は、ビューと `check` などの別のテストが TiDB で失敗し、通っていない。大きいファイルのトランザクションは TiDB で試していない。
 - 出力を読み戻す `internal/dumpread`（`scan --dump-dir`、`scan-k --dump-dir`）は、この 2 行を読み飛ばす。`INSERT` の途中にあればエラー。2 行の無いファイルも今までどおり読む。
 - 22.8 の確認していないことは、実装の後も測っていない（大きい表の undo log、バイナリログ、レプリカの遅れ、他のサーバーでの速さ）。
 
