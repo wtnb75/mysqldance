@@ -231,6 +231,30 @@ func utf8Catalog(cat mask.Catalog, set map[latin1.Column]bool) {
 	}
 }
 
+// utf8Defs makes the columns of db that are in set utf8mb4 in defs, the
+// definitions the writer builds a schema from: it bounds the size of an index by
+// the character set, and these columns hold UTF-8 of up to four bytes a
+// character. A column slice is copied when something changes. It is the writer
+// side of markLatin1.
+func utf8Defs(defs map[string]source.TableDef, set map[latin1.Column]bool, db string) {
+	for table, d := range defs {
+		var cols []source.ColumnDef
+		for i, c := range d.Columns {
+			if !set[latin1.Column{DB: db, Table: table, Column: c.Name}] {
+				continue
+			}
+			if cols == nil {
+				cols = slices.Clone(d.Columns)
+			}
+			cols[i].CharacterSet = "utf8mb4"
+		}
+		if cols != nil {
+			d.Columns = cols
+			defs[table] = d
+		}
+	}
+}
+
 // checkLatin1Rewrite decides how the declarations of cols change for the MySQL
 // writer and checks that the change is safe (B-127), with cat as the catalog
 // before the columns are made utf8mb4.
@@ -838,6 +862,7 @@ func readSchema(ctx context.Context, opt Options, snap *source.Snapshot, db stri
 		if defs, err = snap.Defs(ctx); err != nil {
 			return writer.Schema{}, err
 		}
+		utf8Defs(defs, opt.latin1, db)
 		for i := range tables {
 			if d, ok := defs[tables[i].Name]; ok {
 				tables[i].Def = &d

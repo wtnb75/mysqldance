@@ -106,6 +106,11 @@ func TestPostgresPrefixIndex(t *testing.T) {
 		{name: "enum and prefix", cols: []source.ColumnDef{textCol("e", "enum('x','y')", "utf8mb4"), a},
 			parts: []source.IndexPart{part("e"), prefixPart("a", 100)},
 			want:  `CREATE INDEX "t__k" ON "t" ("e", left("a", 100));`, warn: "left"},
+		// An enum takes its longest member, not the whole list.
+		{name: "enum of many members and prefix", unique: true,
+			cols:  []source.ColumnDef{textCol("e", "enum("+strings.Repeat("'aaaaaaaaaaaaaaaaaaaa',", 199)+"'b')", "ascii"), a},
+			parts: []source.IndexPart{part("e"), prefixPart("a", 2000)},
+			want:  `CREATE UNIQUE INDEX "t__k" ON "t" ("e", left("a", 2000));`, warn: "left"},
 		{name: "blob without a prefix", cols: []source.ColumnDef{raw, a},
 			parts: []source.IndexPart{part("raw"), prefixPart("a", 1)}, warn: "column `raw` has no size limit"},
 	} {
@@ -177,6 +182,11 @@ func TestPostgresIndexValueSize(t *testing.T) {
 		{typ: "char(0)", dataType: "char", charset: "utf8mb4", want: 4},
 		{typ: "varbinary(100)", dataType: "varbinary", want: 104},
 		{typ: "set('a','b')", dataType: "set", want: 16},
+		// The longest member, in characters of the column's character set.
+		{typ: "enum('a','bbbbbbbb')", dataType: "enum", charset: "utf8mb4", want: 36},
+		{typ: "enum('','x')", dataType: "enum", charset: "ascii", want: 8},
+		// A quote is doubled and a comma can be part of a member: not split there.
+		{typ: "enum('aaaa'',''bbbb','c')", dataType: "enum", charset: "ascii", want: 20},
 		{typ: "text", dataType: "text", unbounded: true},
 		{typ: "blob", dataType: "blob", unbounded: true},
 		{typ: "json", dataType: "json", unbounded: true},

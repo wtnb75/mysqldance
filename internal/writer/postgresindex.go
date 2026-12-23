@@ -36,7 +36,7 @@ func postgresPrefixIndex(ix source.IndexDef, cols map[string]source.ColumnDef) (
 		return pgPrefixIndex{
 			using:  "USING hash ",
 			keys:   pgQuote(ix.Parts[0].Column),
-			became: "it is a hash index on the whole column, which serves equality but not ranges or ORDER BY",
+			became: "it is a hash index on the whole column, which serves equality but not ranges or ORDER BY (CockroachDB rejects it)",
 		}, nil
 	}
 	keys := make([]string, len(ix.Parts))
@@ -93,8 +93,12 @@ func pgIndexValueSize(c source.ColumnDef, typ string, p source.IndexPart) (int, 
 		return variable(declared * utf8Width(c.CharacterSet))
 	case "binary", "varbinary":
 		return variable(declared)
-	case "enum", "set":
-		// The type lists every member, so no value is longer than it.
+	case "enum":
+		// Counted in characters: information_schema may not show each one in its
+		// own bytes.
+		return variable(longestMember(c.Type) * utf8Width(c.CharacterSet))
+	case "set":
+		// A value can hold every member, and the type lists them all.
 		return variable(len(c.Type))
 	case "bit":
 		return variable(4 + (declared+7)/8)
@@ -112,6 +116,29 @@ func pgIndexValueSize(c source.ColumnDef, typ string, p source.IndexPart) (int, 
 		return variable(2 + 2*(precision/4+2))
 	}
 	return 0, false
+}
+
+// longestMember returns the most characters a member of the COLUMN_TYPE of an
+// ENUM has, such as "enum('a','bc')". A quote in a member is doubled there and
+// counts twice, which only raises the bound.
+func longestMember(typ string) int {
+	longest, n, inside := 0, 0, false
+	r := []rune(typ)
+	for i := 0; i < len(r); i++ {
+		switch {
+		case r[i] != '\'':
+			if inside {
+				n++
+			}
+		case inside && i+1 < len(r) && r[i+1] == '\'':
+			n += 2
+			i++
+		default:
+			inside = !inside
+			longest, n = max(longest, n), 0
+		}
+	}
+	return longest
 }
 
 // utf8Width is the most bytes one character of the MySQL character set takes in
