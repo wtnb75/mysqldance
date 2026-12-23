@@ -95,11 +95,14 @@ RELOAD privilege of the global read lock that the dump needs, C04 views whose
 definition the account may not read, C05 columns it may not read and the TRIGGER
 privilege, C06 tables that are not InnoDB (a warn with --no-lock), C07 objects
 that cannot be dumped (a MariaDB SEQUENCE), C09 zero dates (the columns that
-hold one, and the settings and defaults that make one), C12 latin1 columns with
-non-ASCII bytes (whether they are UTF-8, with the keys of example rows in the
-output), C14 the databases (a system database, or one that does not exist), C17
-values with bytes their character set has no character for (cp932, sjis and
-others; a count per column).
+hold one, and the settings and defaults that make one), C10
+lower_case_table_names (where it is 0, the file names of a dump without
+--case-safe-names that collide ignoring case), C12 latin1 columns with non-ASCII
+bytes (whether they are UTF-8, with the keys of example rows in the output), C13
+large tables without a key, C14 the databases (a system database, or one that
+does not exist), C16 the character sets and collations of the columns of each
+database, C17 values with bytes their character set has no character for (cp932,
+sjis and others; a count per column).
 Exit status: 0 no finding at --fail-on or above, 1 at least one, 2 could not
 check (a wrong flag, no connection or login, a failed query). A failed TLS
 handshake is a finding (C02), so it exits 1.

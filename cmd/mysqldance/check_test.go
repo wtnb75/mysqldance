@@ -73,6 +73,21 @@ func TestParseCheckTargetAndNoScan(t *testing.T) {
 	}
 }
 
+func TestCheckHelpListsTheChecks(t *testing.T) {
+	var help bytes.Buffer
+	_, _ = parseCheck([]string{"--help"}, noEnv, &help)
+	_, list, found := strings.Cut(help.String(), "Checks:")
+	list, _, ended := strings.Cut(list, "Exit status:")
+	if !found || !ended {
+		t.Fatalf("no list of checks in the help:\n%s", help.String())
+	}
+	for _, id := range []string{"C01", "C02", "C03", "C04", "C05", "C06", "C07", "C09", "C10", "C12", "C13", "C14", "C16", "C17"} {
+		if !strings.Contains(list, id) {
+			t.Errorf("the help does not list %s", id)
+		}
+	}
+}
+
 // TestParseCheckBadTargetIsTheUsageErrorOfTheDump checks that a wrong --target
 // gets the dump's message and the usage, with the exit status 2.
 func TestParseCheckBadTargetIsTheUsageErrorOfTheDump(t *testing.T) {
