@@ -18,16 +18,22 @@ import (
 // refused on purpose although PostgreSQL would accept them. What cannot be found without the types of the expressions is left to
 // the PostgreSQL integration tests.
 
-// pgViewEnv is what the checks need to know about the tables of the database.
+// pgViewEnv is what the checks need to know about the tables and the views of
+// the database.
 type pgViewEnv struct {
 	// Tables maps a table to its columns. A column of a view whose table is
 	// known (see resolvePGColumns) is judged by it.
 	Tables map[string]map[string]pgColumn
+	// Views maps a view that is output to those of its columns that pass a
+	// boolean column through. It grows as the views are converted, in dependency
+	// order. The other columns of a view are left out, also those that pass a
+	// column of another type through: only boolean columns are recorded.
+	Views map[string]map[string]pgColumn
 	// BoolCols holds the names of the columns that become boolean (TINYINT(1)),
-	// in any table. It judges a column whose table is not known (of a view, a
-	// derived table or a subquery): an integer column named like a boolean
-	// column of another table is then treated as boolean (the view is refused,
-	// never wrong).
+	// in any table. It judges a column whose table is not known (of a derived
+	// table or a subquery, or a column of a view that is not in Views): an
+	// integer column named like a boolean column of another table is then
+	// treated as boolean (the view is refused, never wrong).
 	BoolCols map[string]bool
 	// PKs maps a table to the columns of its primary key.
 	PKs map[string][]string
@@ -41,6 +47,17 @@ type pgViewEnv struct {
 type pgColumn struct {
 	Boolean   bool // becomes boolean
 	Generated bool // is not output
+	// View is the view the column is read from; empty for a column of a table.
+	View string
+}
+
+// booleanName is how a warning names a boolean column. The view is given for a
+// column of one, as no table may have a column of that name.
+func booleanName(name, view string) string {
+	if view == "" {
+		return sqlvalue.QuoteIdent(name)
+	}
+	return sqlvalue.QuoteIdent(name) + " of the view " + sqlvalue.QuoteIdent(view)
 }
 
 func newPGViewEnv(defs map[string]source.TableDef) pgViewEnv {
@@ -122,11 +139,12 @@ var compareOps = setOf("=", "<", ">", "<=", ">=", "<>", "!=")
 func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 	name := unquoteIdent(toks[i].text)
 	boolean, generated := c.env.BoolCols[c.colKey(name)], c.env.NotOut[c.colKey(name)]
+	view := ""
 	if col, ok := c.resolved[&toks[i]]; ok {
 		if (boolean || generated) && !col.Boolean && !col.Generated {
 			return c.checkSharedName(toks, i, name)
 		}
-		boolean, generated = col.Boolean, col.Generated
+		boolean, generated, view = col.Boolean, col.Generated, col.View
 	}
 	if !boolean && !generated {
 		return true
@@ -144,11 +162,11 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 		c.reason = fmt.Sprintf("it reads the column %s, which is a generated column and is not output", sqlvalue.QuoteIdent(name))
 		return false
 	}
-	refuse := func(what string) bool {
-		c.reason = fmt.Sprintf("the boolean column %s (TINYINT(1) becomes boolean) is used %s, which PostgreSQL does not allow",
-			sqlvalue.QuoteIdent(name), what)
+	because := func(how string) bool {
+		c.reason = fmt.Sprintf("the boolean column %s (TINYINT(1) becomes boolean) is used %s", booleanName(name, view), how)
 		return false
 	}
+	refuse := func(what string) bool { return because(what + ", which PostgreSQL does not allow") }
 	if n := len(c.calls); n > 0 && boolCallRefused[c.calls[n-1]] {
 		return refuse("as an argument of " + strings.ToUpper(c.calls[n-1]) + "()")
 	}
@@ -182,7 +200,8 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 		w = nextSignificant(toks, w+1)
 	}
 	if w < len(toks) && (isWord(toks[w], "in") || isWord(toks[w], "between")) {
-		return refuse("in a list or range of numbers")
+		// PostgreSQL accepts boolean operands; they are not told apart here.
+		return because("with IN or BETWEEN, whose other operands are not checked for their type")
 	}
 	if o := nextSignificant(toks, i+1); o < len(toks) && toks[o].kind == tokOp {
 		if numericOps[toks[o].text] {
