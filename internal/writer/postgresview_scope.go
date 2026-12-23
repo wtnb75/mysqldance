@@ -1,9 +1,9 @@
 package writer
 
 // Which table a column of a PostgreSQL view belongs to (design section 21.6).
-// Only the tables of the outermost FROM of each SELECT are looked at. What is
-// not understood is left unresolved, and the checks then judge the column by
-// its name alone, so an unresolved column is refused more often, never less.
+// Only the tables and views of the outermost FROM of each SELECT are looked at.
+// What is not understood is left unresolved, and the checks then judge the
+// column by the names of the table columns alone.
 
 // pgBranch is one SELECT of a view: the whole query, or one side of a UNION.
 type pgBranch struct {
@@ -234,7 +234,11 @@ func resolvePGColumns(toks []viewTok, env *pgViewEnv) map[*viewTok]pgColumn {
 			if table == "" {
 				continue
 			}
-			if c, ok := env.Tables[table][unquoteIdent(col.text)]; ok {
+			columns, ok := env.Tables[table]
+			if !ok {
+				columns = env.Views[table] // a view and a table cannot share a name
+			}
+			if c, ok := columns[unquoteIdent(col.text)]; ok {
 				out[&toks[at[i+2]]] = c
 			}
 		}

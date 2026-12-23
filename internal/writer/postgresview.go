@@ -18,16 +18,21 @@ import (
 // refused on purpose although PostgreSQL would accept them. What cannot be found without the types of the expressions is left to
 // the PostgreSQL integration tests.
 
-// pgViewEnv is what the checks need to know about the tables of the database.
+// pgViewEnv is what the checks need to know about the tables and the views of
+// the database.
 type pgViewEnv struct {
 	// Tables maps a table to its columns. A column of a view whose table is
 	// known (see resolvePGColumns) is judged by it.
 	Tables map[string]map[string]pgColumn
+	// Views maps a view that is output to those of its columns that pass a
+	// boolean column through. It grows as the views are converted, in dependency
+	// order. The other columns of a view are left out: their type is not known.
+	Views map[string]map[string]pgColumn
 	// BoolCols holds the names of the columns that become boolean (TINYINT(1)),
-	// in any table. It judges a column whose table is not known (of a view, a
-	// derived table or a subquery): an integer column named like a boolean
-	// column of another table is then treated as boolean (the view is refused,
-	// never wrong).
+	// in any table. It judges a column whose table is not known (of a derived
+	// table or a subquery, or a column of a view that is not in Views): an
+	// integer column named like a boolean column of another table is then
+	// treated as boolean (the view is refused, never wrong).
 	BoolCols map[string]bool
 	// PKs maps a table to the columns of its primary key.
 	PKs map[string][]string

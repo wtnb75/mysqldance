@@ -1944,7 +1944,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | c1、c2 `CASE` の枝の boolean 列と整数（`then t.flag else 1`、`then 1 else t.flag`） | `CASE types integer and boolean cannot be matched`（順序で `boolean and integer`） | B-218（拒否するようにした） |
 | u1、u2、u4、u6 `UNION` の同じ位置の boolean 列と整数（列、リテラル、`u.flag` のように名前が boolean 列と同じ整数列） | `UNION types boolean and integer cannot be matched`（順序で `integer and boolean`） | B-218（拒否するようにした） |
 | k1、k3、k4、k5 列同士の比較で boolean 列と整数列（`on t.flag = u.flag`、`where t.flag = t.a`、`t.flag <> u.a`、`u.a = t.flag`） | `operator does not exist: boolean = integer` など | B-218（拒否するようにした） |
-| v1、v2、v4、v5 別のビューを通した boolean 列（`v_flag.active = 1`、`+ 1`、`SUM(...)`、`(0 <> v_flag.active)`） | `operator does not exist: boolean = integer`、`boolean + integer`、`function sum(boolean) does not exist`、`integer <> boolean` | B-280 |
+| v1、v2、v4、v5 別のビューを通した boolean 列（`v_flag.active = 1`、`+ 1`、`SUM(...)`、`(0 <> v_flag.active)`） | `operator does not exist: boolean = integer`、`boolean + integer`、`function sum(boolean) does not exist`、`integer <> boolean` | B-280（拒否するようにした） |
 | x1 `UPPER(整数列)`、x6 `SUBSTR(整数列, 1, 2)`、x2 `text列 + 1`、x5 `text列 = 1`、x9 `text列 = 整数列`、x7 `SUM(text列)`、x3 `整数列 = 'x'`、x4 `COALESCE(整数列, 'x')` | `function upper(integer) does not exist`、`function substr(integer, integer, integer) does not exist`、`operator does not exist: text + integer` / `text = integer`、`function sum(text) does not exist`、`invalid input syntax for type integer: "x"` | なし（型が要る。21.4） |
 
 **(4) 受理されて、今も出力している形（新しい検査が拒否してはいけない形）**: h2 `HAVING` が `GROUP BY` の列、h3 `HAVING` の列が主キーに従属、h4 `HAVING` が集約、o2 `ORDER BY` が `GROUP BY` の列、o3 `ORDER BY` の列が主キーに従属、o4 `ORDER BY` が集約、o5 `ORDER BY` が集約の別名、c3 `CASE WHEN flag`、c4 両方の枝が boolean 列、u3 `UNION ALL` が boolean 列同士、u5 整数列同士、k2 boolean 列同士の比較、v3 ビューの boolean 列を選ぶだけ、a4 別名なしの 2 つのテーブルの主キー、a5 複合主キー全部、a8 `LEFT JOIN` の主キー、e3 `SELECT UPPER(c)` と `GROUP BY UPPER(c)`、e7 `SELECT (a+1)` と `GROUP BY (a+1)`、x8 `整数列 = '1'`（`'1'` は整数に解釈される）。
@@ -1990,7 +1990,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 - `pgBranches` が `UNION` の枝ごとの「修飾子 → 表名」を返し、`resolvePGColumns` が `convert` の前に `修飾子.列` を解決する。
 - 解決するのは、修飾子が枝の一番外側の `FROM` / `JOIN` の表を指し、`Defs` のその表にその列があるときだけ。
-- **ビューの列は解決しない**（`Defs` は表だけを持つ）。ビューを「表の boolean 列ではない」とみなすと、boolean 列をそのまま出すビューの列（`v_flag.flag = 1`）を出力し、PostgreSQL が拒否してリストアが止まる。
+- **B-220 の時点では、ビューの列は解決しない**（`Defs` は表だけを持つ。boolean 列をそのまま出す列は B-280 で解決するようにした）。ビューを「表の boolean 列ではない」とみなすと、boolean 列をそのまま出すビューの列（`v_flag.flag = 1`）を出力し、PostgreSQL が拒否してリストアが止まる。
 - ほかに解決しないもの: 派生テーブル、`(select ...)` の中の列（外側の表を指す相関参照も）、`db`.`table` の表、同じ修飾子の重複、想定外の形の `FROM`。どれも列名だけで判定する（拒否する側）。
 - 例外: 解決した結果が boolean でも生成でもなくても、名前が別の表の boolean 列・生成列と同じ列は、相手が boolean になりうる次の形を拒否する。(1) `IN` / `BETWEEN` は、相手が数・文字列・`NULL`（括弧と算術を含む）だけでなければ拒否する（`u.flag in (select t.flag from t)` や `u.flag in (true,false)` は `integer = boolean` になる）。(2) 算術は、隣のオペランドが `TRUE` / `FALSE`、または比較・サブクエリ・`CASE`・`IF` などを含めば拒否する。(3) `COALESCE` / `IFNULL` / `NULLIF` は、引数に同じものがあれば拒否する。列同士の型の比較は B-218 の検査で、列そのものはここでは通す。見るのは列の隣のオペランドだけで、`(u.flag + 1) + (select t.flag from t)` のような離れた型の不一致は見つけない。
 - n1、n2、n3、n5、n6 は出力し、n4、n7、`v_flag.flag = 1` は拒否する。統合テストは `TestPostgresViewColumnScope`（拒否する 3 つは、生のビューを PostgreSQL が拒否することも確かめる）。
@@ -2009,8 +2009,17 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - boolean 列は、表が解決できるものだけを数える。相手が数のリテラル（符号・括弧つきを含む）か、解決できた boolean でない列なら拒否する。相手が `NULL` / `TRUE` / `FALSE` なら何もしない。それ以外（式、関数、サブクエリ、文字列、解決できない列）は出力して、「PostgreSQL may refuse it」の警告を出す。
 - `IF()` は `CASE` になるので、2 番目と 3 番目の引数を枝として調べる。
 - `UNION` は一番外側の枝だけを比べる。派生テーブルやサブクエリの中の `UNION` は調べない。括弧で囲まれた枝の列は解決しないので、boolean 列がその枝にだけあると、拒否も警告もしない。
-- 調べないもの: 別のビューを通して読む boolean 列（B-280）、条件に使う整数列（B-277）、単純な `CASE` の比較（`case t.flag when 1`）、入れ子の `CASE` の結果の型（`then (case ... then t.flag end) else 1` のように、boolean 列が内側だけにある形）。
+- 調べないもの: 別のビューを通して読む boolean 列（B-280 で調べるようにした）、条件に使う整数列（B-277）、単純な `CASE` の比較（`case t.flag when 1`）、入れ子の `CASE` の結果の型（`then (case ... then t.flag end) else 1` のように、boolean 列が内側だけにある形）。
 - 統合テストは `TestPostgresViewMixedBoolean`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（`CASE` / `UNION` は SQLSTATE 42804、比較は 42883）。
+
+**B-280 の結果（2026-12-23）**: 別のビューを通して読む boolean 列（v1、v2、v4、v5）を、表の boolean 列と同じに検査するようにした。
+
+- `pgViewEnv` に、出力するビューの列の属性 `Views` を足した（`postgresview_viewcols.go`）。登録するのは、boolean 列をそのまま出す出力列だけ。`UNION` は、同じ位置のどれかの枝がそうなら boolean とする（PostgreSQL が受け付ける `UNION` なら、結果は boolean になる）。
+- 登録は、ビューを出力すると決めた後に行う。依存の順に変換するので、ビューを 2 段以上通しても伝わる。
+- 式の出力列は登録せず、今までと同じに扱う（名前が表の boolean 列・生成列と同じなら拒否し、boolean 列との比較は「PostgreSQL may refuse it」の警告）。
+- ビューの列の名前は、名前の集合 `BoolCols` に足さない（同じ名前の式の列まで拒否してしまうため）。
+- 残る穴: 派生テーブルやサブクエリの中で読むビューの列は、表の列の名前だけで判定する（名前を変えた boolean 列は見つけない）。式の出力列が PostgreSQL で boolean になるもの（`a > 0 AS positive`、boolean 列だけの `CASE` など）を数として使うビューは、型が分からないので出力し、PostgreSQL が拒否する。
+- 統合テストは `TestPostgresViewThroughView`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883）。
 
 ### 21.7 B-217 〜 B-220 への反映
 

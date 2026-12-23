@@ -225,6 +225,8 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 		if reason, mayRefuse = checkPGMixed(toks, c.resolved); reason != "" {
 			return "", nil, reason
 		}
+		// Only now is the view sure to be output, so that others can read it.
+		env.addView(name, toks, c.resolved)
 	}
 	if !d.postgresql {
 		for _, k := range typeCautions(toks, defs) {

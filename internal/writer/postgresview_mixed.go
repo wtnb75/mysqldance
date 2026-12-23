@@ -43,13 +43,7 @@ type pgMixed struct {
 // checkPGMixed returns why the view is not output, or what PostgreSQL may
 // refuse in it.
 func checkPGMixed(toks []viewTok, resolved map[*viewTok]pgColumn) (reason string, cautions []string) {
-	sig, at := sigIndex(toks)
-	m := &pgMixed{sig: sig, cols: make([]*pgColumn, len(sig))}
-	for i, j := range at {
-		if c, ok := resolved[&toks[j]]; ok {
-			m.cols[i] = &c
-		}
-	}
+	m := newPGMixed(toks, resolved)
 	for i := 0; i < len(m.sig) && m.reason == ""; i++ {
 		switch {
 		case m.sig.word(i, "case"):
@@ -70,6 +64,17 @@ func checkPGMixed(toks []viewTok, resolved map[*viewTok]pgColumn) (reason string
 		return m.reason, nil
 	}
 	return "", m.cautions
+}
+
+func newPGMixed(toks []viewTok, resolved map[*viewTok]pgColumn) *pgMixed {
+	sig, at := sigIndex(toks)
+	m := &pgMixed{sig: sig, cols: make([]*pgColumn, len(sig))}
+	for i, j := range at {
+		if c, ok := resolved[&toks[j]]; ok {
+			m.cols[i] = &c
+		}
+	}
+	return m
 }
 
 // judge refuses a boolean column among ops that also hold a number, and
@@ -238,8 +243,17 @@ func (m *pgMixed) union() {
 	if len(branches) < 2 {
 		return
 	}
-	var columns [][]pgOperand
-	for _, b := range branches {
+	columns, _ := m.selectColumns(branches)
+	for _, ops := range columns {
+		m.judge("combined by UNION with", ops)
+	}
+}
+
+// selectColumns returns, for each position of the SELECT lists of the branches,
+// the operand of each branch, and the names the first branch gives the positions
+// ("" for an expression without an alias).
+func (m *pgMixed) selectColumns(branches []pgBranch) (columns [][]pgOperand, names []string) {
+	for n, b := range branches {
 		lo := b.Start
 		// A branch in parentheses is read too; its columns are not resolved.
 		for m.sig.word(lo, "all") || m.sig.op(lo, "(") {
@@ -263,8 +277,15 @@ func (m *pgMixed) union() {
 		}
 		for i, item := range m.split(lo, hi) {
 			start, end := item[0], item[1]
+			name := ""
 			if m.sig.word(end-2, "as") && end-2 > start {
+				name = unquoteIdent(m.sig[end-1].text)
 				end -= 2
+			} else if isColumn(m.sig[start:end]) {
+				name = unquoteIdent(m.sig[end-1].text)
+			}
+			if n == 0 {
+				names = append(names, name)
 			}
 			if i == len(columns) {
 				columns = append(columns, nil)
@@ -272,9 +293,7 @@ func (m *pgMixed) union() {
 			columns[i] = append(columns[i], m.operand(start, end))
 		}
 	}
-	for _, ops := range columns {
-		m.judge("combined by UNION with", ops)
-	}
+	return columns, names
 }
 
 // openingParen returns the index of the parenthesis that the one at sig[closing]
