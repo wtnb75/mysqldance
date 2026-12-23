@@ -673,6 +673,11 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
     - 文字の最大バイト幅は、MySQL の文字集合の幅ではなく **UTF-8 にしたときの幅**（`ascii` は 1、`utf8mb4` / `utf16` / `utf32` / `gb18030` と知らない文字集合は 4、ほかは 3）。PostgreSQL は UTF-8 で持つので、`latin1` でも 1 文字が 3 バイトになりうる。`--latin1-as-utf8` の列はバイト列を UTF-8 として読むので、4 として数える。`enum` は最長のメンバーの文字数 × 幅（`set` は型の定義全体の長さ）。
     - **CockroachDB v26.4.0 は `USING hash` を拒否する**（`unimplemented: this syntax`）。式のインデックス（`left`、`substring`、`DESC`）は通る。README の互換性の表の CockroachDB は `Conditional` にした。
     - 統合テスト（`TestPostgresPrefixHashIndex`、`TestPostgresPrefixExpressionIndexes`）で、圧縮の効かない 10,000 文字の値が復元できること、上の境界の大きさの行が式のインデックスのまま入ることを確かめる。
+- 【確認済み】MariaDB と MySQL 5.7 は、DB 名つきで作ったルーチンとイベントの見出しに、DB 名の修飾を**返さない**（B-255。確認日: 2026-12-23。`mariadb:10.11`（10.11.19）、`mariadb:11.4`（11.4.13）、`mysql:5.7.44`。コードは変えていない）。
+  - 方法: `sql_mode=''`（ダンプのセッションと同じ）で、別の DB `other` を `USE` した状態から、`CREATE PROCEDURE qexp.p() ...`、`` `qexp`.`pq` ``、`qexp . pd`（点の前後に空白）、`CREATE FUNCTION qexp.f() ...`、`` `qexp` . `fq` ``、`CREATE EVENT qexp.e ... DISABLE`、`` `qexp`.`eq` `` を作り、`mysql` / `mariadb` クライアントで `SHOW CREATE` を読んだ。`p`、`f`、`e` は、`USE qexp` のあとでも読んだ。本体には DB 名を書かない。
+  - 結果: 3 つのサーバーとも、見出しはどの書き方でも `` CREATE DEFINER=`root`@`%` PROCEDURE `p`() ``、`` FUNCTION `f`() ``、`` EVENT `e` ON SCHEDULE ... `` で、修飾が無い。同じ接続で作ったトリガー（`CREATE TRIGGER qexp.trg BEFORE INSERT ON qexp.t ...`）は、3 つとも書かれたとおり `qexp.` つきで返った（B-152 で取り除いている分）。
+  - このため、ルーチンとイベントの見出しを書き換える処理は足さない。
+  - 確認していないこと: MySQL 5.6 / 5.5 / 8.x / 9.x、上の版以外の MariaDB と 5.7、`IF NOT EXISTS` / `OR REPLACE` つきで作ったもの、`ANSI_QUOTES` などの `sql_mode` で作ったもの、`ALTER EVENT ... RENAME TO` で DB 名を付けたもの、MariaDB のパッケージ（ダンプは対象外としてエラーにする）。本体の中の DB 名は別の話で、B-154 の警告の対象。
 - 対象バージョンは MySQL 8.0 系以降で決定済み（10.5 節）。MariaDB は B-037 で差異を確認済み（上）、B-038 で対応した（`dialect` に、セッション設定・ビュー依存の取得・既定値の読み方を持たせた。ビュー依存は `VIEW_DEFINITION` の `` `schema`.`name` `` を大文字小文字を区別せずに探す）。5.7 系は B-039 で差異を確認した（上）。対応は B-040。5.6 は B-079 で差異を確認した（上）。B-095 で対応した（`dialectFor` が 5.6 を `mysql57` にする。`dialect` の中身は変えていない。専用の統合テストは `task test:integration:mysql56`）。
 
 ## 12. バックログ（MVP の範囲外。後で課題として積む）
