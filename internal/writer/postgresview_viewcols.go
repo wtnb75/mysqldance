@@ -23,6 +23,6 @@ func (env *pgViewEnv) addView(name string, toks []viewTok, resolved map[*viewTok
 		if env.Views[name] == nil {
 			env.Views[name] = map[string]pgColumn{}
 		}
-		env.Views[name][column] = pgColumn{Boolean: true}
+		env.Views[name][column] = pgColumn{Boolean: true, View: name}
 	}
 }

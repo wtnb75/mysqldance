@@ -59,7 +59,7 @@ func TestConvertPostgresCheckRefused(t *testing.T) {
 		// TINYINT(1) is boolean in PostgreSQL, which has no arithmetic or number
 		// comparison on boolean (the same judgment as for a view).
 		{"a boolean column compared with a number", "(`flag` > 0)", "the boolean column `flag` (TINYINT(1) becomes boolean) is used in a comparison with a number"},
-		{"a boolean column in a list of numbers", "(`flag` in (0,1))", "the boolean column `flag` (TINYINT(1) becomes boolean) is used in a list or range of numbers"},
+		{"a boolean column in a list of numbers", "(`flag` in (0,1))", "the boolean column `flag` (TINYINT(1) becomes boolean) is used with IN or BETWEEN"},
 		{"a number compared with a boolean column", "(1 = `flag`)", "the boolean column `flag` (TINYINT(1) becomes boolean) is used in a comparison with a number"},
 		{"a boolean column in arithmetic", "((`flag` + `id`) > 1)", "the boolean column `flag` (TINYINT(1) becomes boolean) is used in arithmetic"},
 		{"a boolean column as a function argument", "(abs(`flag`) > 0)", "the boolean column `flag` (TINYINT(1) becomes boolean) is used as an argument of ABS()"},
@@ -67,7 +67,7 @@ func TestConvertPostgresCheckRefused(t *testing.T) {
 		{"a boolean column compared with an integer column", "(`flag` <= `id`)", "the boolean column `flag` (TINYINT(1) becomes boolean) is used in a comparison with the column `id`, which is not boolean"},
 		{"an integer column compared with a boolean column", "(`id` = `flag`)", "the boolean column `flag` (TINYINT(1) becomes boolean) is used in a comparison with the column `id`, which is not boolean"},
 		// MariaDB keeps the case of the clause as typed; column names do not depend on case.
-		{"a boolean column spelled in another case", "(`FLAG` in (0,1))", "the boolean column `FLAG` (TINYINT(1) becomes boolean) is used in a list or range of numbers"},
+		{"a boolean column spelled in another case", "(`FLAG` in (0,1))", "the boolean column `FLAG` (TINYINT(1) becomes boolean) is used with IN or BETWEEN"},
 		// TRUE and FALSE are boolean in PostgreSQL, and nothing here knows the type of
 		// the other operand (`qty <> false` is "integer <> boolean" there).
 		{"TRUE", "(`id` <> true)", "TRUE cannot be converted to PostgreSQL"},

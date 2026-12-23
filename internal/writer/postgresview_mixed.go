@@ -127,7 +127,7 @@ func (m *pgMixed) operand(lo, hi int) pgOperand {
 		}
 		name := sqlvalue.QuoteIdent(unquoteIdent(m.sig[hi-1].text))
 		if col.Boolean {
-			return pgOperand{pgBoolean, name}
+			return pgOperand{pgBoolean, booleanName(unquoteIdent(m.sig[hi-1].text), col.View)}
 		}
 		return pgOperand{pgNumber, "the column " + name + ", which is not boolean"}
 	}

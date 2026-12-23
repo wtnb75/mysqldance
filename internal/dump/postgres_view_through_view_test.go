@@ -3,6 +3,7 @@ package dump
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -85,6 +86,18 @@ func TestPostgresViewThroughView(t *testing.T) {
 	}
 	const undefinedOperator = "42883" // also an aggregate that does not exist
 	// pgCells has set search_path to the database's schema.
+	// These are not output either, though PostgreSQL accepts them.
+	for i, expr := range []string{
+		`"active" in (true, false)`,
+		`"active" not in (select "ok" from "t")`,
+		`"active" between false and true`,
+		`coalesce("active", false)`,
+		`nullif("active", false)`,
+	} {
+		if _, err := conn.Exec(context.Background(), fmt.Sprintf(`CREATE VIEW accepted_%d AS select %s AS "v" from "z_base"`, i, expr)); err != nil {
+			t.Errorf("raw view with %s: %v", expr, err)
+		}
+	}
 	for _, c := range []struct{ name, body string }{
 		{"v1", `select "z_base"."id" AS "id" from "z_base" where ("z_base"."active" = 1)`},
 		{"v2", `select ("z_base"."active" + 1) AS "v" from "z_base"`},

@@ -2014,11 +2014,12 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 **B-280 の結果（2026-12-23）**: 別のビューを通して読む boolean 列（v1、v2、v4、v5）を、表の boolean 列と同じに検査するようにした。
 
-- `pgViewEnv` に、出力するビューの列の属性 `Views` を足した（`postgresview_viewcols.go`）。登録するのは、boolean 列をそのまま出す出力列だけ。`UNION` は、同じ位置のどれかの枝がそうなら boolean とする（PostgreSQL が受け付ける `UNION` なら、結果は boolean になる）。
+- `pgViewEnv` に、出力するビューの列の属性 `Views` を足した（`postgresview_viewcols.go`）。登録するのは、boolean 列をそのまま出す出力列だけ。`UNION` は、同じ位置のどれかの枝がそうなら boolean とする（PostgreSQL が受け付ける `UNION` なら、結果は boolean になる）。括弧で囲まれた枝の列は解決しないので、boolean 列がその枝にだけある列は登録しない。理由の文では、列を読むビューの名前も示す。
 - 登録は、ビューを出力すると決めた後に行う。依存の順に変換するので、ビューを 2 段以上通しても伝わる。
 - 式の出力列は登録せず、今までと同じに扱う（名前が表の boolean 列・生成列と同じなら拒否し、boolean 列との比較は「PostgreSQL may refuse it」の警告）。
 - ビューの列の名前は、名前の集合 `BoolCols` に足さない（同じ名前の式の列まで拒否してしまうため）。
-- 残る穴: 派生テーブルやサブクエリの中で読むビューの列は、表の列の名前だけで判定する（名前を変えた boolean 列は見つけない）。式の出力列が PostgreSQL で boolean になるもの（`a > 0 AS positive`、boolean 列だけの `CASE` など）を数として使うビューは、型が分からないので出力し、PostgreSQL が拒否する。
+- 残る穴: 派生テーブルやサブクエリの中で読むビューの列は、表の列の名前だけで判定する（名前を変えた boolean 列は見つけない）。式の出力列が PostgreSQL で boolean になるもの（`a > 0 AS positive`、boolean 列だけの `CASE` など）を数として使うビューは、型が分からないので出力し、PostgreSQL が拒否する。整数列をそのまま出す列も登録しないので、同じビューの boolean 列との比較（`z.active = z.a`）は「PostgreSQL may refuse it」の警告だけで出力し、PostgreSQL が拒否する。
+- PostgreSQL が受け付けるのに拒否する形（表の boolean 列と同じ）: 相手が boolean でも、`IN` / `BETWEEN` の左の boolean 列（`active in (true,false)`、`active not in (select t.ok ...)`、`active between false and true`）と、`COALESCE` / `IFNULL` / `NULLIF` の引数の boolean 列は拒否する。
 - 統合テストは `TestPostgresViewThroughView`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883）。
 
 ### 21.7 B-217 〜 B-220 への反映

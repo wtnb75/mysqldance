@@ -103,3 +103,60 @@ func TestPostgresViewThroughTwoViews(t *testing.T) {
 		})
 	}
 }
+
+// A boolean column is refused next to IN, BETWEEN, COALESCE, IFNULL and NULLIF
+// whatever the other operands are, through a view as in a table. PostgreSQL
+// would accept most of these (design section 21.6).
+func TestPostgresViewBooleanRefusedWithBooleans(t *testing.T) {
+	const base = "select `t`.`flag` AS `active` from `t`"
+	const list = "is used with IN or BETWEEN, whose other operands are not checked for their type"
+	for _, tt := range []struct{ name, body, want string }{
+		{"IN", "select (`z`.`active` in (true,false)) AS `v` from `z`", list},
+		{"NOT IN a subquery", "select (`z`.`active` not in (select `t`.`ok` from `t`)) AS `v` from `z`", list},
+		{"BETWEEN", "select (`z`.`active` between false and true) AS `v` from `z`", list},
+		{"COALESCE", "select coalesce(`z`.`active`,false) AS `v` from `z`", "is used as an argument of COALESCE()"},
+		{"IFNULL", "select ifnull(`z`.`active`,false) AS `v` from `z`", "is used as an argument of COALESCE()"},
+		{"NULLIF", "select nullif(`z`.`active`,false) AS `v` from `z`", "is used as an argument of NULLIF()"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, warnings := writePGViews([][2]string{{"a", tt.body}, {"z", base}}, map[string][]string{"a": {"z"}})
+			if strings.Contains(out, `CREATE VIEW "a" AS`) || !strings.Contains(warnings, tt.want) {
+				t.Errorf("want a refusal with %q\nout: %s\nwarnings: %s", tt.want, out, warnings)
+			}
+		})
+	}
+}
+
+// The reason names the view that the boolean column is read through: no table
+// may have a column of that name.
+func TestPostgresViewReasonNamesTheView(t *testing.T) {
+	for _, tt := range []struct{ name, body string }{
+		{"arithmetic", "select (`m`.`yes` + 1) AS `v` from `m`"},
+		{"comparison with a column", "select `u`.`a` AS `a` from (`m` join `u` on((`m`.`yes` = `u`.`a`)))"},
+		{"aliased", "select (`x`.`yes` + 1) AS `v` from `m` `x`"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, warnings := writePGViews([][2]string{
+				{"a", tt.body},
+				{"m", "select `z`.`active` AS `yes` from `z`"},
+				{"z", "select `t`.`flag` AS `active` from `t`"},
+			}, map[string][]string{"a": {"m"}, "m": {"z"}})
+			const want = "view `a` is not output: the boolean column `yes` of the view `m` (TINYINT(1) becomes boolean)"
+			if !strings.Contains(warnings, want) {
+				t.Errorf("warnings lack %q:\n%s", want, warnings)
+			}
+		})
+	}
+}
+
+// A column in a parenthesised side of a UNION is not resolved, so a boolean
+// column that is only there is not seen (design section 21.6).
+func TestPostgresViewThroughParenthesisedUnion(t *testing.T) {
+	out, warnings := writePGViews([][2]string{
+		{"a", "select (`z`.`active` + 1) AS `v` from `z`"},
+		{"z", "select NULL AS `active` union all (select `t`.`flag` AS `flag` from `t`)"},
+	}, map[string][]string{"a": {"z"}})
+	if !strings.Contains(out, `CREATE VIEW "a" AS`) {
+		t.Errorf("a is not output: %s", warnings)
+	}
+}
