@@ -814,35 +814,16 @@ func readSchema(ctx context.Context, opt Options, snap *source.Snapshot, db stri
 	if err != nil {
 		return writer.Schema{}, err
 	}
-	if _, ok := opt.Writer.(writer.TriggerWriter); !ok {
-		for _, t := range triggers {
-			opt.Log.Warn(fmt.Sprintf("trigger %s on table %s is not output",
-				sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(t.Table)),
-				"database", db, "table", t.Table, "trigger", t.Name)
-		}
-		triggers = nil
-	}
 	routines, err := snap.Routines(ctx)
 	if err != nil {
 		return writer.Schema{}, err
-	}
-	if _, ok := opt.Writer.(writer.RoutineWriter); !ok {
-		for _, r := range routines {
-			opt.Log.Warn(fmt.Sprintf("%s %s is not output", strings.ToLower(r.Type), sqlvalue.QuoteIdent(r.Name)),
-				"database", db, "routine", r.Name, "type", r.Type)
-		}
-		routines = nil
 	}
 	events, err := snap.Events(ctx)
 	if err != nil {
 		return writer.Schema{}, err
 	}
-	if _, ok := opt.Writer.(writer.EventWriter); !ok {
-		for _, ev := range events {
-			opt.Log.Warn(fmt.Sprintf("event %s is not output", sqlvalue.QuoteIdent(ev.Name)),
-				"database", db, "event", ev.Name)
-		}
-		events = nil
+	for _, o := range writer.DropUnsupported(opt.Writer, &triggers, &routines, &events) {
+		opt.Log.Warn(o.Message, append([]any{"database", db}, o.Attrs...)...)
 	}
 	// Only the warning about a database name in a body (B-154) reads the setting,
 	// so a database without triggers, routines or events does not ask.

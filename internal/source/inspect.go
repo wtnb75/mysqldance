@@ -23,7 +23,7 @@ const errSyntax = 1064
 // C03 (the privilege for the global read lock), C14 (the databases), C04 to
 // C07, C09, C12, C13, C16 and C17 (the catalog of each database that exists,
 // and for C09, C12 and C17 its rows unless opt.NoScan), and C10
-// (lower_case_table_names). It returns every result, where Open
+// (lower_case_table_names). C11 is not here: package checkrun has the writers. It returns every result, where Open
 // stops at the first error. A failure that is a result (an unsupported version, a TLS
 // handshake that failed, a missing database) is a finding; a failure that stops
 // the check from running (no connection, a wrong password, a broken query) is
@@ -41,7 +41,7 @@ func Inspect(ctx context.Context, cfg Config, dbs []string) ([]finding.Finding, 
 // InspectWith is Inspect for the dump that opt describes: its target, and
 // whether the rows are read (section 13.3).
 func InspectWith(ctx context.Context, cfg Config, dbs []string, opt InspectOptions) ([]finding.Finding, error) {
-	return inspect(ctx, cfg, dbs, opt, nil)
+	return inspect(ctx, cfg, dbs, opt, opt.Sent)
 }
 
 // inspect is Inspect with seen, which the tests use to see every statement that
@@ -184,6 +184,56 @@ func startReadOnly(ctx context.Context, conn *sql.Conn, lg *slog.Logger) error {
 		return nil
 	}
 	return err
+}
+
+// OpenCheckSnapshot opens a session of check with db as its default database, as
+// the dump has it after USE (SHOW CREATE VIEW then leaves names of db
+// unqualified): guarded, with the settings of the dump and in a read-only
+// transaction. No lock is taken. The caller calls done when it has read what it
+// needs; sent is as InspectOptions.Sent. db must exist.
+func OpenCheckSnapshot(ctx context.Context, cfg Config, db string, sent func(string)) (s *Snapshot, done func(), err error) {
+	mc, lg, err := driverConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	mc.DBName = db
+	connector, err := mysql.NewConnector(mc)
+	if err != nil {
+		return nil, nil, err
+	}
+	sdb := sql.OpenDB(guardConnector{inner: tlsHintConnector{connector, cfg}, seen: sent})
+	sdb.SetMaxOpenConns(1)
+	conn, err := connWithin(ctx, sdb, cfg.ConnectTimeout)
+	if err != nil {
+		return nil, nil, errors.Join(withReadTimeoutHint(err, cfg.ReadTimeout), sdb.Close())
+	}
+	done = func() {
+		// Best effort, as in inspect: the connection is closed right after.
+		cctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
+		if _, rerr := conn.ExecContext(cctx, "ROLLBACK"); rerr != nil {
+			lg.Debug("ROLLBACK at the end of check failed", "error", rerr)
+		}
+		if cerr := errors.Join(conn.Close(), sdb.Close()); cerr != nil {
+			lg.Debug("closing the connection of check failed", "error", cerr)
+		}
+	}
+	s = checkSnapshot(conn, dialect{}, "", db, lg)
+	// noLock: Tables must not fail for a table that is not InnoDB (C06 reports it).
+	s.noLock, s.readTimeout = true, cfg.ReadTimeout
+	s.largeTableRows = largeTableRowsOrDefault(cfg.LargeTableRows)
+	err = s.detectDialect(ctx)
+	if err == nil {
+		err = pinSession(ctx, conn, s.dialect)
+	}
+	if err == nil {
+		err = startReadOnly(ctx, conn, lg)
+	}
+	if err != nil {
+		done()
+		return nil, nil, withReadTimeoutHint(err, cfg.ReadTimeout)
+	}
+	return s, done, nil
 }
 
 // confirmed tells whether check was tried on this version of the server. It

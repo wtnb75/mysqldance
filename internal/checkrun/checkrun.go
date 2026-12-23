@@ -29,6 +29,8 @@ type Options struct {
 	Target            string
 	NoScan            bool
 	ReplaceUnmappable bool
+	// Sent, when set, gets every statement that was sent (for tests).
+	Sent func(query string)
 }
 
 // Run asks the server and returns the results in the order of Sort. The error
@@ -41,13 +43,18 @@ func Run(ctx context.Context, opt Options) ([]finding.Finding, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfs, err := conversionFindings(ctx, cfg, opt, fs)
+	if err != nil {
+		return nil, err
+	}
+	fs = append(fs, cfs...)
 	Sort(fs)
 	return fs, nil
 }
 
 // inspectOptions is what opt says about the dump, as source takes it.
 func (o Options) inspectOptions() source.InspectOptions {
-	return source.InspectOptions{Target: o.Target, NoScan: o.NoScan, ReplaceUnmappable: o.ReplaceUnmappable}
+	return source.InspectOptions{Target: o.Target, NoScan: o.NoScan, ReplaceUnmappable: o.ReplaceUnmappable, Sent: o.Sent}
 }
 
 // Sort orders the results by check ID, then by the object (database, table,

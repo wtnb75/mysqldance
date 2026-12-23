@@ -759,7 +759,8 @@ func driverConfig(cfg Config) (*mysql.Config, *slog.Logger, error) {
 	if mc.TLS, mc.AllowFallbackToPlaintext, err = tlsConfig(cfg, host); err != nil {
 		return nil, nil, err
 	}
-	// Open and Inspect build the configuration once, so this is logged once.
+	// Open and Inspect build the configuration once. C11 of check builds it again
+	// for each database (OpenCheckSnapshot), so this is logged again there.
 	if cfg.tlsChanged() {
 		lg.Warn(tlsChangedWarning)
 	}

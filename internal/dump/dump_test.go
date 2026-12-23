@@ -105,6 +105,7 @@ var tidbSkips = []struct {
 	{regexp.MustCompile(`^(TestPostgresRoundTrip|TestPostgresViews|TestPostgresViewOrderByAndHaving)$`), "TiDB prints CREATE VIEW with a column list, so its views are not output (out of scope of B-149)"},
 	{regexp.MustCompile(`^TestPostgresFloatNegativeZeroDefault$`), "TiDB does not keep a -0 in FLOAT and DOUBLE columns"},
 	{regexp.MustCompile(`^TestWarningsCarryTable$`), "TiDB drops FULLTEXT indexes"},
+	{regexp.MustCompile(`^TestCheckValues`), "mysqldance check does not run on TiDB (START TRANSACTION READ ONLY is refused)"},
 	{regexp.MustCompile(`^TestSQLiteRoundTrip$`), "TiDB prints CREATE VIEW with a column list, so its views are not output (out of scope of B-149); it also drops CHECK"},
 	{regexp.MustCompile(`^TestSQLiteFloatDoubleRoundTrip$`), "TiDB does not keep a -0 in FLOAT and DOUBLE columns"},
 	{regexp.MustCompile(`^TestLatin1AsUTF8WritesUTF8$`), "TiDB does not convert a latin1 column to mojibake, so the column that is not named does not differ"},

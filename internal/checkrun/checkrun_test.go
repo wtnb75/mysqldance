@@ -3,6 +3,7 @@ package checkrun
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestSortOrdersByIDThenObject(t *testing.T) {
 func TestInspectOptionsForwardsEveryOption(t *testing.T) {
 	got := Options{Target: "sqlite", NoScan: true, ReplaceUnmappable: true}.inspectOptions()
 	want := source.InspectOptions{Target: "sqlite", NoScan: true, ReplaceUnmappable: true}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
@@ -79,7 +80,7 @@ func TestExitCode(t *testing.T) {
 func TestParseFailOn(t *testing.T) {
 	for in, want := range map[string]finding.Severity{"error": finding.Error, "warn": finding.Warn} {
 		got, err := ParseFailOn(in)
-		if err != nil || got != want {
+		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("ParseFailOn(%q) = %v, %v", in, got, err)
 		}
 	}

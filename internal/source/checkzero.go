@@ -32,6 +32,9 @@ type InspectOptions struct {
 	// NoScan leaves out the checks that read the rows of the tables. The checks
 	// of the structure (the catalog) are not left out.
 	NoScan bool
+	// Sent, when set, gets every statement that was sent; the tests use it to
+	// see that check only reads.
+	Sent func(query string)
 }
 
 func (o InspectOptions) postgres() bool { return o.Target == TargetPostgres }
@@ -227,5 +230,5 @@ func zeroDateSettings(ctx context.Context, conn *sql.Conn) (finding.Finding, boo
 // absence of a result is not taken for "checked, nothing found".
 func noScanFinding() finding.Finding {
 	return finding.Finding{ID: "C09", Severity: finding.Info, Scope: finding.Server,
-		Message: "--no-scan: the checks that read the rows of the tables were not run (the zero dates in C09, the latin1 columns in C12, the codes without a character in C17); the checks of the structure were"}
+		Message: "--no-scan: the checks that read the rows of the tables were not run (the zero dates in C09, the latin1 columns in C12, the codes without a character in C17, the values --target cannot hold in C11); the checks of the structure were"}
 }
