@@ -21,8 +21,9 @@ const errSyntax = 1064
 // Inspect runs the checks of mysqldance check that need a connection only
 // (design document, section 13): C01 (the version and the dialect), C02 (TLS),
 // C03 (the privilege for the global read lock), C14 (the databases), C04 to
-// C07, C09, C12 and C17 (the catalog of each database that exists, and for C09,
-// C12 and C17 its rows unless opt.NoScan). It returns every result, where Open
+// C07, C09, C12, C13, C16 and C17 (the catalog of each database that exists,
+// and for C09, C12 and C17 its rows unless opt.NoScan), and C10
+// (lower_case_table_names). It returns every result, where Open
 // stops at the first error. A failure that is a result (an unsupported version, a TLS
 // handshake that failed, a missing database) is a finding; a failure that stops
 // the check from running (no connection, a wrong password, a broken query) is
@@ -124,6 +125,7 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 	}
 	// The catalog checks go through the databases that exist, in order.
 	var checked []string
+	var names []databaseTables
 	for _, f := range dfs {
 		if f.ID != "C14" || f.Severity != finding.OK {
 			continue
@@ -131,15 +133,17 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 		checked = append(checked, f.Object)
 		snap := checkSnapshot(conn, d, version, f.Object, lg)
 		snap.noLock = cfg.NoLock
+		snap.largeTableRows = largeTableRowsOrDefault(cfg.LargeTableRows)
 		cfs, err := snap.catalogFindings(ctx, opt)
 		if err != nil {
 			return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 		}
 		fs = append(fs, cfs...)
+		names = append(names, databaseTables{name: f.Object, tables: snap.baseTables})
 	}
 	if len(checked) == 0 {
 		// Every database was reported by C14: C09, C12 and C17 do not run, so neither
-		// do the server-wide notes, nor C03.
+		// do the server-wide notes, C10, nor C03.
 		return fs, nil
 	}
 	// A server without a global read lock (TiDB) has no privilege for it to check.
@@ -150,6 +154,11 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 		}
 		fs = append(fs, f)
 	}
+	lctn, err := lowerCaseTableNames(ctx, conn)
+	if err != nil {
+		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
+	}
+	fs = append(fs, caseNameFindings(lctn, names)...)
 	zf, found, err := zeroDateSettings(ctx, conn)
 	if err != nil {
 		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)

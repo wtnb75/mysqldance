@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 )
 
@@ -86,11 +87,14 @@ func markJSONDefs(cols []ColumnDef, rows []columnRow) []ColumnDef {
 // also how --exclude-table names are compared.
 func (s *Snapshot) FoldsTableCase(ctx context.Context) (_ bool, err error) {
 	defer func() { err = s.hint(err) }()
-	var n int
-	if err := s.conn.QueryRowContext(ctx, "SELECT @@lower_case_table_names").Scan(&n); err != nil {
-		return false, err
-	}
-	return n != 0, nil
+	n, err := lowerCaseTableNames(ctx, s.conn)
+	return n != 0, err
+}
+
+// lowerCaseTableNames reads the server's lower_case_table_names.
+func lowerCaseTableNames(ctx context.Context, conn *sql.Conn) (n int, err error) {
+	err = conn.QueryRowContext(ctx, "SELECT @@lower_case_table_names").Scan(&n)
+	return n, err
 }
 
 // CatalogTypeName returns the name the driver gives a column of the type

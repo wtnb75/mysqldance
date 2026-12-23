@@ -22,7 +22,8 @@ const errTableAccessDenied = 1142
 // catalogFindings runs the checks of mysqldance check that read the catalog of
 // one database (design document, section 13.4): C04 (the definition of the
 // views), C05 (the columns and the triggers the account may read), C06 (tables
-// that are not InnoDB), C07 (objects of a type that cannot be dumped), C09
+// that are not InnoDB), C07 (objects of a type that cannot be dumped), C13
+// (large tables without a key), C16 (character sets and collations), C09
 // (the zero dates of the columns), C12 (latin1 columns with bytes that are not
 // ASCII) and C17 (codes that a character set has no character for). C09, C12 and
 // C17 are the ones that read rows (rowFindings). Where
@@ -71,6 +72,14 @@ func (s *Snapshot) catalogFindings(ctx context.Context, opt InspectOptions) ([]f
 
 	out = append(out, lockFindings(s.dialect, s.noLock, engines)...)
 	out = append(out, s.qualify(tableTypeFindings(list))...)
+
+	sfs, err := s.structureFindings(ctx, list, tables)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, sfs...)
+	// Kept for C10, which looks at the names of every database together.
+	s.baseTables = tables
 
 	// C09: the default is read from the catalog, so it is checked also with
 	// --no-scan; the values need a pass over the rows.

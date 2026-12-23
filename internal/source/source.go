@@ -92,6 +92,9 @@ type Snapshot struct {
 	// list from none.
 	tableList   []tableRow
 	tableListed bool
+	// baseTables are the base tables, sorted by name, that catalogFindings
+	// (mysqldance check) listed.
+	baseTables []string
 	// sortMemory and sortFile are Config.SortMemory and Config.SortFile.
 	sortMemory int64
 	sortFile   extsort.NewFile
