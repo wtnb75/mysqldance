@@ -281,7 +281,8 @@ func (e *lineError) Error() string { return fmt.Sprintf("line %d: %v", e.line, e
 func (e *lineError) Unwrap() error { return e.err }
 
 // walkData reads a data file line by line: the header, the USE statement, the
-// INSERT statements and their rows. A line that is none of these is an error.
+// INSERT statements and their rows, and the lines of the transaction around
+// them (a file written with --no-transaction has none). A line that is none of these is an error.
 func walkData(path string, h dataHandler) (err error) {
 	rc, err := openFile(path)
 	if err != nil {
@@ -319,6 +320,10 @@ func handleLine(line []byte, open *bool, vals *[][]byte, h dataHandler) error {
 	switch {
 	case len(line) == 0, bytes.HasPrefix(line, []byte("-- ")), bytes.HasPrefix(line, []byte("SET ")), bytes.HasPrefix(line, []byte(`\C `)):
 		return nil
+	case string(line) == "START TRANSACTION;", string(line) == "COMMIT;":
+		if *open {
+			return errors.New("a transaction starts or ends inside an INSERT statement")
+		}
 	case bytes.HasPrefix(line, []byte("USE ")):
 		name, rest, ok := parseIdent(string(line[4:]))
 		if !ok || rest != ";" {

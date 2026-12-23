@@ -19,6 +19,7 @@ type MySQL struct {
 	data               datafile.Options
 	keepDefiner        bool
 	sqlSecurityInvoker bool
+	noTransaction      bool
 	mark               string // the masked-output line (B-175), or ""
 }
 
@@ -39,6 +40,14 @@ func (m *MySQL) WithKeepDefiner(keep bool) *MySQL {
 // The default leaves SQL SECURITY as SHOW CREATE returned it. It returns m.
 func (m *MySQL) WithSQLSecurityInvoker(invoker bool) *MySQL {
 	m.sqlSecurityInvoker = invoker
+	return m
+}
+
+// WithTransaction sets whether the statements of each data file are one
+// transaction, between START TRANSACTION and COMMIT (B-243). That is the
+// default; --no-transaction turns it off. It returns m.
+func (m *MySQL) WithTransaction(wrap bool) *MySQL {
+	m.noTransaction = !wrap
 	return m
 }
 
@@ -214,7 +223,11 @@ func warnDBInBodies(s Schema, refs []bodyRef) {
 // column and reports them as Warnings (B-234).
 func (m *MySQL) NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowWriter, error) {
 	w := &mysqlRowWriter{table: t.Name, columns: t.Columns, hex: make([]int, len(t.Columns)), charsets: make([]string, len(t.Columns))}
-	w.RowWriter = newStreamWriter(t, open, datafile.HeaderMarked(db, m.mark), "", sqlvalue.QuoteIdent, m.data, w.literals)
+	sw := newStreamWriter(t, open, datafile.HeaderMarked(db, m.mark), "", sqlvalue.QuoteIdent, m.data, w.literals)
+	if !m.noTransaction {
+		sw.stream.WrapStatements("START TRANSACTION;\n", "COMMIT;\n")
+	}
+	w.RowWriter = sw
 	return w, nil
 }
 

@@ -223,7 +223,7 @@ type streamWriter struct {
 // newStreamWriter returns a RowWriter for t. header and footer surround every
 // file and quote renders identifiers (see datafile.WriteStatements).
 func newStreamWriter(t source.TableInfo, open OpenFile, header, footer string, quote func(string) string,
-	opt datafile.Options, literal func([]sqlvalue.Value) ([]string, error)) RowWriter {
+	opt datafile.Options, literal func([]sqlvalue.Value) ([]string, error)) *streamWriter {
 	cols := make([]string, len(t.Columns))
 	for i, c := range t.Columns {
 		cols[i] = c.Name

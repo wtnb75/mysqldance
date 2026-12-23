@@ -49,6 +49,10 @@ type Options struct {
 	// in the default MySQL writer (--sql-security=invoker). Like Data, it
 	// cannot be combined with Writer.
 	SQLSecurityInvoker bool
+	// NoTransaction writes the data files of the default MySQL writer without
+	// START TRANSACTION and COMMIT (--no-transaction). Like Data, it cannot be
+	// combined with Writer.
+	NoTransaction bool
 	// Writer renders the dump files; nil means the MySQL writer built from Data.
 	Writer writer.Writer
 	// FileMode is the exact permission of the output files; 0 means 0666
@@ -316,9 +320,10 @@ func Run(ctx context.Context, opt Options) (err error) {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
 	if opt.Writer == nil {
-		opt.Writer = writer.NewMySQL(opt.Data).WithKeepDefiner(opt.KeepDefiner).WithSQLSecurityInvoker(opt.SQLSecurityInvoker)
-	} else if opt.Data != (datafile.Options{}) || opt.KeepDefiner || opt.SQLSecurityInvoker {
-		return errors.New("Options.Data, Options.KeepDefiner and Options.SQLSecurityInvoker configure the default writer and cannot be combined with Options.Writer")
+		opt.Writer = writer.NewMySQL(opt.Data).WithKeepDefiner(opt.KeepDefiner).WithSQLSecurityInvoker(opt.SQLSecurityInvoker).
+			WithTransaction(!opt.NoTransaction)
+	} else if opt.Data != (datafile.Options{}) || opt.KeepDefiner || opt.SQLSecurityInvoker || opt.NoTransaction {
+		return errors.New("Options.Data, Options.KeepDefiner, Options.SQLSecurityInvoker and Options.NoTransaction configure the default writer and cannot be combined with Options.Writer")
 	}
 	// A value read as UTF-8 under a column that stays latin1 turns into "?" on
 	// restore (design 14), so the MySQL writer rewrites the declarations (B-127).

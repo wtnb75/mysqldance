@@ -353,6 +353,11 @@ rule of a column). They count only as the first argument.
                              written for (default mysql). sqlite and postgres
                              write tables, indexes and data, not views; see the
                              README
+      --no-transaction       with --target mysql, do not put START TRANSACTION
+                             and COMMIT around the INSERT statements of a data
+                             file. By default each file restores as one
+                             transaction. An error with --target sqlite or
+                             postgres
       --definer MODE         strip (default) or keep. strip removes the DEFINER
                              clause of views, triggers, routines and events, so
                              they belong to the user who restores; keep writes
@@ -538,6 +543,7 @@ rule of a column). They count only as the first argument.
 		noLock, showVersion, caseSafeNames                     bool
 		strictColumns, strictRules, replaceUnmappable          bool
 		gitCommit, gitPush                                     bool
+		noTransaction                                          bool
 		gitMessage, gitRemote                                  string
 		fileMode, dirMode                                      string
 		sortMemory                                             string
@@ -570,6 +576,7 @@ rule of a column). They count only as the first argument.
 	fs.StringVar(&output, "o", "", "")
 	fs.StringVar(&output, "output", "", "")
 	fs.StringVar(&target, "target", targetMySQL, "")
+	fs.BoolVar(&noTransaction, "no-transaction", false, "")
 	fs.StringVar(&definer, "definer", definerStrip, "")
 	fs.StringVar(&sqlSecurity, "sql-security", sqlSecurityKeep, "")
 	fs.BoolVar(&caseSafeNames, "case-safe-names", false, "")
@@ -700,6 +707,8 @@ rule of a column). They count only as the first argument.
 		return usage("--summary-format must be %s or %s, not %q", summaryTable, summaryJSON, summaryFormat)
 	case len(pgSchemas) > 0 && target != targetPostgres:
 		return usage("--pg-schema applies to --target %s only", targetPostgres)
+	case noTransaction && target != targetMySQL:
+		return usage("--no-transaction applies to --target %s only", targetMySQL)
 	case rowsPerInsert == 0 || rowsPerInsert > math.MaxUint32:
 		return usage("--rows-per-insert must be between 1 and %d", uint64(math.MaxUint32))
 	case rowsPerFile > math.MaxUint32:
@@ -854,6 +863,7 @@ rule of a column). They count only as the first argument.
 		opt.Writer = writer.NewPostgres(data).WithSchemaNames(schemaNames).WithReplaceUnmappable(replaceUnmappable)
 	default:
 		opt.Data = data
+		opt.NoTransaction = noTransaction
 		// Only the MySQL writer can keep a DEFINER: SQLite and PostgreSQL write
 		// no routines, triggers or events, and convert views without the clause,
 		// so the flag does nothing there (B-111).

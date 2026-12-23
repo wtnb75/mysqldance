@@ -261,7 +261,8 @@ func TestMySQLRoutinesWithoutDefiner(t *testing.T) {
 
 func TestMySQLDataMatchesDatafile(t *testing.T) {
 	opt := datafile.Options{RowsPerInsert: 3, RowsPerFile: 4}
-	w := NewMySQL(opt)
+	// Without the transaction, which datafile.Write does not know of.
+	w := NewMySQL(opt).WithTransaction(false)
 	tab := source.TableInfo{Name: "t", Columns: []sqlvalue.Column{intCol("id")}, OrderBy: []string{"id"}}
 	rows := intRows(40)
 

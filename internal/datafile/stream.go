@@ -10,7 +10,7 @@ import (
 // order, as the INSERT statements of one or more data files. Only the row being
 // added and the write buffer are held, so memory does not grow with the number
 // of rows. The bytes are those of Split followed by WriteStatements on each
-// group. Where a file ends depends on the row alone. Where a statement ends
+// group, plus the two strings of WrapStatements if it was called. Where a file ends depends on the row alone. Where a statement ends
 // depends on the row and on the bytes since the previous cut (MaxInsertBytes);
 // neither depends on how many rows follow.
 type Stream struct {
@@ -20,6 +20,8 @@ type Stream struct {
 	head    string // the "INSERT INTO ... VALUES\n" prefix
 	keyCols []int
 	opt     Options
+	begins  string // written before the first statement of a file (WrapStatements)
+	ends    string // written after the last statement of a file
 
 	f       *fileStream
 	nextNew bool // the open file ended with the last row; start a new one on the next
@@ -52,6 +54,11 @@ func NewStream(open func() (io.WriteCloser, error), header, footer string, quote
 	head.WriteString(" VALUES\n")
 	return &Stream{open: open, header: header, footer: footer, head: head.String(), keyCols: keyCols, opt: opt}
 }
+
+// WrapStatements makes every file that has rows hold begin before its first
+// statement and end after its last one, such as START TRANSACTION and COMMIT.
+// A file without rows gets neither. It must be called before the first Add.
+func (s *Stream) WrapStatements(begin, end string) { s.begins, s.ends = begin, end }
 
 // Add writes one row. After an error the Stream is unusable and Close reports
 // the same error.
@@ -100,7 +107,7 @@ func (s *Stream) begin() error {
 	if err != nil {
 		return err
 	}
-	s.f = &fileStream{wc: wc, bw: bufio.NewWriter(wc), head: s.head, opt: s.opt}
+	s.f = &fileStream{wc: wc, bw: bufio.NewWriter(wc), head: s.head, opt: s.opt, begins: s.begins, ends: s.ends}
 	_, err = s.f.bw.WriteString(s.header)
 	return err
 }
@@ -120,6 +127,8 @@ type fileStream struct {
 	bw      *bufio.Writer
 	head    string
 	opt     Options
+	begins  string // owed before the first statement
+	ends    string // owed after the last statement, if there is one
 	open    bool   // a statement is open
 	size    int    // bytes of the open statement
 	pending string // the separator owed after the previous row
@@ -130,6 +139,8 @@ func (f *fileStream) add(row []string) error {
 		if _, err := f.bw.WriteString(f.pending); err != nil {
 			return err
 		}
+	} else if _, err := f.bw.WriteString(f.begins); err != nil { // the first row
+		return err
 	}
 	if !f.open {
 		if _, err := f.bw.WriteString(f.head); err != nil {
@@ -164,8 +175,8 @@ func (f *fileStream) add(row []string) error {
 	return nil
 }
 
-// end closes the last statement, writes the footer, flushes and closes the
-// file. The file is closed even when writing failed.
+// end closes the last statement, writes ends and the footer, flushes and closes
+// the file. The file is closed even when writing failed.
 func (f *fileStream) end(footer string) (err error) {
 	defer func() {
 		if cerr := f.wc.Close(); err == nil {
@@ -173,7 +184,7 @@ func (f *fileStream) end(footer string) (err error) {
 		}
 	}()
 	if f.pending != "" {
-		if _, err = f.bw.WriteString(";\n"); err != nil {
+		if _, err = f.bw.WriteString(";\n" + f.ends); err != nil {
 			return err
 		}
 	}
