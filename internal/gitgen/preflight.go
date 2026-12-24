@@ -93,8 +93,9 @@ func checkBinary(ctx context.Context, o Options) error {
 			return fmt.Errorf("--git-path: %w", err)
 		}
 	}
-	// "." and not the output directory, which may not exist yet.
-	out, err := o.repo(".").git(ctx, "--version")
+	// No directory: the output directory may not exist yet, and the current one
+	// may be one that cannot be entered.
+	out, err := o.repo("").git(ctx, "--version")
 	if err != nil {
 		return fmt.Errorf("cannot run %s: %w", path, err)
 	}

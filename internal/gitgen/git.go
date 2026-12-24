@@ -77,8 +77,8 @@ func (o Options) log() *slog.Logger {
 	return o.Log
 }
 
-// repo runs git in one directory. bin is the executable; empty means "git"
-// from PATH.
+// repo runs git in one directory; an empty dir leaves git in the current one.
+// bin is the executable; empty means "git" from PATH.
 type repo struct{ dir, bin string }
 
 // scrubbed are the variables that would point git at another repository, object
@@ -117,14 +117,18 @@ func (r repo) git(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimRight(out, "\r\n"), err
 }
 
-// run runs git -C dir args with extra environment variables and stdin, and
+// run runs git -C dir args (no -C when dir is empty) with extra environment variables and stdin, and
 // returns the raw standard output. A failure carries the standard error.
 func (r repo) run(ctx context.Context, env []string, stdin string, args ...string) (string, error) {
 	bin := r.bin
 	if bin == "" {
 		bin = "git"
 	}
-	cmd := exec.CommandContext(ctx, bin, append([]string{"-C", r.dir}, args...)...)
+	argv := args
+	if r.dir != "" {
+		argv = append([]string{"-C", r.dir}, args...)
+	}
+	cmd := exec.CommandContext(ctx, bin, argv...)
 	// git never asks for a credential on a terminal: an unattended run (cron, a
 	// service) would wait for a password nobody types. Every call gets it, so a
 	// later command that can reach a remote is covered too; env comes last, so

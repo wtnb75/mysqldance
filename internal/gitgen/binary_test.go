@@ -139,3 +139,22 @@ func TestPreflightBadBinary(t *testing.T) {
 		})
 	}
 }
+
+// The run may start in a directory it cannot enter (sudo -u from /root), so no
+// check may depend on the current directory.
+func TestPreflightFromUnsearchableCwd(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs permission bits that apply to this user")
+	}
+	isolateGit(t)
+	out := filepath.Join(t.TempDir(), "out")
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	if err := os.Chmod(cwd, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cwd, 0o700) })
+	if err := Preflight(context.Background(), Options{Dir: out}); err != nil {
+		t.Fatal(err)
+	}
+}
