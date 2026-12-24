@@ -159,7 +159,7 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 	if err != nil {
 		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 	}
-	fs = append(fs, caseNameFindings(lctn, names)...)
+	fs = append(fs, caseNameFindings(lctn, opt.CaseSafeNames, names)...)
 	zf, found, err := zeroDateSettings(ctx, conn)
 	if err != nil {
 		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)

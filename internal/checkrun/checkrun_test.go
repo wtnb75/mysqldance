@@ -39,8 +39,8 @@ func TestSortOrdersByIDThenObject(t *testing.T) {
 }
 
 func TestInspectOptionsForwardsEveryOption(t *testing.T) {
-	got := Options{Target: "sqlite", NoScan: true, ReplaceUnmappable: true}.inspectOptions()
-	want := source.InspectOptions{Target: "sqlite", NoScan: true, ReplaceUnmappable: true}
+	got := Options{Target: "sqlite", NoScan: true, ReplaceUnmappable: true, CaseSafeNames: true}.inspectOptions()
+	want := source.InspectOptions{Target: "sqlite", NoScan: true, ReplaceUnmappable: true, CaseSafeNames: true}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

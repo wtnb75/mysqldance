@@ -77,4 +77,13 @@ func TestInspectTableNamesThatDifferOnlyInCase(t *testing.T) {
 	if len(c10) != 1 || c10[0].Object != db+".t1" || c10[0].Severity != finding.Error {
 		t.Errorf("C10 = %+v", c10)
 	}
+
+	// The dump with --case-safe-names writes both files.
+	fs, err = InspectWith(context.Background(), cfg, []string{db}, InspectOptions{CaseSafeNames: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c10 := byID(fs, "C10"); len(c10) != 0 {
+		t.Errorf("C10 with CaseSafeNames = %+v", c10)
+	}
 }

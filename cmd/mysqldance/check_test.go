@@ -73,6 +73,31 @@ func TestParseCheckTargetAndNoScan(t *testing.T) {
 	}
 }
 
+func TestParseCheckCaseSafeNames(t *testing.T) {
+	got, err := parseCheck([]string{"shop"}, noEnv, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CaseSafeNames {
+		t.Error("CaseSafeNames is on by default")
+	}
+	// Before and after the database.
+	for _, args := range [][]string{{"--case-safe-names", "shop"}, {"shop", "--case-safe-names"}} {
+		got, err := parseCheck(args, noEnv, io.Discard)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if !got.CaseSafeNames {
+			t.Errorf("%v: CaseSafeNames is off", args)
+		}
+	}
+	var help bytes.Buffer
+	_, _ = parseCheck([]string{"--help"}, noEnv, &help)
+	if !strings.Contains(help.String(), "\n      --case-safe-names ") {
+		t.Errorf("the help does not list the flag:\n%s", help.String())
+	}
+}
+
 func TestCheckHelpListsTheChecks(t *testing.T) {
 	var help bytes.Buffer
 	_, _ = parseCheck([]string{"--help"}, noEnv, &help)

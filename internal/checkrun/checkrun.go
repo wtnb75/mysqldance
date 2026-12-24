@@ -25,10 +25,12 @@ type Options struct {
 	Log    *slog.Logger
 	// Target is the --target of the dump that check asks about (mysql, sqlite or
 	// postgres; empty means mysql). NoScan leaves out the checks that read rows.
-	// ReplaceUnmappable is the --replace-unmappable of that dump.
+	// ReplaceUnmappable is the --replace-unmappable of that dump, and
+	// CaseSafeNames its --case-safe-names.
 	Target            string
 	NoScan            bool
 	ReplaceUnmappable bool
+	CaseSafeNames     bool
 	// Sent, when set, gets every statement that was sent (for tests).
 	Sent func(query string)
 }
@@ -54,7 +56,7 @@ func Run(ctx context.Context, opt Options) ([]finding.Finding, error) {
 
 // inspectOptions is what opt says about the dump, as source takes it.
 func (o Options) inspectOptions() source.InspectOptions {
-	return source.InspectOptions{Target: o.Target, NoScan: o.NoScan, ReplaceUnmappable: o.ReplaceUnmappable, Sent: o.Sent}
+	return source.InspectOptions{Target: o.Target, NoScan: o.NoScan, ReplaceUnmappable: o.ReplaceUnmappable, CaseSafeNames: o.CaseSafeNames, Sent: o.Sent}
 }
 
 // Sort orders the results by check ID, then by the object (database, table,
