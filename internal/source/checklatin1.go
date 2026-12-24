@@ -297,8 +297,7 @@ func (s *Snapshot) scanLatin1(ctx context.Context, table string, key []columnRow
 // first in it. row is the buffer for their values, one for each column of t.
 func latin1RowName(t TableInfo, l cellLayout, row []sqlvalue.Value) (string, error) {
 	for i, c := range t.Columns {
-		lost, orig := l.checks(i)
-		v, err := cellValue(t.Name, c, l.raw[l.cell[i]], lost, orig)
+		v, err := cellValue(t.Name, c, l.raw[l.cell[i]], l.lost(i))
 		if err != nil {
 			return "", err
 		}

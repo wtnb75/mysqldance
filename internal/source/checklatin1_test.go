@@ -240,7 +240,7 @@ func TestLatin1FindingQuotesTheRecommendationForAShell(t *testing.T) {
 	}
 }
 
-// A key column with unassigned codes takes two more items (B-233, B-278), so the
+// A key column with unassigned codes takes one more item (B-233, B-238), so the
 // columns after it must not shift.
 func TestLatin1RowNameSkipsTheCheckItems(t *testing.T) {
 	ti := TableInfo{Name: "t", OrderBy: []string{"a", "id"}, Columns: []sqlvalue.Column{
@@ -248,7 +248,7 @@ func TestLatin1RowNameSkipsTheCheckItems(t *testing.T) {
 		{Name: "id", TypeName: "INT"},
 	}}
 	l := newCellLayout(ti.Columns)
-	copy(l.raw, []sql.RawBytes{sql.RawBytes("k"), sql.RawBytes("0"), nil, sql.RawBytes("7")})
+	copy(l.raw, []sql.RawBytes{sql.RawBytes("k"), nil, sql.RawBytes("7")})
 	got, err := latin1RowName(ti, l, make([]sqlvalue.Value, 2))
 	if err != nil {
 		t.Fatal(err)

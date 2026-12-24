@@ -84,6 +84,21 @@ func TestHexOverMaxAllowedPacketOnAServer(t *testing.T) {
 		}
 	})
 
+	// The mark of a missing HEX comes from a COALESCE (B-238), which must not be
+	// dropped for a column that cannot hold NULL.
+	t.Run("a lost value of a NOT NULL column stops the dump", func(t *testing.T) {
+		db := uniqueName(t)
+		e.createDB(t, db)
+		e.exec(t,
+			"CREATE TABLE t (id INT PRIMARY KEY, v LONGTEXT CHARACTER SET cp932 NOT NULL)",
+			"INSERT INTO t VALUES (1, CONCAT(REPEAT(_cp932 'a', "+n+"), _cp932 X'8540'))",
+		)
+		err := Run(context.Background(), Options{Source: e.cfg, DBs: []string{db}, OutDir: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), "max_allowed_packet") {
+			t.Errorf("err = %v, want the stop on max_allowed_packet", err)
+		}
+	})
+
 	t.Run("a large value that makes the trip is written as before", func(t *testing.T) {
 		db := uniqueName(t)
 		e.createDB(t, db)

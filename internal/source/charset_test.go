@@ -34,25 +34,21 @@ func TestHasUnassignedCodesIgnoresCase(t *testing.T) {
 	}
 }
 
-// TestLossCheckSelect checks the item that says whether a value is lost, apart
-// from its HEX (B-278). A NULL value is not lost; a comparison that gives NULL is.
-func TestLossCheckSelect(t *testing.T) {
-	got := lossCheckSelect(sqlvalue.Column{Name: "a`b", TypeName: "VARCHAR", CharacterSet: "cp932"})
+// TestLostCheckSelect checks the one item of a column (B-238): NULL when the
+// value is NULL or comes back from utf8mb4 as it was, else its original bytes in
+// hex, and the mark when the server gives no HEX (B-278).
+func TestLostCheckSelect(t *testing.T) {
+	got := lostCheckSelect(sqlvalue.Column{Name: "a`b", TypeName: "VARCHAR", CharacterSet: "cp932"})
 	want := "CASE WHEN `a``b` IS NULL OR CONVERT(CONVERT(`a``b` USING utf8mb4) USING cp932) COLLATE cp932_bin = `a``b` COLLATE cp932_bin" +
-		" THEN 0 ELSE 1 END"
+		" THEN NULL ELSE COALESCE(HEX(CAST(`a``b` AS BINARY)), '-') END"
 	if got != want {
-		t.Errorf("lossCheckSelect = %q, want %q", got, want)
+		t.Errorf("lostCheckSelect = %q, want %q", got, want)
 	}
 }
 
-// TestRawCheckSelect checks the select item that finds a value the character set
-// cannot give back (design document, section 11): the original bytes in hex when
-// utf8mb4 cannot round-trip the value, and NULL otherwise.
-func TestRawCheckSelect(t *testing.T) {
-	got := rawCheckSelect(sqlvalue.Column{Name: "a`b", TypeName: "VARCHAR", CharacterSet: "cp932"})
-	want := "CASE WHEN CONVERT(CONVERT(`a``b` USING utf8mb4) USING cp932) COLLATE cp932_bin = `a``b` COLLATE cp932_bin" +
-		" THEN NULL ELSE HEX(CAST(`a``b` AS BINARY)) END"
-	if got != want {
-		t.Errorf("rawCheckSelect = %q, want %q", got, want)
+// The mark of a value without a HEX must not be taken for a HEX.
+func TestNoHexMarkIsNotHex(t *testing.T) {
+	if strings.ContainsAny(noHexMark, "0123456789ABCDEFabcdef") || noHexMark == "" {
+		t.Errorf("noHexMark = %q", noHexMark)
 	}
 }

@@ -9,16 +9,16 @@ import (
 	"mysqldance/internal/sqlvalue"
 )
 
-// unassignedColumn is c as lossCheckSelect takes it.
+// unassignedColumn is c as lostCheckSelect takes it.
 func unassignedColumn(c columnRow) sqlvalue.Column {
 	return sqlvalue.Column{Name: c.name, CharacterSet: c.charset}
 }
 
 // unassignedQuery is the query that counts, in one pass over the table, the
 // values of each of cols that the dump would read the original bytes of. The
-// condition is the item of the dump itself (lossCheckSelect), so that the two
-// cannot differ: it also holds where the conversion gives NULL, which a negated
-// comparison would not count. A table without rows gives 0, not NULL.
+// counted item is that of the dump itself (lostCheckSelect), so that the two
+// cannot differ: it is not NULL also where the conversion gives NULL, which a
+// negated comparison would not count. A table without rows gives 0, not NULL.
 //
 // With overHex, a second count of each column follows, in the same order: the
 // values among them whose HEX the server does not give, on which the dump of
@@ -26,12 +26,11 @@ func unassignedColumn(c columnRow) sqlvalue.Column {
 func (s *Snapshot) unassignedQuery(table string, cols []columnRow, overHex bool) string {
 	parts := make([]string, len(cols))
 	for i, c := range cols {
-		parts[i] = "COALESCE(SUM(" + lossCheckSelect(unassignedColumn(c)) + "), 0)"
+		parts[i] = "COUNT(" + lostCheckSelect(unassignedColumn(c)) + ")"
 	}
 	if overHex {
 		for _, c := range cols {
-			col := unassignedColumn(c)
-			parts = append(parts, "COALESCE(SUM(("+lossCheckSelect(col)+") = 1 AND ("+rawCheckSelect(col)+") IS NULL), 0)")
+			parts = append(parts, "COALESCE(SUM(("+lostCheckSelect(unassignedColumn(c))+") = '"+noHexMark+"'), 0)")
 		}
 	}
 	return "SELECT " + strings.Join(parts, ", ") + " FROM " + s.qualified(table)
