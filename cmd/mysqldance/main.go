@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -505,6 +506,9 @@ rule of a column). They count only as the first argument.
                              the git repository in the output directory, which
                              is made if missing. The directory must be the top
                              of a repository of its own, kept for this tool
+      --git-path FILE        absolute path of the git executable to use for
+                             every git command (default: git from PATH). Its
+                             path and version are logged. Needs --git-commit
       --git-message TEXT     commit message of the generation (default
                              "mysqldance: dump DB..."). Needs --git-commit
       --git-push             push the generations the remote lacks. Needs
@@ -551,7 +555,7 @@ rule of a column). They count only as the first argument.
 		strictColumns, strictRules, replaceUnmappable          bool
 		gitCommit, gitPush                                     bool
 		noTransaction                                          bool
-		gitMessage, gitRemote                                  string
+		gitMessage, gitRemote, gitPath                         string
 		fileMode, dirMode                                      string
 		sortMemory                                             string
 		port, jobs, keepDaily, keepWeekly                      int
@@ -613,6 +617,7 @@ rule of a column). They count only as the first argument.
 	fs.BoolVar(&gitCommit, "git-commit", false, "")
 	fs.StringVar(&gitMessage, "git-message", "", "")
 	fs.BoolVar(&gitPush, "git-push", false, "")
+	fs.StringVar(&gitPath, "git-path", "", "")
 	fs.StringVar(&gitRemote, "git-remote", "", "")
 	fs.IntVar(&keepDaily, "keep-daily", 0, "")
 	fs.IntVar(&keepWeekly, "keep-weekly", 0, "")
@@ -650,10 +655,14 @@ rule of a column). They count only as the first argument.
 	// 0 is a value the user can give, and an invalid one, so "not given" is told
 	// from it by visiting the flags that were set.
 	keepDailyGiven, keepWeeklyGiven, summaryFormatGiven := false, false, false
+	// An empty --git-path is not "unset": it is not an absolute path, and falling
+	// back to PATH would run a git the user did not mean.
+	gitPathGiven := false
 	fs.Visit(func(f *flag.Flag) {
 		keepDailyGiven = keepDailyGiven || f.Name == "keep-daily"
 		keepWeeklyGiven = keepWeeklyGiven || f.Name == "keep-weekly"
 		summaryFormatGiven = summaryFormatGiven || f.Name == "summary-format"
+		gitPathGiven = gitPathGiven || f.Name == "git-path"
 	})
 	usage := func(format string, a ...any) (dump.Options, error) {
 		_, _ = fmt.Fprintf(stderr, "mysqldance: "+format+"\n", a...)
@@ -696,6 +705,10 @@ rule of a column). They count only as the first argument.
 		return usage("--git-push needs --git-commit")
 	case gitMessage != "" && !gitCommit:
 		return usage("--git-message needs --git-commit")
+	case gitPathGiven && !gitCommit:
+		return usage("--git-path needs --git-commit")
+	case gitPathGiven && !filepath.IsAbs(gitPath):
+		return usage("--git-path must be an absolute path, not %q", gitPath)
 	case gitRemote != "" && !gitPush:
 		return usage("--git-remote needs --git-push")
 	case keepDailyGiven && !gitCommit:
@@ -858,7 +871,7 @@ rule of a column). They count only as the first argument.
 			remote = "origin"
 		}
 		// An empty message stays empty here: dump.Run fills it from the databases.
-		opt.Git = &gitgen.Options{Message: gitMessage, Push: gitPush, Remote: remote, KeepDaily: keepDaily, KeepWeekly: keepWeekly}
+		opt.Git = &gitgen.Options{Message: gitMessage, Binary: gitPath, Push: gitPush, Remote: remote, KeepDaily: keepDaily, KeepWeekly: keepWeekly}
 	}
 	// dump builds the MySQL writer from Data; another writer takes the options
 	// itself, and dump refuses both.

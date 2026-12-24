@@ -58,6 +58,34 @@ func TestParseGitFlagsNeedTheirOwners(t *testing.T) {
 	}
 }
 
+func TestParseGitPath(t *testing.T) {
+	got, err := parseArgs([]string{"-o", "d", "--git-commit", "--git-path=/opt/custom/bin/git-2.54.0", "db"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Git == nil || got.Git.Binary != "/opt/custom/bin/git-2.54.0" {
+		t.Fatalf("Git = %+v", got.Git)
+	}
+}
+
+func TestParseGitPathUsageErrors(t *testing.T) {
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--git-path", "/usr/bin/git"}, "--git-path needs --git-commit"},
+		{[]string{"--git-path="}, "--git-path needs --git-commit"},
+		{[]string{"--git-commit", "--git-path", "bin/git"}, "--git-path must be an absolute path"},
+		{[]string{"--git-commit", "--git-path="}, "--git-path must be an absolute path"},
+	} {
+		var stderr bytes.Buffer
+		_, err := parseArgsTo(append(tt.args, "-o", "d", "db"), noEnv, &stderr)
+		if !errors.Is(err, errUsage) || !strings.Contains(stderr.String(), tt.want) {
+			t.Errorf("%v: err = %v, stderr = %q, want a usage error saying %q", tt.args, err, stderr.String(), tt.want)
+		}
+	}
+}
+
 // A directory that cannot hold generations is refused before anything is dumped,
 // so the record must not say a dump failed.
 func TestLogRunErrorGitPreflight(t *testing.T) {

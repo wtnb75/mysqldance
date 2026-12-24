@@ -15,7 +15,7 @@ import (
 // generations whole, and the next run sends them, since they are still missing on
 // the remote.
 func Push(ctx context.Context, o Options) ([]string, error) {
-	r := repo{o.Dir}
+	r := o.repo(o.Dir)
 	remote := o.remote()
 
 	kinds := []string{"refs/heads/daily"}

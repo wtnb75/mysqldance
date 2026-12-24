@@ -49,7 +49,7 @@ type Result struct {
 // silent gap in the backup. The user's own branches and tags are not touched.
 func Commit(ctx context.Context, o Options, written []string) (Result, error) {
 	log := o.log()
-	r := repo{o.Dir}
+	r := o.repo(o.Dir)
 	if err := setUpRepo(ctx, r, o.Dir, o.DirMode); err != nil {
 		return Result{}, err
 	}
