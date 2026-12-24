@@ -128,7 +128,7 @@ func TestExcludedRefsWarnings(t *testing.T) {
 		"CREATE VIEW v_other AS SELECT id FROM other",
 	)
 	s := openSnapshot(t, excludeCfg(cfg, db+".parent"), db)
-	got, err := s.ExcludedRefs(context.Background())
+	got, err := s.ExcludedRefs(context.Background(), true)
 	if err != nil {
 		t.Fatalf("ExcludedRefs: %v", err)
 	}
@@ -153,9 +153,19 @@ func TestExcludedRefsWarnings(t *testing.T) {
 		t.Errorf("warnings = %+v, want one for the foreign key and one for v_parent", got)
 	}
 
+	// An output that leaves such a foreign key out gets the view warning only:
+	// its writer reports the key.
+	without, err := s.ExcludedRefs(context.Background(), false)
+	if err != nil {
+		t.Fatalf("ExcludedRefs without foreign keys: %v", err)
+	}
+	if len(without) != 1 || !strings.Contains(without[0].Message, "view `v_parent` reads table `parent`") {
+		t.Errorf("warnings without foreign keys = %+v, want the one for v_parent", without)
+	}
+
 	// Without an exclusion there is nothing to say.
 	s2 := openSnapshot(t, cfg, db)
-	if got, err := s2.ExcludedRefs(context.Background()); err != nil || len(got) != 0 {
+	if got, err := s2.ExcludedRefs(context.Background(), true); err != nil || len(got) != 0 {
 		t.Errorf("ExcludedRefs without exclusion = %+v, %v; want none", got, err)
 	}
 }
@@ -169,7 +179,7 @@ func TestExcludedRefsSkipsExcludedReferrer(t *testing.T) {
 		"CREATE TABLE child (id INT PRIMARY KEY, pid INT, CONSTRAINT child_fk FOREIGN KEY (pid) REFERENCES parent (id))",
 	)
 	s := openSnapshot(t, excludeCfg(cfg, db+".parent", db+".child"), db)
-	if got, err := s.ExcludedRefs(context.Background()); err != nil || len(got) != 0 {
+	if got, err := s.ExcludedRefs(context.Background(), true); err != nil || len(got) != 0 {
 		t.Errorf("ExcludedRefs = %+v, %v; want none", got, err)
 	}
 }

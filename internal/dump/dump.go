@@ -822,7 +822,10 @@ func readSchema(ctx context.Context, opt Options, snap *source.Snapshot, db stri
 	for _, w := range warnings {
 		logWarning(opt.Log, db, w)
 	}
-	refWarnings, err := snap.ExcludedRefs(ctx)
+	// Only the MySQL output keeps a foreign key to a left-out table; the other
+	// writers leave it out and report that themselves.
+	_, keepsForeignKeys := opt.Writer.(*writer.MySQL)
+	refWarnings, err := snap.ExcludedRefs(ctx, keepsForeignKeys)
 	if err != nil {
 		return writer.Schema{}, err
 	}
