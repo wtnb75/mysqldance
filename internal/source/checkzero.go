@@ -29,6 +29,9 @@ type InspectOptions struct {
 	// ReplaceUnmappable is the --replace-unmappable of the dump: C17 is then a
 	// warning, not an error, for the targets other than MySQL.
 	ReplaceUnmappable bool
+	// CaseSafeNames is the --case-safe-names of the dump: C10 then compares the
+	// file names that escape the upper-case letters.
+	CaseSafeNames bool
 	// NoScan leaves out the checks that read the rows of the tables. The checks
 	// of the structure (the catalog) are not left out.
 	NoScan bool

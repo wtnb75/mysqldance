@@ -755,13 +755,14 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
 
 ```
 mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format table|json]
-                 [--no-scan] [--replace-unmappable] [--fail-on warn|error] [--no-lock] [--jobs N] DB [DB...]
+                 [--no-scan] [--replace-unmappable] [--case-safe-names] [--fail-on warn|error] [--no-lock] [--jobs N] DB [DB...]
 ```
 
 - **接続フラグ**（`-h` `-P` `-u` `--socket` `--password-file` `--ssl-mode` `--ssl-ca`）、`--log-level`、`--log-format`、対象 DB は、ダンプと**同じ**。出力ディレクトリ（`-o`）は要らない。ファイルを作らない。
 - `--target`、`--no-lock`、`--jobs` は、**ダンプで使う予定のオプション**を渡すためにある。検査は、そのオプションでダンプしたときの結果を答える（例: `--jobs 4` で `RELOAD` がなければエラー。`--no-lock` で非 InnoDB があれば警告）。渡さなければダンプの既定と同じ（`--target mysql`、ロックあり、`--jobs 1`）。
 - 出力ディレクトリの検査（既存ファイルが通常のファイルか、ファイル名の長さと大文字小文字の衝突）は、`-o` が要るので、`check -o DIR` を渡したときだけ行う（C15）。
 - `--replace-unmappable`: ダンプの同じ指定。`--target sqlite` / `postgres` の C17 を **error** から **warn** にする。`--target mysql` では何も変わらない。
+- `--case-safe-names`: ダンプの同じ指定。C10 の衝突を、ダンプがそのとき書くファイル名（大文字を `%XX` にしたもの）で判定する（B-286）。
 - `--no-scan`: 値の検出（C09 の行の値、C11、C12、C17）をしない。省いたときは、省いたことを示す `info` を 1 行出す（B-248）。表の全行を読むのでダンプと同程度の時間がかかる。既定は行う（前もって示すのがこの機能の目的）。
 
 ### 13.4 検査する項目
@@ -779,7 +780,7 @@ mysqldance check [接続フラグ] [--target mysql|sqlite|postgres] [--format ta
 | C07 対応しない `TABLE_TYPE` | `BASE TABLE` と `VIEW` 以外（MariaDB の `SEQUENCE` / `SYSTEM VERSIONED`。`checkTableType`） | 全部挙げる: **error**（ダンプは最初の 1 つで止まる。推奨: 対象の DB から外す。出力できない） |
 | C08 `show_create_table_verbosity` | なし（**検査に出さない**。B-247） | どの版でも結果が ok になる（8.x と 5.7.22 以降はダンプが接続のセッションで 0 に固定し、5.7.21 以前、5.6、MariaDB には変数がない。版は見分けず、エラー 1193 だけ無視する。R-069）。利用者にできる対応がないので、行を出さない |
 | C09 ゼロ日付とその素地 | `@@GLOBAL.explicit_defaults_for_timestamp`、`@@GLOBAL.sql_mode`（構造）。表の `COLUMN_DEFAULT` が `0000-00-00` で始まるもの（構造）。値の検査: `DATE` / `DATETIME` / `TIMESTAMP` の列で `col < '0001-01-01'` または `DAY(col) = 0` または `MONTH(col) = 0`（値。セッションは `sql_mode = ''`。13.2） | 値がある: 列ごとに件数を出す。`--target postgres`: **error**（ダンプが `is not a date PostgreSQL accepts` で止まる。推奨: `--target mysql` か `sqlite`、またはデータを直す）。`--target mysql` / `sqlite`: **info**（復元はヘッダーの `SET SQL_MODE` で通る。B-079）。`explicit_defaults_for_timestamp = OFF` かつ `sql_mode` に `NO_ZERO_DATE` がない（5.6 の既定）: **info**（「暗黙の `TIMESTAMP` の `DEFAULT '0000-00-00 00:00:00'` が出る。`--target postgres` は既定値を出さずに警告する」） |
-| C10 `lower_case_table_names` | `@@GLOBAL.lower_case_table_names`（構造） | `1` または `2`: **info**（「表名は小文字、または保存された名前のまま比較される」。復元先の設定が違うと、名前の大文字小文字が合わなくなりうる）。`0` で、大文字小文字だけ違う名前の表がある（出力ファイル名が大文字小文字で衝突する）: **error**（ダンプの `output file ... collides case-insensitively` と同じ判定。C15） |
+| C10 `lower_case_table_names` | `@@GLOBAL.lower_case_table_names`（構造） | `1` または `2`: **info**（「表名は小文字、または保存された名前のまま比較される」。復元先の設定が違うと、名前の大文字小文字が合わなくなりうる）。`0` で、大文字小文字だけ違う名前の表がある（出力ファイル名が大文字小文字で衝突する）: **error**（ダンプの `output file ... collides case-insensitively` と同じ判定。C15。`--case-safe-names` を付けたときは、そのファイル名で判定する。B-286） |
 | C11 `--target` に入らない値 | `--target postgres`: NUL を含む文字列（`LOCATE(CHAR(0), col) > 0`）、`TINYINT(1)` が 0 / 1 以外（`col NOT IN (0, 1)`）、`BIT(n)` の幅に収まらない値、ゼロ日付（C09 だけで出し、C11 では重ねて出さない。B-249）。`--target sqlite`: 値で入らないものは**ない**（`TEXT` にする。構造で写せないもの — ビュー、生成列、式の既定値など — はダンプの警告と同じものを C11 に出す）。`--target mysql`: なし。13.7 の方式で、実際のライタの変換に通して判定する | 件数を、表と列ごとに出す: **error**（ダンプがその値で止まる）。推奨: `--target` を変える、またはデータを直す。構造の警告（`sqlite` / `postgres` が写さないもの）: **warn** |
 | C12 `latin1` の列の UTF-8 | 文字セットが `latin1` の列（基底表の、生成列でないもの）で、非 ASCII を含む値を数える（値。表ごとに 1 回の走査。`CAST(col AS BINARY) <> CAST(CONVERT(col USING ascii) AS BINARY)` の行だけ読む）。UTF-8 かどうかは、ダンプと同じ Go の `utf8.Valid` で判定する（14.4）。検出して推奨するが、ダンプは自動では切り替えない（14.3） | 14.4 の 4 つの分類で報告する: 全部が有効な UTF-8 は **warn**（`--latin1-as-utf8` を、使える場合だけ推奨）、混在は **warn**（`--latin1-as-utf8` はエラーになる）、全部が不正は **info**。非 ASCII がなければ何も出さない。重大度は `--target` で変えない。実装は B-128 |
 | C13 規模 | `TABLE_ROWS` の推定行数が `largeTableRows`（50 万行）を超え、キーがない表（構造） | **warn**（ダンプの警告と同じ文言） |

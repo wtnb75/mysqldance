@@ -26,24 +26,29 @@ func tableFileOf(db, table string) string { return fmt.Sprintf("table %q of data
 // caseNameFindings is the check C10 for a server whose lower_case_table_names is
 // lctn. Where it is not 0, the server compares the names without regard to case,
 // which is a note. Where it is 0, the names of the schema and data files that
-// the dump would write for dbs (without --case-safe-names, which check does not
-// take) are claimed in the order of the dump, and every collision is an error.
-func caseNameFindings(lctn int, dbs []databaseTables) []finding.Finding {
+// the dump would write for dbs (caseSafe is its --case-safe-names) are claimed
+// in the order of the dump, and every collision is an error. It recommends
+// --case-safe-names only where that is not given.
+func caseNameFindings(lctn int, caseSafe bool, dbs []databaseTables) []finding.Finding {
 	if lctn != 0 {
 		return []finding.Finding{{ID: "C10", Severity: finding.Info, Scope: finding.Server,
 			Message: fmt.Sprintf("lower_case_table_names is %d: the server compares the names of tables without regard to case"+
 				" (1 stores them in lower case, 2 as they were given); a restore destination with another setting may not match their case", lctn)}}
 	}
 	var out []finding.Finding
+	var recommend []string
+	if !caseSafe {
+		recommend = []string{"--case-safe-names"}
+	}
 	seen := map[string]string{}
 	claim := func(scope finding.Scope, object, name, what string) {
 		if err := naming.Claim(seen, name, what); err != nil {
 			out = append(out, finding.Finding{ID: "C10", Severity: finding.Error, Scope: scope, Object: object,
-				Message: err.Error(), Recommend: []string{"--case-safe-names"}})
+				Message: err.Error(), Recommend: recommend})
 		}
 	}
 	for _, db := range dbs {
-		plan := naming.NewPlanWith(db.name, db.tables, naming.PlanOptions{})
+		plan := naming.NewPlanWith(db.name, db.tables, naming.PlanOptions{CaseSafe: caseSafe})
 		claim(finding.Database, db.name, plan.SchemaFile(), fmt.Sprintf("the schema of database %q", db.name))
 		for _, t := range db.tables {
 			claim(finding.Table, db.name+"."+t, plan.DataFile(t), tableFileOf(db.name, t))

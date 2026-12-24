@@ -14,7 +14,7 @@ func TestCaseNameFindingsOfFoldingServer(t *testing.T) {
 	// The names cannot collide on such a server, so they are not looked at.
 	dbs := []databaseTables{{name: "d", tables: []string{"B", "b"}}}
 	for _, lctn := range []int{1, 2} {
-		fs := caseNameFindings(lctn, dbs)
+		fs := caseNameFindings(lctn, false, dbs)
 		if len(fs) != 1 || fs[0].ID != "C10" || fs[0].Severity != finding.Info || fs[0].Scope != finding.Server {
 			t.Errorf("lower_case_table_names=%d: %+v, want one server info", lctn, fs)
 		}
@@ -23,7 +23,7 @@ func TestCaseNameFindingsOfFoldingServer(t *testing.T) {
 
 func TestCaseNameFindingsCollisionIsTheOneOfTheDump(t *testing.T) {
 	dbs := []databaseTables{{name: "d", tables: []string{"A", "B", "a", "b", "c"}}}
-	fs := caseNameFindings(0, dbs)
+	fs := caseNameFindings(0, false, dbs)
 	if len(fs) != 2 {
 		t.Fatalf("got %+v, want two collisions", fs)
 	}
@@ -50,15 +50,33 @@ func TestCaseNameFindingsCollisionIsTheOneOfTheDump(t *testing.T) {
 }
 
 func TestCaseNameFindingsAcrossDatabases(t *testing.T) {
-	fs := caseNameFindings(0, []databaseTables{{name: "D"}, {name: "d"}})
+	fs := caseNameFindings(0, false, []databaseTables{{name: "D"}, {name: "d"}})
 	if len(fs) != 1 || fs[0].Scope != finding.Database || fs[0].Object != "d" || !strings.Contains(fs[0].Message, "collides case-insensitively") {
 		t.Errorf("got %+v, want the collision of the schema files", fs)
 	}
 }
 
 func TestCaseNameFindingsNoCollision(t *testing.T) {
-	if fs := caseNameFindings(0, []databaseTables{{name: "d", tables: []string{"a", "b"}}}); len(fs) != 0 {
+	if fs := caseNameFindings(0, false, []databaseTables{{name: "d", tables: []string{"a", "b"}}}); len(fs) != 0 {
 		t.Errorf("got %+v, want none", fs)
+	}
+}
+
+// With --case-safe-names the dump writes different files for names that differ
+// only in case, so there is nothing to report.
+func TestCaseNameFindingsWithCaseSafeNames(t *testing.T) {
+	dbs := []databaseTables{{name: "D", tables: []string{"A", "a"}}, {name: "d", tables: []string{"A", "a"}}}
+	if fs := caseNameFindings(0, true, dbs); len(fs) != 0 {
+		t.Errorf("got %+v, want none", fs)
+	}
+}
+
+// A collision that is left with --case-safe-names (here the same name twice,
+// which no server lists) is still an error, without recommending the flag.
+func TestCaseNameFindingsCollisionWithCaseSafeNames(t *testing.T) {
+	fs := caseNameFindings(0, true, []databaseTables{{name: "d", tables: []string{"a", "a"}}})
+	if len(fs) != 1 || fs[0].Severity != finding.Error || len(fs[0].Recommend) != 0 {
+		t.Errorf("got %+v, want one error without a recommendation", fs)
 	}
 }
 

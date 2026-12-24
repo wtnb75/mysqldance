@@ -96,8 +96,8 @@ definition the account may not read, C05 columns it may not read and the TRIGGER
 privilege, C06 tables that are not InnoDB (a warn with --no-lock), C07 objects
 that cannot be dumped (a MariaDB SEQUENCE), C09 zero dates (the columns that
 hold one, and the settings and defaults that make one), C10
-lower_case_table_names (where it is 0, the file names of a dump without
---case-safe-names that collide ignoring case), C11 what --target postgres or
+lower_case_table_names (where it is 0, the file names of the dump that
+collide ignoring case; see --case-safe-names), C11 what --target postgres or
 sqlite cannot hold (the values the dump would stop on, and what it would warn
 it does not carry over), C12 latin1 columns with non-ASCII
 bytes (whether they are UTF-8, with the keys of example rows in the output), C13
@@ -134,6 +134,8 @@ password of --defaults-file.
       --replace-unmappable   the --replace-unmappable of the dump to ask about:
                              with --target sqlite or postgres, C17 is a warn
                              instead of an error. No effect with --target mysql
+      --case-safe-names      the --case-safe-names of the dump to ask about: C10
+                             compares the file names that the dump then writes
   -j, --jobs N               the --jobs of the dump to ask about, 1 to 64 (default
                              1); above 1 the dump needs RELOAD (C03)
       --no-lock              the --no-lock of the dump to ask about; it cannot be
@@ -155,7 +157,7 @@ password of --defaults-file.
 	}
 	var rf readFlags
 	var format, failOn, target string
-	var noScan, replaceUnmappable bool
+	var noScan, replaceUnmappable, caseSafeNames bool
 	var jobs int
 	rf.registerConn(fs)
 	fs.BoolVar(&rf.noLock, "no-lock", false, "")
@@ -164,6 +166,7 @@ password of --defaults-file.
 	fs.StringVar(&target, "target", targetMySQL, "")
 	fs.BoolVar(&noScan, "no-scan", false, "")
 	fs.BoolVar(&replaceUnmappable, "replace-unmappable", false, "")
+	fs.BoolVar(&caseSafeNames, "case-safe-names", false, "")
 	fs.StringVar(&format, "format", checkFormatTable, "")
 	fs.StringVar(&failOn, "fail-on", string(finding.Error), "")
 	dbs, err := parseInterspersed(fs, args)
@@ -202,6 +205,7 @@ password of --defaults-file.
 		Options: checkrun.Options{
 			Source: src, DBs: dbs, Log: logger,
 			Target: target, NoScan: noScan, ReplaceUnmappable: replaceUnmappable,
+			CaseSafeNames: caseSafeNames,
 		},
 		format: format,
 		failOn: level,
