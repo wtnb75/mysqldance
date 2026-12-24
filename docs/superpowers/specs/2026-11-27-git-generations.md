@@ -324,3 +324,66 @@ README の「Failure handling」に、次を足す。
 
 - この測定の範囲では、通常の `gc` は 0.9〜6.3 秒、最大 RSS 380 MiB 以下。`--aggressive` は 15〜121 秒、最大 RSS 約 2.7 GiB 以下で、pack は通常の `gc` の約 2.6 分の 1 まで小さくなった。
 - 実データの変更の形では測っていない。
+
+## 16. 古い git での確認（B-228）
+
+### 条件と方法
+
+- 2026-12-24、arm64。公式イメージ `buildpack-deps:*-scm`（git が入っている配布パッケージそのまま）を使い、コンテナにはパッケージを足していない。
+
+| 版 | イメージ（digest） | `git --version` | git のパッケージ |
+| --- | --- | --- | --- |
+| Ubuntu 16.04 | `buildpack-deps:xenial-scm`（`sha256:adcef42dbc0518d6963b87583b758d90a09e47e45786f41a1a184b0d4675e28a`） | 2.7.4 | `1:2.7.4-0ubuntu1.10` |
+| Debian 10 | `buildpack-deps:buster-scm`（`sha256:17f1d5354613314ba0e249292483a3a3f13434bee5dea58a61e338e11f4bcacc`） | 2.20.1 | `1:2.20.1-2+deb10u8` |
+| Ubuntu 20.04 | `buildpack-deps:focal-scm`（`sha256:fa56fe73b4475655b2f39d6376b6a6664d24b5c43227f709d4a923609f3286a1`） | 2.25.1 | `1:2.25.1-1ubuntu3.14` |
+| 対照（Debian 13） | `golang:1.27.5` | 2.47.3 | 未記録 |
+
+- ホストで `CGO_ENABLED=0 go test -c`（go 1.26.0）した `internal/gitgen` と `internal/dump` のテストバイナリを、各コンテナで uid 1000 で実行した。`gitgen` は全テスト、`dump` は `-test.run 'Git|RecordGeneration'`。`dump` には MySQL 8.4 を `MYSQLDANCE_TEST_DSN` で与えた。
+- 2 通りで流した。**そのまま**と、**shim あり**（`PATH` の先頭に、`GIT_CONFIG_GLOBAL` のファイルへ `$HOME/.gitconfig` を向けてから本物の git を `exec` する sh を置く）。テストは `GIT_CONFIG_GLOBAL` で identity を与えるが、古い 3 版はこの変数を読まないため。対照の結果は 2 通りで同じだった。
+
+### 結果（トップレベルのテスト数、成功 / 失敗 / skip）
+
+| 版 | そのまま: gitgen | そのまま: dump | shim あり: gitgen | shim あり: dump |
+| --- | --- | --- | --- | --- |
+| 2.7.4 | 14 / 72 / 3 | 6 / 5 / 0 | 70 / 16 / 3 | 10 / 1 / 0 |
+| 2.20.1 | 15 / 71 / 3 | 6 / 5 / 0 | 85 / 1 / 3 | 11 / 0 / 0 |
+| 2.25.1 | 15 / 71 / 3 | 6 / 5 / 0 | 85 / 1 / 3 | 11 / 0 / 0 |
+| 2.47.3 | 88 / 0 / 1 | 11 / 0 / 0 | 88 / 0 / 1 | 11 / 0 / 0 |
+
+サブテストは上の数に含まない。古い 3 版は、そのままでは 3 件が失敗し 2 件が skip、shim ありでは 3 件が成功し 2 件が skip。2.47.3 は 5 件とも成功。
+
+### テストの準備だけが新しい git を要る失敗（製品の失敗ではない）
+
+| テスト | 版 | 原因 | 隠れた製品側の確認 |
+| --- | --- | --- | --- |
+| そのままで失敗して shim ありで通るもの全部 | 2.7.4 / 2.20.1 / 2.25.1 | `GIT_CONFIG_GLOBAL` を読まないので identity が無い | shim ありの結果で確認した |
+| `TestCommitLeavesUserRefs` | 2.7.4 / 2.20.1 / 2.25.1 | `init.defaultBranch` を読まないので、テストが前提にする `main` が無い | CLI で、利用者の `master` とタグが世代の記録の前後で変わらないことを確かめた |
+| `TestLocalEnvVarsAreDecided` | 2.7.4 | `git rev-parse --local-env-vars` がリポジトリの外で失敗する | リポジトリの中で実行した 14 個の名前は、どれも「外す」か「残す」の一覧にある |
+| `TestPreflightLinkedWorktree` | 2.7.4 | `git worktree add --detach <dir>` がコミットの指定なしを受け付けない | CLI で、linked worktree の出力先がダンプの前に拒まれることを確かめた |
+
+### 製品側の失敗
+
+- **2.7.4: `--keep-weekly` が失敗する。** `weekly.go` の `git log --no-show-signature` が `fatal: unrecognized argument: --no-show-signature` になる。gitgen の 13 件と dump の 1 件（`TestRecordGenerationPushesAndRemovesWeekly`）が失敗した。CLI でも、日次の記録のあとに `git generation failed`（終了コード 1）になった。以降の週次ブランチ、削除、`gc`、push は行われない。
+- この引数だけを外す shim を足すと、2.7.4 でも名前に `Weekly` を含むテストは全部通った。
+- 直す項目は B-292 に積んだ。
+- 2.20.1 と 2.25.1 では、製品側の失敗は無かった。
+
+### skip されたテスト
+
+| テスト | 版 | 理由 |
+| --- | --- | --- |
+| `TestPreflightOwnRepoOtherSpelling` | 全部（対照も） | コンテナのファイルシステムが大文字と小文字を区別する（git の版に関係ない） |
+| `TestCommitNewRepoFollowsDefaultSHA256` のサブテスト `GIT_DEFAULT_HASH` と `init.defaultObjectFormat` | 2.7.4 / 2.20.1 / 2.25.1 | git がこの設定に従わない（`this git does not follow the setting`） |
+| `TestCommitExistingSHA256Repo`、`TestPushSHA256` | 2.7.4 / 2.20.1 / 2.25.1 | `git init --object-format=sha256` が無く、SHA-256 のリポジトリを作れない |
+
+`dump` で skip されたテストは無い。そのままと shim ありで、skip は同じだった。
+
+### テストの外で確かめたこと
+
+- CLI（shim なし、identity は `~/.gitconfig`）を 3 版で動かした。`--git-commit` と `--keep-daily`、`--git-push` は 3 版で成功、`--keep-weekly` は 2.20.1 と 2.25.1 で成功。linked worktree は 3 版で拒まれた。
+- `GIT_CONFIG_COUNT` と `GIT_CONFIG_GLOBAL` は、3 版とも読まない。
+- 別の利用者（uid 1000）のリポジトリを root で `git rev-parse --show-toplevel` すると、2.20.1 と 2.25.1 の配布パッケージは `dubious ownership` で拒み、2.7.4 のパッケージは通した。
+
+### 分かっていないこと
+
+- 2.7.4 と 2.20.1 の間の版、2.7 より前の版、amd64、配布パッケージでない git は確かめていない。
