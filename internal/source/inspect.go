@@ -19,6 +19,9 @@ import (
 // errSyntax is MySQL error 1064 (ER_PARSE_ERROR).
 const errSyntax = 1064
 
+// errNotSupportedYet is MySQL error 1235 (ER_NOT_SUPPORTED_YET).
+const errNotSupportedYet = 1235
+
 // Inspect runs the checks of mysqldance check that need a connection only
 // (design document, section 13): C01 (the version and the dialect), C02 (TLS),
 // C03 (the privilege for the global read lock), C14 (the databases), C04 to
@@ -32,8 +35,8 @@ const errSyntax = 1064
 //
 // The connection is read-only by construction (section 13.6): every statement
 // goes through checkReadOnlyStatement, and the session works inside
-// START TRANSACTION READ ONLY where the server has it. No lock is taken and no
-// snapshot is started. cfg.Jobs and NoLock are the --jobs and --no-lock of the
+// START TRANSACTION READ ONLY where the server has it (TiDB refuses it). No lock
+// is taken and no snapshot is started. cfg.Jobs and NoLock are the --jobs and --no-lock of the
 // dump asked about (C03 and C06); cfg.ExcludeTables does not matter here.
 func Inspect(ctx context.Context, cfg Config, dbs []string) ([]finding.Finding, error) {
 	return InspectWith(ctx, cfg, dbs, InspectOptions{})
@@ -108,7 +111,7 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 			return nil, err
 		}
 	}
-	if err := startReadOnly(ctx, conn, lg); err != nil {
+	if err := startReadOnly(ctx, conn, d, lg); err != nil {
 		return nil, withReadTimeoutHint(err, cfg.ReadTimeout)
 	}
 
@@ -178,13 +181,20 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 
 // startReadOnly begins a read-only transaction, so that the server itself
 // refuses a write (design document, section 13.6, item 2). A server that does
-// not know the statement (a syntax error) goes without it, and says so in the
-// log: the guard of the statements covers it.
-func startReadOnly(ctx context.Context, conn *sql.Conn, lg *slog.Logger) error {
+// not know the statement (a syntax error), and TiDB that refuses it as a noop
+// function (error 1235), go without it, and say so in the log: only the guard
+// of the statements covers them. d is the dialect of the server, the zero value
+// for a version that is refused.
+func startReadOnly(ctx context.Context, conn *sql.Conn, d dialect, lg *slog.Logger) error {
 	_, err := conn.ExecContext(ctx, "START TRANSACTION READ ONLY")
 	var me *mysql.MySQLError
 	if errors.As(err, &me) && me.Number == errSyntax {
 		lg.Warn("the server does not know START TRANSACTION READ ONLY; check goes on without it")
+		return nil
+	}
+	if d.name == "tidb" && errors.As(err, &me) && me.Number == errNotSupportedYet {
+		lg.Warn("TiDB refuses START TRANSACTION READ ONLY (error 1235); check goes on without it, " +
+			"so the server does not refuse a write")
 		return nil
 	}
 	return err
@@ -236,8 +246,8 @@ func OpenCheckSnapshot(ctx context.Context, cfg Config, db string, sent func(str
 		err = pinSession(ctx, conn, s.dialect)
 	}
 	if err == nil {
-		// Its warning, for a server without the statement, is InspectWith's.
-		err = startReadOnly(ctx, conn, slog.New(slog.DiscardHandler))
+		// Its warning, for a server that goes without the statement, is InspectWith's.
+		err = startReadOnly(ctx, conn, s.dialect, slog.New(slog.DiscardHandler))
 	}
 	if err != nil {
 		done()

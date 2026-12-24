@@ -181,10 +181,9 @@ var tidbSkips = []struct {
 	name   *regexp.Regexp
 	reason string
 }{
-	{regexp.MustCompile(`^(TestJobs|TestParallelSnapshot|TestLock|TestFlushTables|TestNoLockOption|TestNonInnoDB|TestExcludedNonInnoDB|TestWarningsNonInnoDB|TestInspectLockPrivilege)`),
+	{regexp.MustCompile(`^(TestJobs|TestParallelSnapshot|TestLock|TestFlushTables|TestNoLockOption|TestNonInnoDB|TestExcludedNonInnoDB|TestWarningsNonInnoDB|TestInspectLockPrivilege|TestInspectHealthyDatabase)`),
 		"TiDB has no FLUSH TABLES WITH READ LOCK or FLUSH_TABLES privilege, turns MyISAM into InnoDB, and --jobs above 1 is refused"},
-	{regexp.MustCompile(`^TestInspect(SendsOnlyReadOnly|RunsWithAReadOnly|StartTransactionReadOnly|ViewWithoutShowView|HiddenColumn|MissingTriggerPrivilege|HealthyDatabase|Latin1|ZeroDates|ZeroDefault|NoScanSendsNoQuery|ComCounters)`),
-		"TiDB rejects START TRANSACTION READ ONLY (error 1235), so mysqldance check does not run on it"},
+	{regexp.MustCompile(`^TestInspectStartTransactionReadOnly$`), "TiDB rejects START TRANSACTION READ ONLY (error 1235)"},
 	{regexp.MustCompile(`^(TestSessionSettingsPinned|TestViewsAndDeps|TestListTablesIsReadOnce)$`),
 		"TiDB prints CREATE VIEW with a column list, so its views are not read as MySQL's (out of scope of B-149)"},
 	{regexp.MustCompile(`^TestDefs(Checks)?$`), "TiDB drops CHECK constraints, expression keys and FULLTEXT indexes"},

@@ -64,20 +64,22 @@ func TestCheckRunsWithMarksInNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var version string
-	if err := conn.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(version, "TiDB") {
-		t.Skip("check does not run on TiDB (no START TRANSACTION READ ONLY)")
-	}
-
 	buf := make([]byte, 6)
 	if _, err := rand.Read(buf); err != nil {
 		t.Fatal(err)
 	}
 	const marks = "#;--/*'\"`"
-	db := "mysqldance_test_" + hex.EncodeToString(buf) + marks
+	var version string
+	if err := conn.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	dbMarks := marks
+	if strings.Contains(version, "TiDB") {
+		// TiDB v8.5.7 does not escape a backtick when it selects the database
+		// named in the handshake, which the second session of check does.
+		dbMarks = strings.ReplaceAll(marks, "`", "")
+	}
+	db := "mysqldance_test_" + hex.EncodeToString(buf) + dbMarks
 	q := sqlvalue.QuoteIdent
 	t.Cleanup(func() {
 		if _, err := conn.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+q(db)); err != nil {
