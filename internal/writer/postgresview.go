@@ -24,10 +24,9 @@ type pgViewEnv struct {
 	// Tables maps a table to its columns. A column of a view whose table is
 	// known (see resolvePGColumns) is judged by it.
 	Tables map[string]map[string]pgColumn
-	// Views maps a view that is output to those of its columns that pass a
-	// boolean column through. It grows as the views are converted, in dependency
-	// order. The other columns of a view are left out, also those that pass a
-	// column of another type through: only boolean columns are recorded.
+	// Views maps a view that is output to those of its columns whose type is
+	// known (see addView): boolean, or passed through from a column that is not.
+	// It grows as the views are converted, in dependency order.
 	Views map[string]map[string]pgColumn
 	// BoolCols holds the names of the columns that become boolean (TINYINT(1)),
 	// in any table. It judges a column whose table is not known (of a derived
@@ -51,9 +50,9 @@ type pgColumn struct {
 	View string
 }
 
-// booleanName is how a warning names a boolean column. The view is given for a
-// column of one, as no table may have a column of that name.
-func booleanName(name, view string) string {
+// columnName is how a warning names a column. The view is given for a column of
+// one, as no table may have a column of that name.
+func columnName(name, view string) string {
 	if view == "" {
 		return sqlvalue.QuoteIdent(name)
 	}
@@ -142,7 +141,7 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 	view := ""
 	if col, ok := c.resolved[&toks[i]]; ok {
 		if (boolean || generated) && !col.Boolean && !col.Generated {
-			return c.checkSharedName(toks, i, name)
+			return c.checkSharedName(toks, i, columnName(name, col.View))
 		}
 		boolean, generated, view = col.Boolean, col.Generated, col.View
 	}
@@ -163,7 +162,7 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 		return false
 	}
 	because := func(how string) bool {
-		c.reason = fmt.Sprintf("the boolean column %s (TINYINT(1) becomes boolean) is used %s", booleanName(name, view), how)
+		c.reason = fmt.Sprintf("the boolean column %s (TINYINT(1) becomes boolean) is used %s", columnName(name, view), how)
 		return false
 	}
 	refuse := func(what string) bool { return because(what + ", which PostgreSQL does not allow") }
@@ -232,10 +231,11 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 // output there only when the other side cannot give a boolean. The types of two
 // columns are compared by checkPGMixed, not here, and only the operands next to the column
 // are looked at. toks are the arguments of the innermost call, if there is one.
-func (c *viewConv) checkSharedName(toks []viewTok, i int, name string) bool {
+// column names the column in the reason.
+func (c *viewConv) checkSharedName(toks []viewTok, i int, column string) bool {
 	refuse := func(what string) bool {
 		c.reason = fmt.Sprintf("the column %s is %s, and another table has a boolean or generated column of that name",
-			sqlvalue.QuoteIdent(name), what)
+			column, what)
 		return false
 	}
 	if n := len(c.calls); n > 0 && (c.calls[n-1] == "coalesce" || c.calls[n-1] == "nullif") && mayBeBool(toks) {

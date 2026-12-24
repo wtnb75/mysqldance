@@ -47,7 +47,7 @@ func (m *pgMixed) conditions() {
 		if col != nil && (col.Boolean || col.Generated) {
 			continue
 		}
-		name := sqlvalue.QuoteIdent(unquoteIdent(m.sig[hi-1].text))
+		name := unquoteIdent(m.sig[hi-1].text)
 		for m.sig.op(lo-1, "(") && m.sig.op(hi, ")") {
 			lo, hi = lo-1, hi+1
 		}
@@ -55,10 +55,11 @@ func (m *pgMixed) conditions() {
 			continue
 		}
 		if col != nil {
-			m.reason = fmt.Sprintf("the column %s, which is not boolean, is used as a condition, which PostgreSQL does not allow", name)
+			m.reason = fmt.Sprintf("the column %s, which is not boolean, is used as a condition, which PostgreSQL does not allow",
+				columnName(name, col.View))
 			return
 		}
-		c := fmt.Sprintf("%sthe column %s is used as a condition and its type is not known", pgMayRefusePrefix, name)
+		c := fmt.Sprintf("%sthe column %s is used as a condition and its type is not known", pgMayRefusePrefix, sqlvalue.QuoteIdent(name))
 		if !slices.Contains(m.cautions, c) {
 			m.cautions = append(m.cautions, c)
 		}

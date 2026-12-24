@@ -2192,3 +2192,10 @@
 - 却下の理由: B-283 はビュー向けの項目で、変更の前から出力していた。`README.md` の CHECK 制約の節に書いた。
 - 初出: B-283
 - 再出: 0
+
+## R-B288-1 boolean 列と同じ名前の非 boolean 列をビューから読む形は、列名だけでは拒否しない
+- 対象: internal/writer/postgresview.go の checkBool / checkSharedName
+- 指摘: ビューが素通しする `VARCHAR` などの列が別の表の boolean 列と同じ名前だと、今まで拒否していた `flag + 1`、`SUM(flag)` などが出力され、PostgreSQL の復元が止まる。
+- 却下の理由: B-288 の決定は、素通しの列を型を問わず記録して表の列と同じに扱う。表の `VARCHAR` の列もこの形を出力する。残る穴として設計書 21.6 と `README.md` に書いた。
+- 初出: B-288
+- 再出: 0

@@ -2043,11 +2043,11 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 **B-280 の結果（2026-12-23）**: 別のビューを通して読む boolean 列（v1、v2、v4、v5）を、表の boolean 列と同じに検査するようにした。
 
-- `pgViewEnv` に、出力するビューの列の属性 `Views` を足した（`postgresview_viewcols.go`）。登録するのは、boolean 列をそのまま出す出力列だけ。`UNION` は、同じ位置のどれかの枝がそうなら boolean とする（PostgreSQL が受け付ける `UNION` なら、結果は boolean になる）。括弧で囲まれた枝の列も解決し、同じに扱う（B-282）。理由の文では、列を読むビューの名前も示す。
+- `pgViewEnv` に、出力するビューの列の属性 `Views` を足した（`postgresview_viewcols.go`）。登録するのは、boolean 列をそのまま出す出力列だけ（B-288 で、boolean でない列を素通しする出力列も登録するようにした）。`UNION` は、同じ位置のどれかの枝がそうなら boolean とする（PostgreSQL が受け付ける `UNION` なら、結果は boolean になる）。括弧で囲まれた枝の列も解決し、同じに扱う（B-282）。理由の文では、列を読むビューの名前も示す。
 - 登録は、ビューを出力すると決めた後に行う。依存の順に変換するので、ビューを 2 段以上通しても伝わる。
 - 式の出力列は登録せず、今までと同じに扱う（名前が表の boolean 列・生成列と同じなら拒否し、boolean 列との比較は「PostgreSQL may refuse it」の警告）。
 - ビューの列の名前は、名前の集合 `BoolCols` に足さない（同じ名前の式の列まで拒否してしまうため）。
-- 残る穴: 派生テーブルやサブクエリの中で読むビューの列は、表の列の名前だけで判定する（名前を変えた boolean 列は見つけない）。式の出力列が PostgreSQL で boolean になるもの（`a > 0 AS positive`、boolean 列だけの `CASE` など）を数として使うビューは、型が分からないので出力し、PostgreSQL が拒否する。整数列をそのまま出す列も登録しないので、同じビューの boolean 列との比較（`z.active = z.a`）は「PostgreSQL may refuse it」の警告だけで出力し、PostgreSQL が拒否する。
+- 残る穴: 派生テーブルやサブクエリの中で読むビューの列は、表の列の名前だけで判定する（名前を変えた boolean 列は見つけない）。式の出力列が PostgreSQL で boolean になるもの（`a > 0 AS positive`、boolean 列だけの `CASE` など）を数として使うビューは、型が分からないので出力し、PostgreSQL が拒否する。boolean でない列を素通しする列は、B-288 で登録するようにした。
 - PostgreSQL が受け付けるのに拒否する形（表の boolean 列と同じ）: 相手が boolean でも、`IN` / `BETWEEN` の左の boolean 列（`active in (true,false)`、`active not in (select t.ok ...)`、`active between false and true`）と、`COALESCE` / `IFNULL` / `NULLIF` の引数の boolean 列は拒否する。
 - 統合テストは `TestPostgresViewThroughView`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883）。
 
@@ -2055,7 +2055,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 - MySQL の `SHOW CREATE VIEW`（`n INT`）: `IF` / `CASE` の条件は、どの版も列のまま出力する。`WHERE` / `AND` / `ON` / `NOT` は、MySQL 5.5 / 5.6 / 5.7 が列のまま（`not(n)` も）、MySQL 8.0 / 8.4 と MariaDB 10.11 / 11.4 が `<> 0`（`NOT` は `= 0`）を足す。（`CASE` は MySQL 8.4 と MariaDB 11.4、ほかの版は `IF` で確かめた。）PostgreSQL 17 は、整数を条件にすると `42804` で拒否する。
 - 調べる位置: `IF` の第 1 引数、`CASE WHEN`（単純な `CASE x WHEN v` の `x` と `v` は対象外）、`WHERE`、`HAVING`、`ON`、`AND` / `OR` の項（`SELECT` 句の中も）、`NOT`。括弧で包んだ列も同じ。`BETWEEN` の `AND` は条件の `AND` ではない（MariaDB 11.4 は `BETWEEN` の下限の `CASE` を括弧なしで出力するので、`CASE ... END` は飛ばして判定する）。`HAVING` と `OR` の `<> 0` は、MySQL 8.4 と MariaDB 11.4 で確かめた。`XOR` は、前から変換の対象外で出力しない。
-- 列の型は、B-220 の部品で解決する。boolean になる列は今のまま出力し、boolean にならない列は出力しない。解決できない列（派生テーブル、サブクエリの中、boolean 列を素通ししないビューの列）は、「PostgreSQL may refuse it」の警告を付けて出力する。
+- 列の型は、B-220 の部品で解決する。boolean になる列は今のまま出力し、boolean にならない列は出力しない。解決できない列（派生テーブル、サブクエリの中、列を素通ししないビューの列。素通しの非 boolean 列は B-288 で解決するようにした）は、「PostgreSQL may refuse it」の警告を付けて出力する。
 - 却下: `<> 0` を足して出力する（条件の範囲の書き換えを誤ると、結果の違うビューになる）。`IF` / `CASE` だけを直す（MySQL 5.x の他の位置の見逃しが残る）。
 - 調べないもの: 式やリテラルを条件にする形（`n + 1`、`coalesce(...)`、`where 1`）。
 - 統合テストは `TestPostgresViewCondition`。`IF` / `CASE` の形で、復元と、生のビューを PostgreSQL が拒否することを確かめる。
@@ -2069,6 +2069,13 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - MariaDB と MySQL 5.5 / 5.6 は `TRUE` / `FALSE` を `1` / `0` で保存する（MySQL 5.6.51 の `SHOW CREATE VIEW` で確かめた。5.5 は `TestPostgresViewColumnScope` の前提）。`case flag when true` と `true in (flag, false)` は、数との比較になって出力しない（PostgreSQL も拒否する形）。`(a > 15) between flag and true` は `... and 1` になり、左辺の式と `1` の組に boolean 列がない（上の残る穴）ので、復元が止まる。
 - CockroachDB v26.4.0 は `null in (flag, 1)` を拒否する（リスト全体を 1 つの型にする）。PostgreSQL 14〜18 は受け付けるので、出力する。統合テストは、このビューを CockroachDB では作らない。
 - 統合テストは `TestPostgresViewMixedBoolean` の `s1`〜`s3`、`i1`〜`i3`、`b1`〜`b4`、`o1`〜`o4`、`q1`〜`q3`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883）。
+
+**B-288 の結果（2026-12-24）**: ビューが素通しする非 boolean 列も、型を問わず `Views` に登録し、表の列と同じに扱うようにした（比較、`CASE` の枝、`UNION` の同じ位置、条件の位置）。
+
+- `UNION` のビューの列は、どれかの枝が boolean 列なら boolean、全部の枝が非 boolean の素通し列なら非 boolean、それ以外（数のリテラル、`NULL`、式の枝がある）は登録しない。
+- boolean 列と同じ名前の非 boolean 列は、ビューを通しても `checkSharedName` で判定する。列名だけで拒否していた形（`flag = 1`、`flag + 1`、`flag in (1, 2)`）は出力するようになる。
+- 残る穴: 表の列と同じに扱うので、boolean 列と同じ名前の `VARCHAR` などの列をビューから読んで、数と比較する・計算する・`SUM()`・`AVG()`・`ABS()` に渡す形と、整数などの文字列でない列を `UPPER()`・`LOWER()`・`SUBSTR()`・`TRIM()`・`REPLACE()` に渡す形は、列名だけでは拒否していたが、出力して PostgreSQL が拒否するようになる（`checkSharedName` が見る関数は `COALESCE()` と `NULLIF()` だけ）。boolean 列を含まない型の不一致、派生テーブルやサブクエリの中の列、式の出力列は、今までと同じに判定しない。
+- 統合テストは `TestPostgresViewThroughViewNotBoolean`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883 と 42804）。
 
 ### 21.7 B-217 〜 B-220 への反映
 

@@ -21,6 +21,8 @@ func pgMixedEnv() pgViewEnv {
 		"t": {Columns: []source.ColumnDef{num("id"), num("a"), boolean("flag"), boolean("ok"),
 			{Name: "name", Type: "text", DataType: "text"}}},
 		"u": {Columns: []source.ColumnDef{num("id"), num("a"), num("flag")}},
+		"n": {Columns: []source.ColumnDef{num("id"), {Name: "price", Type: "decimal(10,2)", DataType: "decimal"},
+			{Name: "ratio", Type: "double", DataType: "double"}, {Name: "label", Type: "varchar(20)", DataType: "varchar"}}},
 	})
 }
 
