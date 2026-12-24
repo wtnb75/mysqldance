@@ -232,7 +232,8 @@ var mysql57 = func() dialect {
 // show_create_table_verbosity (error 1193), the view references (read from
 // VIEW_DEFINITION as for 5.7 and MariaDB, the choice of design doc section 11,
 // B-070; VIEW_TABLE_USAGE was not tried), DEFAULT_GENERATED in EXTRA (defaults
-// are read as 5.7 does), and FLUSH TABLES WITH READ LOCK. SHOW CREATE output keeps TiDB's own form (/*T![clustered_index]
+// are read as 5.7 does), the COLUMN_NAME of an expression key part in STATISTICS
+// (defIndexes below), and FLUSH TABLES WITH READ LOCK. SHOW CREATE output keeps TiDB's own form (/*T![clustered_index]
 // CLUSTERED */, utf8mb4_bin): a dump of TiDB is for restoring into MySQL 8.x.
 // TiDB drops CHECK, descending keys and INVISIBLE columns before this tool sees
 // them, so nothing can be output for them.
@@ -244,6 +245,12 @@ var tidb = func() dialect {
 	d.viewsByDefinition = true
 	d.columnDefault = mysql57ColumnDefault
 	d.noGlobalLock = true
+	// TiDB writes the string "NULL", not a NULL, as the COLUMN_NAME of an
+	// expression key part, and a column may be named NULL: EXPRESSION tells the
+	// two apart (v8.5.7 checked, B-221).
+	d.defIndexes = "SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, INDEX_TYPE, IF(EXPRESSION IS NULL, COLUMN_NAME, NULL), COLLATION, SUB_PART" +
+		" FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ?" +
+		" ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
 	// TiDB parses a CHECK and drops it unless tidb_enable_check_constraint is ON
 	// (OFF by default). Even then TABLE_CONSTRAINTS lists no CHECK and has no
 	// ENFORCED, and CHECK_CONSTRAINTS has no table name, so, as for 5.7, the query

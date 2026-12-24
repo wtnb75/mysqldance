@@ -2,6 +2,7 @@ package mask
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -164,4 +165,62 @@ func skipLine(s string, i int) int {
 		return i + n + 1
 	}
 	return len(s)
+}
+
+// uniqueReader returns the name of the first unique index of the table that
+// reads the column without naming it (B-221): through an expression key part or
+// through a generated column, which may read it through other generated
+// columns. The dump cannot compare the rows on such a value. Whether an
+// expression reads a column is decided by exprMentionsColumn, which can only err
+// on the side of refusing. It returns "" if no index does.
+func (t CatalogTable) uniqueReader(column string) string {
+	// The column, then the generated columns that read one of the list. A name is
+	// listed once, so a cycle that the lexical match sees ends.
+	names := []string{column}
+	for i := 0; i < len(names); i++ {
+		for _, c := range t.Columns {
+			if c.Generated && !containsFold(names, c.Name) && exprMentionsColumn(c.GenExpr, names[i]) {
+				names = append(names, c.Name)
+			}
+		}
+	}
+	for _, ix := range t.Indexes {
+		if !ix.Unique {
+			continue
+		}
+		for _, name := range names[1:] {
+			if containsFold(ix.Columns, name) {
+				return ix.Name
+			}
+		}
+		for _, expr := range ix.Expressions {
+			if slices.ContainsFunc(names, func(name string) bool { return exprMentionsColumn(expr, name) }) {
+				return ix.Name
+			}
+		}
+	}
+	return ""
+}
+
+// uniqueReaderError is the error of a transform that breaks keys on a column a
+// unique index reads through an expression or a generated column. It names the
+// index, never the expression, which may hold a value. canCheck says that the
+// rule may be written with `checked: true`, which a rule with paths may not.
+func uniqueReaderError(use string, col CatalogColumn, tbl CatalogTable, index string, canCheck bool) error {
+	hint := ""
+	if canCheck {
+		hint = ". Once you have checked that the rows stay unique, write `checked: true` in the rule"
+	}
+	return fmt.Errorf("transform %q cannot be used on column %q of table %q: the unique index %q reads it through an expression or a generated column, so a collision cannot be detected%s",
+		use, col.Name, tbl.Name, index, hint)
+}
+
+// keyBreakingUse returns the transform of the first path that BreaksKeys, or "".
+func keyBreakingUse(leaves []*pathLeaf, reg *Registry) string {
+	for _, l := range leaves {
+		if t, ok := reg.Lookup(l.use); ok && t.BreaksKeys {
+			return l.use
+		}
+	}
+	return ""
 }

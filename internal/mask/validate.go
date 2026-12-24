@@ -23,18 +23,23 @@ type CatalogColumn struct {
 	Collation string
 	Nullable  bool
 	Generated bool
+	// GenExpr is GENERATION_EXPRESSION, empty for a column that is not
+	// generated: see uniqueReader.
+	GenExpr string
 }
 
 // CatalogIndex is an index of a table: its name and its columns in key order
 // (a functional key part is left out). PrefixColumns are the columns of which
 // only a prefix is indexed, and Functional is true when a key part is an
 // expression: the dump cannot check such a unique index for collisions.
+// Expressions are the texts of those key parts.
 type CatalogIndex struct {
 	Name          string
 	Unique        bool
 	Columns       []string
 	PrefixColumns []string
 	Functional    bool
+	Expressions   []string
 }
 
 // CatalogFK is a foreign key of a table: its columns, and the columns of the
@@ -300,6 +305,13 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 				bad("%v", err)
 				continue
 			}
+			// `checked` cannot be written with paths, so there is no way past this.
+			if use := keyBreakingUse(leaves, reg); use != "" {
+				if index := tbl.uniqueReader(col.Name); index != "" {
+					bad("%v", uniqueReaderError(use, *col, *tbl, index, false))
+					continue
+				}
+			}
 			plan.add(dbName, tbl.Name, columnOf(tableColumns(tbl), col.Name), e.Spec, "", fn, leaves)
 			for _, l := range leaves {
 				plan.keyed = plan.keyed || l.keyed
@@ -320,6 +332,10 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		if checkedTransform(t.Name) && !e.Rule.Checked {
 			if readers := tbl.checkReaders(col.Name); len(readers) > 0 {
 				bad("%v", checkedError(t, *col, *tbl, readers))
+				// `checked: true` passes the unique refusal too, so say so now.
+				if index := tbl.uniqueReader(col.Name); index != "" && t.BreaksKeys {
+					bad("%v", uniqueReaderError(t.Name, *col, *tbl, index, true))
+				}
 				continue
 			}
 		}
@@ -487,6 +503,13 @@ func (c Catalog) checkKeys(db string, tbl CatalogTable, col CatalogColumn, t Tra
 	}
 	if k := uniqueKind(tbl, col.Name, t.UniqueChecked); k != "" {
 		return keyError(t, col, tbl, k)
+	}
+	// `checked: true` can be written for fixed only, of the transforms that break
+	// keys: the parser refuses it for the others.
+	if !rule.Checked {
+		if index := tbl.uniqueReader(col.Name); index != "" {
+			return uniqueReaderError(t.Name, col, tbl, index, checkedTransform(t.Name))
+		}
 	}
 	for _, fk := range tbl.ForeignKeys {
 		pos := slices.IndexFunc(fk.Columns, func(x string) bool { return strings.EqualFold(x, col.Name) })
