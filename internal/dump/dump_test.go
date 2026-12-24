@@ -101,8 +101,9 @@ var tidbSkips = []struct {
 }{
 	{regexp.MustCompile(`^(TestConnectionLog|TestNoLockWarns|TestBadDatabaseTouchesNothing|TestJobs|TestMaskDump|TestProgressLog|TestRunSummaryOfFirstAndLaterRuns)`),
 		"TiDB has no FLUSH TABLES WITH READ LOCK, turns MyISAM into InnoDB, and --jobs above 1 is refused"},
-	{regexp.MustCompile(`^Test(SQLite|Postgres)Checks$`), "TiDB drops CHECK constraints (tidb_enable_check_constraint is OFF)"},
-	{regexp.MustCompile(`^(TestPostgresRoundTrip|TestPostgresViews|TestPostgresViewOrderByAndHaving)$`), "TiDB prints CREATE VIEW with a column list, so its views are not output (out of scope of B-149)"},
+	{regexp.MustCompile(`^Test(SQLite|Postgres)(Checks|RestoresRowsThatPassChecksOnlyInMySQL)$`), "TiDB drops CHECK constraints (tidb_enable_check_constraint is OFF)"},
+	{regexp.MustCompile(`^(TestPostgresRoundTrip$|TestPostgresView)`), "TiDB prints CREATE VIEW with a column list, so its views are not output (out of scope of B-149)"},
+	{regexp.MustCompile(`^TestArchiveReleasesLockBeforeTar$`), "TiDB has no FLUSH TABLES WITH READ LOCK, so there is no global read lock to release"},
 	{regexp.MustCompile(`^TestPostgresFloatNegativeZeroDefault$`), "TiDB does not keep a -0 in FLOAT and DOUBLE columns"},
 	{regexp.MustCompile(`^TestWarningsCarryTable$`), "TiDB drops FULLTEXT indexes"},
 	{regexp.MustCompile(`^TestCheckValues`), "mysqldance check does not run on TiDB (START TRANSACTION READ ONLY is refused)"},
