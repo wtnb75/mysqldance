@@ -142,7 +142,11 @@ func Commit(ctx context.Context, o Options, written []string) (Result, error) {
 	if _, err := r.git(ctx, "reflog", "expire", "--expire=now", "--all"); err != nil {
 		return Result{}, err
 	}
-	if _, err := r.git(ctx, "gc", "-q", "--aggressive", "--prune=now"); err != nil {
+	gc := []string{"gc", "-q"}
+	if !o.NoGCAggressive {
+		gc = append(gc, "--aggressive")
+	}
+	if _, err := r.git(ctx, append(gc, "--prune=now")...); err != nil {
 		return Result{}, err
 	}
 	log.Info("git gc done", "duration", time.Since(start))

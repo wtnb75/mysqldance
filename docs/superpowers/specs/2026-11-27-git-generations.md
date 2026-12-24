@@ -124,10 +124,11 @@ A を、容量・性能が同じであることを実測で確かめたうえで
 | `--git-message STRING` | 1 | コミットメッセージ。既定 `mysqldance: dump <DB 名の一覧>` |
 | `--git-push` | 1 | 記録した世代をリモートへ push する。`--git-commit` が要る |
 | `--git-remote NAME` | 1 | push 先。既定 `origin` |
+| `--no-git-gc-aggressive` | 1 | `gc` を通常の `git gc --prune=now` にする（既定は `--aggressive --prune=now`）。`--git-commit` が要る |
 | `--keep-daily N` | 2 | 日次を新しい N 本残す。`--git-commit` が要る |
 | `--keep-weekly M` | 2 | 週次を作り、新しい M 本残す。`--git-commit` が要る |
 
-`--git-push`、`--keep-daily`、`--keep-weekly` を `--git-commit` なしで指定すると使い方のエラー（`--strict-rules` を単独で指定したときと同じ扱い）。時刻の注入は、テスト用の内部の仕組みで、フラグにしない。
+`--git-push`、`--no-git-gc-aggressive`、`--keep-daily`、`--keep-weekly` を `--git-commit` なしで指定すると使い方のエラー（`--strict-rules` を単独で指定したときと同じ扱い）。時刻の注入は、テスト用の内部の仕組みで、フラグにしない。
 
 ### 7.2 流れ
 
@@ -145,7 +146,7 @@ git の処理（ダンプの成功後）:
 4. 6.3 の日次。
 5. 週次（第 2 段階）。
 6. 保持数を超えたローカルブランチの削除（第 2 段階）。
-7. `git reflog expire --expire=now --all`、`git gc --aggressive --prune=now`。リポジトリがツールのものなので、利用者のブランチの reflog も消えてよい。**【私の判断。測定では `--aggressive` が通常の `gc` より遅くなかった。50 MiB 以上ではこの前提は成り立たない（15 節、B-290）】**
+7. `git reflog expire --expire=now --all`、`git gc --aggressive --prune=now`（`--no-git-gc-aggressive` のときは `git gc --prune=now`）。リポジトリがツールのものなので、利用者のブランチの reflog も消えてよい。**【私の判断。`--aggressive` は時間とメモリが大きい（15 節、B-227・B-290）。既定は pack を小さく保つため `--aggressive` のままにし、メモリが足りない出力では利用者が `--no-git-gc-aggressive` を指定する（B-295）】**
 8. `--git-push` のとき、push。**push は `gc` の後**（送る pack を小さくするため）。送るもの: 今日の日次、週次（あれば）。週次は途中の週に作り直す（親が root のまま、先頭が別のコミットに変わる）ので、`+refs/heads/weekly/…` の force で送る（ツールが管理する名前に限る）。続いて、6 でローカルから消したブランチのリモートでの削除。**新しい世代を送ってから、古い世代を消す**（push に失敗しても、リモートの古い世代は残る）。
 
 - 手順 7 の `gc` は、第 1 段階でも毎回行う（commit しただけでは変わったファイルが丸ごと増え、`gc --auto` は動かないため。17 節の実測）。
@@ -270,11 +271,11 @@ README の「Failure handling」に、次を足す。
 
 - `pack.windowMemory` の上限は採らない。足りる値がファイルサイズで変わり、足りないと pack が大きく膨らむ。
 - 週 1 回の `--aggressive` は採らない。その日に必要なメモリが変わらない。
-- 通常の `gc --prune=now` を後続項目 B-290 にする（ファイルが多い出力と、世代を消した後の pack を測ってから決める）。
+- 通常の `gc --prune=now` を後続項目 B-290 にし、B-290 の測定（下）から B-295 で判断した: 既定は `--aggressive` のまま、メモリが足りない出力のために `--no-git-gc-aggressive` で通常の `gc --prune=now` に切り替えられるようにする。
 
 ### 通常の `gc` の pack の大きさ（B-290）
 
-**結果: 3 条件すべてに、通常の `gc` の pack が `--aggressive` の 1.2 倍を超える場合があった。コードは変えず（`--aggressive` のまま）、判断待ちとする。**
+**結果: 3 条件すべてに、通常の `gc` の pack が `--aggressive` の 1.2 倍を超える場合があった。B-295 で、既定は `--aggressive` のまま（pack を小さく保つ）とし、`--no-git-gc-aggressive` を指定したときは通常の `git gc --prune=now` を実行すると決めた。**
 
 #### 条件と測り方
 

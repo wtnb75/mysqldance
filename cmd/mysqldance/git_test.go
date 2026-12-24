@@ -31,6 +31,23 @@ func TestParseGitCommitOnly(t *testing.T) {
 	}
 }
 
+func TestParseNoGitGCAggressive(t *testing.T) {
+	got, err := parseArgs([]string{"-o", "d", "--git-commit", "--no-git-gc-aggressive", "db"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Git == nil || !got.Git.NoGCAggressive {
+		t.Fatalf("Git = %+v, want NoGCAggressive", got.Git)
+	}
+	got, err = parseArgs([]string{"-o", "d", "--git-commit", "db"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Git == nil || got.Git.NoGCAggressive {
+		t.Fatalf("Git = %+v, want aggressive gc by default", got.Git)
+	}
+}
+
 func TestParseNoGitFlags(t *testing.T) {
 	got, err := parseArgs([]string{"-o", "d", "db"}, noEnv)
 	if err != nil {
@@ -49,6 +66,7 @@ func TestParseGitFlagsNeedTheirOwners(t *testing.T) {
 		{[]string{"--git-push"}, "--git-push needs --git-commit"},
 		{[]string{"--git-message", "m"}, "--git-message needs --git-commit"},
 		{[]string{"--git-commit", "--git-remote", "up"}, "--git-remote needs --git-push"},
+		{[]string{"--no-git-gc-aggressive"}, "--no-git-gc-aggressive needs --git-commit"},
 	} {
 		var stderr bytes.Buffer
 		_, err := parseArgsTo(append(tt.args, "-o", "d", "db"), noEnv, &stderr)

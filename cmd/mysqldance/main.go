@@ -515,6 +515,13 @@ rule of a column). They count only as the first argument.
                              --git-commit
       --git-remote NAME      remote that --git-push sends to (default origin).
                              Needs --git-push
+      --no-git-gc-aggressive
+                             after each generation run "git gc --prune=now"
+                             without --aggressive: faster and uses less memory
+                             (measured 0.9-6.3 s and at most 380 MiB, against
+                             15-121 s and up to 2.7 GiB), but the pack can be up
+                             to 2.6 times larger (see "Cost of gc" in the
+                             README). Needs --git-commit
       --keep-daily N         keep the N newest daily branches and delete the
                              older ones (1 or more; today's counts). With
                              --git-push, those deleted in this run are deleted
@@ -554,6 +561,7 @@ rule of a column). They count only as the first argument.
 		noLock, showVersion, caseSafeNames                     bool
 		strictColumns, strictRules, replaceUnmappable          bool
 		gitCommit, gitPush                                     bool
+		noGitGCAggressive                                      bool
 		noTransaction                                          bool
 		gitMessage, gitRemote, gitPath                         string
 		fileMode, dirMode                                      string
@@ -619,6 +627,7 @@ rule of a column). They count only as the first argument.
 	fs.BoolVar(&gitPush, "git-push", false, "")
 	fs.StringVar(&gitPath, "git-path", "", "")
 	fs.StringVar(&gitRemote, "git-remote", "", "")
+	fs.BoolVar(&noGitGCAggressive, "no-git-gc-aggressive", false, "")
 	fs.IntVar(&keepDaily, "keep-daily", 0, "")
 	fs.IntVar(&keepWeekly, "keep-weekly", 0, "")
 	fs.StringVar(&logLevel, "log-level", "info", "")
@@ -711,6 +720,8 @@ rule of a column). They count only as the first argument.
 		return usage("--git-path must be an absolute path, not %q", gitPath)
 	case gitRemote != "" && !gitPush:
 		return usage("--git-remote needs --git-push")
+	case noGitGCAggressive && !gitCommit:
+		return usage("--no-git-gc-aggressive needs --git-commit")
 	case keepDailyGiven && !gitCommit:
 		return usage("--keep-daily needs --git-commit")
 	case keepDailyGiven && keepDaily < 1:
@@ -871,7 +882,7 @@ rule of a column). They count only as the first argument.
 			remote = "origin"
 		}
 		// An empty message stays empty here: dump.Run fills it from the databases.
-		opt.Git = &gitgen.Options{Message: gitMessage, Binary: gitPath, Push: gitPush, Remote: remote, KeepDaily: keepDaily, KeepWeekly: keepWeekly}
+		opt.Git = &gitgen.Options{Message: gitMessage, Binary: gitPath, Push: gitPush, Remote: remote, KeepDaily: keepDaily, KeepWeekly: keepWeekly, NoGCAggressive: noGitGCAggressive}
 	}
 	// dump builds the MySQL writer from Data; another writer takes the options
 	// itself, and dump refuses both.
