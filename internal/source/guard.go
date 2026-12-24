@@ -106,8 +106,8 @@ func callsRefusedFunction(joined string) bool {
 // lockingSelect matches the parts of a SELECT that write a file on the server or
 // take a lock by their syntax, in the upper-cased statement without the names
 // in its identifiers. It is a filter for the statements check never sends, not a
-// proof that any other SELECT is harmless: the server's READ ONLY transaction is
-// the other barrier against a write.
+// proof that any other SELECT is harmless: the server's READ ONLY transaction,
+// where there is one (see startReadOnly), is the other barrier against a write.
 var lockingSelect = regexp.MustCompile(`\bINTO\s+(OUTFILE|DUMPFILE)\b|\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b`)
 
 // lockingFunction matches a call of a function that takes a lock or keeps the
