@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"unicode/utf8"
@@ -47,6 +48,76 @@ var scanReplaceTransform = Transform{
 	Build:         buildScanReplace,
 }
 
+// The readers of scan rules; variables so that the tests can count the loads.
+var (
+	loadScanConfig    = scan.Load
+	builtinScanConfig = scan.WithBuiltin
+)
+
+// scanConfigs holds the scan rules that one call of Resolve has read, so that
+// many columns with the same config or builtin read them once. It is not kept
+// for the next call, which reads the files again. A *scan.Config is not changed
+// after it is read, so the columns share it. Only what was read without an error
+// is held. A nil *scanConfigs reads every time.
+type scanConfigs struct {
+	files    map[string]*scan.Config // by configKey
+	builtins map[string]*scan.Config // by the list of names, in its order
+}
+
+func (s *scanConfigs) file(path string) (*scan.Config, error) {
+	if s == nil {
+		return loadScanConfig(path)
+	}
+	key, err := configKey(path)
+	if err != nil {
+		// The read reports what is wrong with the path.
+		return loadScanConfig(path)
+	}
+	return cached(&s.files, key, func() (*scan.Config, error) { return loadScanConfig(path) })
+}
+
+func (s *scanConfigs) builtin(names []string) (*scan.Config, error) {
+	if s == nil {
+		return builtinScanConfig(names...)
+	}
+	// Quoted, so that a name with a separator in it is not taken for two names.
+	return cached(&s.builtins, fmt.Sprintf("%q", names), func() (*scan.Config, error) { return builtinScanConfig(names...) })
+}
+
+func cached(m *map[string]*scan.Config, key string, read func() (*scan.Config, error)) (*scan.Config, error) {
+	if cfg, ok := (*m)[key]; ok {
+		return cfg, nil
+	}
+	cfg, err := read()
+	if err != nil {
+		return nil, err
+	}
+	if *m == nil {
+		*m = map[string]*scan.Config{}
+	}
+	(*m)[key] = cfg
+	return cfg, nil
+}
+
+// configKey is the absolute path, without symbolic links, of the file that path
+// opens. Nothing may clean the path before its links are resolved, because
+// "link/.." is not the directory that holds link. So a relative path is put
+// after the resolved working directory as it is, not with filepath.Join or Abs:
+// the working directory may itself be named through a link ($PWD).
+func configKey(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		if wd, err = filepath.EvalSymlinks(wd); err != nil {
+			return "", err
+		}
+		path = wd + string(filepath.Separator) + path
+	}
+	return filepath.EvalSymlinks(path)
+}
+
 // scanConfigOf reads the rules of a scan_replace rule: the file config, relative
 // to the directory of the rule file, or the rule sets of builtin. Exactly one of
 // the two must be given.
@@ -59,7 +130,7 @@ func scanConfigOf(c BuildContext) (*scan.Config, error) {
 	case file == "" && len(sets) == 0:
 		return nil, fmt.Errorf("transform \"scan_replace\" needs config (a gitleaks-compatible TOML file) or builtin (a list of built-in rule sets: %v)", scan.BuiltinNames())
 	case len(sets) > 0:
-		cfg, err := scan.WithBuiltin(sets...)
+		cfg, err := c.scans.builtin(sets)
 		if err != nil {
 			return nil, fmt.Errorf("scan_replace builtin: %w", err)
 		}
@@ -69,7 +140,7 @@ func scanConfigOf(c BuildContext) (*scan.Config, error) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(c.Dir, path)
 	}
-	cfg, err := scan.Load(path)
+	cfg, err := c.scans.file(path)
 	if err != nil {
 		return nil, fmt.Errorf("scan_replace config %q: %w", file, err)
 	}

@@ -218,6 +218,7 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 	plan := &Plan{tables: map[string][]plannedRule{}, checked: map[string]*checkedTable{}}
 	seen := map[string]string{} // normalized key -> spec of the first rule
 	byColumn := r.columnRules(cat)
+	scans := &scanConfigs{}
 	for _, e := range r.Entries {
 		bad := func(format string, args ...any) {
 			where := fmt.Sprintf("rule %s (line %d)", e.Spec, e.Line)
@@ -345,7 +346,7 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		}
 		cols := tableColumns(tbl)
 		c := columnOf(cols, col.Name)
-		fn, err := buildRule(e, t, c, cols, salt, ruleSite{db: dbName, table: tbl.Name, dir: r.Dir})
+		fn, err := buildRule(e, t, c, cols, salt, ruleSite{db: dbName, table: tbl.Name, dir: r.Dir, scans: scans})
 		if err != nil {
 			bad("%v", err)
 			continue
@@ -721,15 +722,20 @@ func buildRule(e Entry, t Transform, col Column, cols []Column, salt *Salt, wher
 		Database: where.db,
 		Table:    where.table,
 		Dir:      where.dir,
+		scans:    where.scans,
 	})
 }
 
 // siteOf names a column the way the key of a context does.
 func siteOf(db, table, column string) string { return db + "." + table + "." + column }
 
-// ruleSite is where a rule applies, as the catalog spells it, and the directory
-// of the rule file: what BuildContext has besides the column.
-type ruleSite struct{ db, table, dir string }
+// ruleSite is where a rule applies, as the catalog spells it, the directory of
+// the rule file and what Resolve has read: what BuildContext has besides the
+// column.
+type ruleSite struct {
+	db, table, dir string
+	scans          *scanConfigs
+}
 
 // tableColumns returns the columns of a table that are in a row (the generated
 // ones are not), with their position in it.
