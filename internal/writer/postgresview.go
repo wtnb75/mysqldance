@@ -475,8 +475,8 @@ func checkGroupBy(toks []viewTok, env *pgViewEnv) string {
 			sig = append(sig, t)
 		}
 	}
-	for _, r := range pgSelects(sig) {
-		branch := sig[r[0]:r[1]]
+	for _, s := range pgSelects(sig) {
+		branch := sig[s.Start:s.End]
 		if reason := checkBranchGroupBy(branch, env); reason != "" {
 			return reason
 		}

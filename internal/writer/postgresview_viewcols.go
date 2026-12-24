@@ -11,7 +11,7 @@ import "slices"
 // a position where any of its branches is.
 func (env *pgViewEnv) addView(name string, toks []viewTok, resolved map[*viewTok]pgColumn) {
 	m := newPGMixed(toks, resolved)
-	columns, names := m.selectColumns(pgBranches(m.sig))
+	columns, names := m.selectColumns(pgSelects(m.sig))
 	for i, column := range names {
 		isBoolean := func(o pgOperand) bool { return o.class == pgBoolean }
 		if column == "" || !slices.ContainsFunc(columns[i], isBoolean) {

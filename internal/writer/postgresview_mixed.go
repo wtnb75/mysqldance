@@ -241,7 +241,7 @@ func (m *pgMixed) split(lo, hi int) [][2]int {
 
 // union judges each position of the SELECT lists of the outermost UNION.
 func (m *pgMixed) union() {
-	branches := pgBranches(m.sig)
+	branches := pgSelects(m.sig)
 	if len(branches) < 2 {
 		return
 	}
@@ -257,10 +257,6 @@ func (m *pgMixed) union() {
 func (m *pgMixed) selectColumns(branches []pgBranch) (columns [][]pgOperand, names []string) {
 	for n, b := range branches {
 		lo := b.Start
-		// A branch in parentheses is read too; its columns are not resolved.
-		for m.sig.word(lo, "all") || m.sig.op(lo, "(") {
-			lo++
-		}
 		if !m.sig.word(lo, "select") {
 			continue
 		}

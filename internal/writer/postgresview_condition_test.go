@@ -50,6 +50,7 @@ func TestConvertPostgresViewCondition(t *testing.T) {
 		{"subquery beside", sel + " where (`t`.`a` and exists(select 1 AS `1` from `u`))", refused},
 		{"later UNION branch", "select `t`.`id` AS `id` from `t` union select `u`.`id` AS `id` from `u` where `u`.`a`", refused},
 		{"aliased table", "select `x`.`id` AS `id` from `u` `x` where `x`.`flag`", refused},
+		{"parenthesized UNION branch", "select `t`.`id` AS `id` from `t` union (select `u`.`id` AS `id` from `u` where `u`.`a`)", refused},
 
 		{"boolean IF", "select if(`t`.`flag`,1,0) AS `v` from `t`", output},
 		{"boolean CASE WHEN", "select (case when `t`.`flag` then 1 else 0 end) AS `v` from `t`", output},

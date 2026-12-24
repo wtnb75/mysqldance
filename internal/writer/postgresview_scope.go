@@ -5,7 +5,8 @@ package writer
 // What is not understood is left unresolved, and the checks then judge the
 // column by the names of the table columns alone.
 
-// pgBranch is one SELECT of a view: the whole query, or one side of a UNION.
+// pgBranch is one SELECT of a view: the whole query, or one side of a UNION,
+// without the parentheses around it.
 type pgBranch struct {
 	Start, End int // the branch is sig[Start:End]
 	// Tables maps a qualifier (the alias, else the table name) to the table of
@@ -15,40 +16,30 @@ type pgBranch struct {
 	Tables map[string]string
 }
 
-// pgBranches splits the significant tokens of a view body at the UNIONs outside
-// any parenthesis, and reads the tables of each branch.
-func pgBranches(sig sigToks) []pgBranch {
+// pgSelects returns the SELECTs of a view body and reads the tables of each:
+// the sides of its UNIONs without a leading ALL and without the parentheses
+// around them, which may hold a UNION of their own. What follows a closing
+// parenthesis (the ORDER BY or LIMIT of the whole UNION) is in none of them.
+func pgSelects(sig sigToks) []pgBranch {
 	unions := depth0(sig, func(i int) bool { return isWord(sig[i], "union") })
-	out := make([]pgBranch, 0, len(unions)+1)
+	var out []pgBranch
 	start := 0
-	for _, end := range append(unions, len(sig)) {
-		out = append(out, pgBranch{Start: start, End: end, Tables: pgFromTables(sig[start:end])})
-		start = end + 1
-	}
-	return out
-}
-
-// pgSelects returns the ranges of the SELECTs of a view body, each sig[lo:hi]
-// of the range {lo, hi}: the branches of its UNIONs without a leading ALL and
-// without the parentheses around them, which may hold a UNION of their own.
-// What follows a closing parenthesis (the ORDER BY or LIMIT of the whole UNION)
-// is in no range.
-func pgSelects(sig sigToks) [][2]int {
-	var out [][2]int
-	for _, b := range pgBranches(sig) {
-		lo, hi := b.Start, b.End
+	for _, hi := range append(unions, len(sig)) {
+		lo := start
+		start = hi + 1
 		if lo < hi && isWord(sig[lo], "all") {
 			lo++
 		}
 		if lo < hi && sig.op(lo, "(") {
 			if end := matchingParen(sig[:hi], lo); end >= 0 {
-				for _, r := range pgSelects(sig[lo+1 : end]) {
-					out = append(out, [2]int{lo + 1 + r[0], lo + 1 + r[1]})
+				for _, b := range pgSelects(sig[lo+1 : end]) {
+					b.Start, b.End = lo+1+b.Start, lo+1+b.End
+					out = append(out, b)
 				}
 				continue
 			}
 		}
-		out = append(out, [2]int{lo, hi})
+		out = append(out, pgBranch{Start: lo, End: hi, Tables: pgFromTables(sig[lo:hi])})
 	}
 	return out
 }
@@ -236,7 +227,7 @@ func sigIndex(toks []viewTok) (sig sigToks, at []int) {
 func resolvePGColumns(toks []viewTok, env *pgViewEnv) map[*viewTok]pgColumn {
 	sig, at := sigIndex(toks)
 	out := map[*viewTok]pgColumn{}
-	for _, b := range pgBranches(sig) {
+	for _, b := range pgSelects(sig) {
 		for i := b.Start; i < b.End; i++ {
 			if sig.op(i, "(") {
 				end := matchingParen(sig, i)

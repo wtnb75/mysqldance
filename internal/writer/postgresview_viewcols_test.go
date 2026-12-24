@@ -149,14 +149,17 @@ func TestPostgresViewReasonNamesTheView(t *testing.T) {
 	}
 }
 
-// A column in a parenthesised side of a UNION is not resolved, so a boolean
-// column that is only there is not seen (design section 21.6).
+// A boolean column in a parenthesised side of a UNION is seen, and the view
+// column it passes to is boolean (design section 21.6).
 func TestPostgresViewThroughParenthesisedUnion(t *testing.T) {
 	out, warnings := writePGViews([][2]string{
 		{"a", "select (`z`.`active` + 1) AS `v` from `z`"},
 		{"z", "select NULL AS `active` union all (select `t`.`flag` AS `flag` from `t`)"},
 	}, map[string][]string{"a": {"z"}})
-	if !strings.Contains(out, `CREATE VIEW "a" AS`) {
-		t.Errorf("a is not output: %s", warnings)
+	if !strings.Contains(out, `CREATE VIEW "z" AS`) {
+		t.Errorf("z is not output: %s", warnings)
+	}
+	if strings.Contains(out, `CREATE VIEW "a" AS`) || !strings.Contains(warnings, "the boolean column `active` of the view `z`") {
+		t.Errorf("a is not refused\nout: %s\nwarnings: %s", out, warnings)
 	}
 }
