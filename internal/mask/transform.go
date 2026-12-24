@@ -42,6 +42,9 @@ type BuildContext struct {
 	// Dir the directory of the rule file (Rules.Dir). A transform that applies rules
 	// by the path DB.TABLE.COLUMN (scan_replace) needs them; the rest ignore them.
 	Database, Table, Dir string
+	// scans is what the current Resolve has read for scan_replace; nil reads
+	// every time.
+	scans *scanConfigs
 }
 
 // Input is what a Func is given for one row. Row holds every column of the row
