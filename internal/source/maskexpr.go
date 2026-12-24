@@ -82,7 +82,7 @@ func (s *Snapshot) readGenerationExpressions(ctx context.Context, defs map[strin
 
 func (s *Snapshot) readIndexExpressions(ctx context.Context, defs map[string]*TableDef) error {
 	rows, err := s.conn.QueryContext(ctx, "SELECT TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX, EXPRESSION FROM information_schema.STATISTICS"+
-		" WHERE TABLE_SCHEMA = ? AND COLUMN_NAME IS NULL", s.name)
+		" WHERE TABLE_SCHEMA = ? AND EXPRESSION IS NOT NULL", s.name)
 	if err != nil {
 		return err
 	}

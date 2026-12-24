@@ -15,7 +15,9 @@ import (
 func TestMaskCatalogReadsUniqueExpressions(t *testing.T) {
 	cfg, db, conn := testDB(t)
 	generated := !isMySQLBefore57(t, conn)
-	functional := !isMySQL5(t, conn) && !isMariaDB(t, conn) && !isTiDB(t, conn)
+	functional := !isMySQL5(t, conn) && !isMariaDB(t, conn)
+	// TiDB allows few functions in an expression key part by default.
+	tidb := isTiDB(t, conn)
 
 	mustExec(t, conn, "CREATE TABLE plain_uq (id INT PRIMARY KEY, code VARCHAR(20), UNIQUE KEY uq_code (code))")
 	if generated {
@@ -28,7 +30,13 @@ func TestMaskCatalogReadsUniqueExpressions(t *testing.T) {
 			g_free VARCHAR(20) AS (lower(free)) VIRTUAL,
 			UNIQUE KEY uq_one (g_one), UNIQUE KEY uq_two (g_two2), UNIQUE KEY uq_doc (g_doc), KEY ix_free (g_free))`)
 	}
-	if functional {
+	if functional && tidb {
+		// A real column named NULL: TiDB writes the string "NULL" as the
+		// COLUMN_NAME of an expression key part.
+		mustExec(t, conn,
+			"CREATE TABLE expr_uq (id INT PRIMARY KEY, one VARCHAR(20), free VARCHAR(20), `NULL` VARCHAR(20), "+
+				"UNIQUE KEY uq_one ((lower(one))), UNIQUE KEY uq_null (`NULL`), KEY ix_free ((lower(free))))")
+	} else if functional {
 		mustExec(t, conn,
 			`CREATE TABLE expr_uq (id INT PRIMARY KEY, one VARCHAR(20), free VARCHAR(20), doc JSON NULL,
 			UNIQUE KEY uq_one ((concat('it''s \\ ', one))),
@@ -65,7 +73,14 @@ func TestMaskCatalogReadsUniqueExpressions(t *testing.T) {
 	}
 	if functional {
 		refused("expr_uq", "one", fixed, "uq_one")
-		refused("expr_uq", "doc", paths, "uq_doc")
+		if tidb {
+			err := resolveRule(t, cat, db, "expr_uq", "NULL", fixed)
+			if err == nil || !strings.Contains(err.Error(), `part of the unique index "uq_null"`) {
+				t.Errorf("expr_uq.NULL: err = %v, want one of the unique index %q", err, "uq_null")
+			}
+		} else {
+			refused("expr_uq", "doc", paths, "uq_doc")
+		}
 		allowed("expr_uq", "one", fixed+"\n    checked: true")
 		allowed("expr_uq", "free", fixed)
 	}

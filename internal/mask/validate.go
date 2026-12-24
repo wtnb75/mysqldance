@@ -332,6 +332,10 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		if checkedTransform(t.Name) && !e.Rule.Checked {
 			if readers := tbl.checkReaders(col.Name); len(readers) > 0 {
 				bad("%v", checkedError(t, *col, *tbl, readers))
+				// `checked: true` passes the unique refusal too, so say so now.
+				if index := tbl.uniqueReader(col.Name); index != "" && t.BreaksKeys {
+					bad("%v", uniqueReaderError(t.Name, *col, *tbl, index, true))
+				}
 				continue
 			}
 		}

@@ -135,3 +135,20 @@ func TestUniqueThroughExpressionRefusesJSONPaths(t *testing.T) {
 		}
 	}
 }
+
+// `checked: true` passes both the CHECK and the unique refusal, so the message
+// must name both before the user writes it.
+func TestUniqueThroughExpressionAndCheckAreBothReported(t *testing.T) {
+	salt := shapeSaltOf(t, shapeSalt)
+	cat := exprUniqueCatalog()
+	cat.Databases["shop"][0].Checks = []CatalogCheck{{Name: "ck_email", Clause: "(`email` like '%@%')"}}
+	_, err := resolveRules(t, cat, exprRule("email", useFixed), salt)
+	if err == nil || !strings.Contains(err.Error(), "ck_email") || !strings.Contains(err.Error(), `unique index "uq_email"`) {
+		t.Errorf("err = %v, want both the CHECK constraint and the unique index", err)
+	}
+	// nullify does not break keys, so only the CHECK is reported.
+	_, err = resolveRules(t, cat, exprRule("email", "    use: nullify\n"), salt)
+	if err == nil || strings.Contains(err.Error(), "unique index") {
+		t.Errorf("nullify: err = %v, want the CHECK constraint only", err)
+	}
+}
