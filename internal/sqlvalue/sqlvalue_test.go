@@ -163,3 +163,26 @@ func TestOutputLiteralOfOriginal(t *testing.T) {
 		t.Errorf("Literals = %q", got)
 	}
 }
+
+// A value whose original bytes could not be read (B-278) is marked, and is not
+// one with original bytes.
+func TestLostOriginal(t *testing.T) {
+	v := NewValueWithLostOriginal("VARCHAR", []byte("?"), "cp932")
+	if cs, ok := v.LostOriginal(); !ok || cs != "cp932" {
+		t.Errorf("LostOriginal() = %q, %v", cs, ok)
+	}
+	if _, _, ok := v.Original(); ok {
+		t.Error("Original() reports bytes")
+	}
+	if v.Literal() != "'?'" || v.IsNull() {
+		t.Errorf("literal = %s", v.Literal())
+	}
+	for _, other := range []Value{
+		NewValue("VARCHAR", []byte("?"), false),
+		NewValueWithOriginal("VARCHAR", []byte("?"), "cp932", []byte{0x85, 0x40}),
+	} {
+		if _, ok := other.LostOriginal(); ok {
+			t.Errorf("%+v is lost", other)
+		}
+	}
+}

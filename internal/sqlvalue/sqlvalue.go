@@ -23,7 +23,8 @@ type Column struct {
 // MySQL text protocol delivered, and whether the cell is NULL. It carries no
 // dialect; Literal renders it for MySQL, and writers for other DBMSs can render
 // it their own way. The fields are private so that only NewValue and
-// NewValueWithOriginal build one (review ledger R-047).
+// NewValueWithOriginal and NewValueWithLostOriginal build one (review ledger
+// R-047).
 //
 // A cell of a column whose character set has codes that utf8mb4 cannot give
 // back may also carry the original bytes and the character set (B-233). They
@@ -33,9 +34,11 @@ type Value struct {
 	typeName string
 	raw      []byte
 	null     bool
-	// orig and origCharset are set together, only by NewValueWithOriginal; orig is
-	// never nil then (an empty original is an empty, non-nil slice).
+	// orig is set only by NewValueWithOriginal, and is never nil then (an empty
+	// original is an empty, non-nil slice). lost is set only by
+	// NewValueWithLostOriginal. origCharset is set with either.
 	orig        []byte
+	lost        bool
 	origCharset string
 }
 
@@ -61,10 +64,29 @@ func NewValueWithOriginal(typeName string, raw []byte, charset string, original 
 	return v
 }
 
+// NewValueWithLostOriginal is NewValueWithOriginal for a cell whose original
+// bytes the server could not give (B-278). raw is not what the column holds, so
+// a writer must not take it for that without saying so.
+func NewValueWithLostOriginal(typeName string, raw []byte, charset string) Value {
+	v := NewValue(typeName, raw, false)
+	v.lost = true
+	v.origCharset = charset
+	return v
+}
+
+// LostOriginal returns the name of the character set of a cell whose original
+// bytes were needed and could not be read, and false for any other cell.
+func (v Value) LostOriginal() (charset string, ok bool) {
+	if !v.lost {
+		return "", false
+	}
+	return v.origCharset, true
+}
+
 // Original returns the cell's bytes in the character set of its column and the
 // name of that character set, and false for a cell that has no such extra (it
-// reads back as utf8mb4 without loss, or it is NULL). The caller must not
-// modify the bytes.
+// reads back as utf8mb4 without loss, it is NULL, or see LostOriginal). The
+// caller must not modify the bytes.
 func (v Value) Original() (original []byte, charset string, ok bool) {
 	if v.orig == nil {
 		return nil, "", false

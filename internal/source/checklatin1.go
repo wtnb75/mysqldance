@@ -260,21 +260,15 @@ func (s *Snapshot) scanLatin1(ctx context.Context, table string, key []columnRow
 	}
 	defer func() { _ = rows.Close() }()
 
-	// As in eachRowOf: a key column whose character set has unassigned codes is
-	// followed by the item with its original bytes.
-	n := len(targets)
-	for _, c := range ti.Columns {
-		n++
-		if hasUnassignedCodes(c.CharacterSet) {
-			n++
-		}
-	}
-	raw := make([]sql.RawBytes, n)
-	dest := make([]any, n)
+	// The key columns are laid out as in eachRowOf; the targets follow them.
+	layout := newCellLayout(ti.Columns)
+	raw := append(layout.raw, make([]sql.RawBytes, len(targets))...)
+	dest := make([]any, len(raw))
 	for i := range raw {
 		dest[i] = &raw[i]
 	}
-	values := raw[n-len(targets):]
+	layout.raw = raw
+	values := raw[len(raw)-len(targets):]
 	tallies := make([]latin1Tally, len(targets))
 	row := make([]sqlvalue.Value, len(ti.Columns))
 	for rows.Next() {
@@ -289,7 +283,7 @@ func (s *Snapshot) scanLatin1(ctx context.Context, table string, key []columnRow
 				continue
 			}
 			if name == "" {
-				if name, err = latin1RowName(ti, raw, row); err != nil {
+				if name, err = latin1RowName(ti, layout, row); err != nil {
 					return nil, err
 				}
 			}
@@ -299,19 +293,12 @@ func (s *Snapshot) scanLatin1(ctx context.Context, table string, key []columnRow
 	return tallies, rows.Err()
 }
 
-// latin1RowName names the row read into raw by the key columns of t, which come
+// latin1RowName names the row read into l by the key columns of t, which come
 // first in it. row is the buffer for their values, one for each column of t.
-func latin1RowName(t TableInfo, raw []sql.RawBytes, row []sqlvalue.Value) (string, error) {
-	pos := 0
+func latin1RowName(t TableInfo, l cellLayout, row []sqlvalue.Value) (string, error) {
 	for i, c := range t.Columns {
-		b := raw[pos]
-		pos++
-		var orig sql.RawBytes
-		if hasUnassignedCodes(c.CharacterSet) {
-			orig = raw[pos]
-			pos++
-		}
-		v, err := cellValue(t.Name, c, b, orig)
+		lost, orig := l.checks(i)
+		v, err := cellValue(t.Name, c, l.raw[l.cell[i]], lost, orig)
 		if err != nil {
 			return "", err
 		}

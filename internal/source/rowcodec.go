@@ -21,6 +21,9 @@ import (
 // NUL as \0), so this cannot change the order of rows that differ in their
 // literals. It makes two rows that read the same text but hold other bytes sort
 // apart: extsort needs equal keys to mean equal records.
+//
+// A cell whose original bytes are lost (B-278) adds the same with the length 0
+// and no bytes: an empty value always makes the trip, so it has no original.
 func appendSortKey(dst []byte, row []sqlvalue.Value) []byte {
 	for i, v := range row {
 		if i > 0 {
@@ -36,6 +39,10 @@ func appendSortKey(dst []byte, row []sqlvalue.Value) []byte {
 			dst = binary.AppendUvarint(dst, uint64(len(orig)))
 			// The length makes it self-delimiting: the bytes may hold a 0x00 too.
 			dst = append(dst, orig...)
+		} else if _, lost := v.LostOriginal(); lost {
+			dst = append(dst, 0)
+			dst = binary.AppendUvarint(dst, uint64(i))
+			dst = binary.AppendUvarint(dst, 0)
 		}
 	}
 	return dst
@@ -92,8 +99,8 @@ func appendOrderKey(dst []byte, parts []mask.KeyPart, row []sqlvalue.Value) ([]b
 // encodeRow appends row to dst: per cell, 0 for NULL, else the length plus one
 // and the bytes. A cell that is not NULL in a column whose character set has
 // unassigned codes (hasUnassignedCodes) is followed by its original bytes in the
-// same form (B-233): 0 for none, else the length plus one and the bytes. The
-// types and the character sets are not stored; decodeRow takes them from the
+// form (B-233): 0 for none, 1 for lost ones (B-278), else the length plus two and
+// the bytes. The types and the character sets are not stored; decodeRow takes them from the
 // columns, which must be the ones of the row.
 func encodeRow(dst []byte, cols []sqlvalue.Column, row []sqlvalue.Value) []byte {
 	for i, v := range row {
@@ -106,8 +113,10 @@ func encodeRow(dst []byte, cols []sqlvalue.Column, row []sqlvalue.Value) []byte 
 		dst = append(dst, b...)
 		if hasUnassignedCodes(cols[i].CharacterSet) {
 			if orig, _, ok := v.Original(); ok {
-				dst = binary.AppendUvarint(dst, uint64(len(orig))+1)
+				dst = binary.AppendUvarint(dst, uint64(len(orig))+2)
 				dst = append(dst, orig...)
+			} else if _, lost := v.LostOriginal(); lost {
+				dst = binary.AppendUvarint(dst, 1)
 			} else {
 				dst = binary.AppendUvarint(dst, 0)
 			}
@@ -151,7 +160,11 @@ func decodeRow(cols []sqlvalue.Column, b []byte) ([]sqlvalue.Value, error) {
 			row[i] = sqlvalue.NewValue(c.TypeName, val, false)
 			continue
 		}
-		m--
+		if m == 1 {
+			row[i] = sqlvalue.NewValueWithLostOriginal(c.TypeName, val, c.CharacterSet)
+			continue
+		}
+		m -= 2
 		if m > uint64(len(b)) {
 			return nil, errBadRow
 		}

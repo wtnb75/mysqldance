@@ -180,3 +180,30 @@ func TestSortKeyMatchesJoinedLiterals(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// The lost mark (B-278) survives the scratch file and is part of the sort key: a
+// lost value and a real "?" are not equal records.
+func TestRowCodecAndSortKeyKeepTheLostMark(t *testing.T) {
+	cols := []sqlvalue.Column{{TypeName: "VARCHAR", CharacterSet: "cp932"}}
+	lost := []sqlvalue.Value{sqlvalue.NewValueWithLostOriginal("VARCHAR", []byte("?"), "cp932")}
+	plain := []sqlvalue.Value{sqlvalue.NewValue("VARCHAR", []byte("?"), false)}
+	enc := encodeRow(nil, cols, lost)
+	got, err := decodeRow(cols, enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs, ok := got[0].LostOriginal(); !ok || cs != "cp932" {
+		t.Errorf("LostOriginal() = %q, %v", cs, ok)
+	}
+	if _, _, ok := got[0].Original(); ok {
+		t.Error("a lost value has no original")
+	}
+	for n := range len(enc) {
+		if _, err := decodeRow(cols, enc[:n]); err == nil {
+			t.Errorf("truncated to %d bytes: no error", n)
+		}
+	}
+	if string(appendSortKey(nil, lost)) == string(appendSortKey(nil, plain)) {
+		t.Error("a lost value ties with a real ?")
+	}
+}

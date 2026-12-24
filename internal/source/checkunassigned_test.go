@@ -96,7 +96,7 @@ func TestUnassignedQueryWithMarksInNamesPassesTheGuard(t *testing.T) {
 		{"lock in share mode", "t#/*", "a`'\""},
 	} {
 		s := &Snapshot{name: tt.db}
-		q := s.unassignedQuery(tt.table, []columnRow{{name: tt.column, charset: "cp932"}})
+		q := s.unassignedQuery(tt.table, []columnRow{{name: tt.column, charset: "cp932"}}, true)
 		if err := checkReadOnlyStatement(q); err != nil {
 			t.Error(err)
 		}
@@ -122,13 +122,50 @@ func TestRowFindingsWithNoScanSendNoQuery(t *testing.T) {
 func TestUnassignedQueryCountsWithTheItemOfTheDump(t *testing.T) {
 	s := &Snapshot{name: "shop"}
 	cols := []columnRow{{name: "a", charset: "cp932"}, {name: "b", charset: "ujis"}}
-	want := "SELECT COALESCE(SUM((" + rawCheckSelect(unassignedColumn(cols[0])) + ") IS NOT NULL), 0)," +
-		" COALESCE(SUM((" + rawCheckSelect(unassignedColumn(cols[1])) + ") IS NOT NULL), 0) FROM `shop`.`t`"
-	if got := s.unassignedQuery("t", cols); got != want {
+	want := "SELECT COALESCE(SUM(" + lossCheckSelect(unassignedColumn(cols[0])) + "), 0)," +
+		" COALESCE(SUM(" + lossCheckSelect(unassignedColumn(cols[1])) + "), 0) FROM `shop`.`t`"
+	if got := s.unassignedQuery("t", cols, false); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	if err := checkReadOnlyStatement(want); err != nil {
 		t.Error(err)
+	}
+}
+
+// The dump of --target mysql also stops on a lost value without its HEX, so
+// those are counted after the lost values, in the same pass (B-278).
+func TestUnassignedQueryCountsTheValuesWithoutHex(t *testing.T) {
+	s := &Snapshot{name: "shop"}
+	cols := []columnRow{{name: "a", charset: "cp932"}, {name: "b", charset: "ujis"}}
+	var parts []string
+	for _, c := range cols {
+		parts = append(parts, "COALESCE(SUM("+lossCheckSelect(unassignedColumn(c))+"), 0)")
+	}
+	for _, c := range cols {
+		col := unassignedColumn(c)
+		parts = append(parts, "COALESCE(SUM(("+lossCheckSelect(col)+") = 1 AND ("+rawCheckSelect(col)+") IS NULL), 0)")
+	}
+	want := "SELECT " + strings.Join(parts, ", ") + " FROM `shop`.`t`"
+	if got := s.unassignedQuery("t", cols, true); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if err := checkReadOnlyStatement(want); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestUnassignedFindingIsAnErrorWhenTheDumpStops(t *testing.T) {
+	col := columnRow{name: "v", charset: "cp932"}
+	for _, target := range []string{"", TargetMySQL} {
+		f := unassignedFinding("t", col, 3, 2, InspectOptions{Target: target})
+		if f.Severity != finding.Error || len(f.Recommend) != 0 {
+			t.Errorf("target %q: %+v", target, f)
+		}
+		for _, want := range []string{"3 value(s)", "stops on 2 of them", "max_allowed_packet"} {
+			if !strings.Contains(f.Message, want) {
+				t.Errorf("target %q: %q lacks %q", target, f.Message, want)
+			}
+		}
 	}
 }
 
@@ -149,7 +186,7 @@ func TestUnassignedFindingSeverityFollowsTargetAndFlag(t *testing.T) {
 		{TargetSQLite, true, finding.Warn, nil, `written as "?"`},
 		{TargetPostgres, true, finding.Warn, nil, `written as "?"`},
 	} {
-		f := unassignedFinding("t", col, 3, InspectOptions{Target: tt.target, ReplaceUnmappable: tt.replace})
+		f := unassignedFinding("t", col, 3, 0, InspectOptions{Target: tt.target, ReplaceUnmappable: tt.replace})
 		if f.ID != "C17" || f.Severity != tt.sev || f.Scope != finding.Column || f.Object != "t.v" ||
 			!slices.Equal(f.Recommend, tt.recommend) {
 			t.Errorf("target %q, replace %v: %+v", tt.target, tt.replace, f)
