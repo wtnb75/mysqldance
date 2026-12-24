@@ -110,3 +110,40 @@ func TestPostgresPrefixExpressionIndexes(t *testing.T) {
 		t.Errorf("indexes = %q, want %q", got, want)
 	}
 }
+
+// A non-unique prefix index whose whole columns always fit a btree row is
+// restored as a btree over them, on PostgreSQL and CockroachDB alike, with the
+// longest values the columns take.
+func TestPostgresPrefixWholeColumnRestore(t *testing.T) {
+	e := newEnv(t)
+	pg := newPGEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	// 673 characters of four bytes are the most one btree row takes.
+	long := pgIncompressible(673, prefixEmoji)
+	e.exec(t,
+		"CREATE TABLE t (id INT PRIMARY KEY, name VARCHAR(100) CHARACTER SET utf8mb4, wide VARCHAR(673) CHARACTER SET utf8mb4,"+
+			" KEY kn (name(10)), KEY kw (wide(100)), KEY kp (name(10), id))",
+		"INSERT INTO t VALUES (1, '"+pgIncompressible(100, prefixEmoji)+"', '"+long+"')",
+	)
+	dir := t.TempDir()
+	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
+	if !strings.Contains(log, "btree on the whole") {
+		t.Errorf("no warning about a btree on the whole column:\n%s", log)
+	}
+
+	pg.restore(t, dir)
+	conn := pg.connect(t)
+	if got := pgCells(t, conn, db, "SELECT char_length(wide)::text FROM t"); strings.Join(got, ",") != strconv.Quote("673") {
+		t.Errorf("restored length = %q", got)
+	}
+	defs := pgCells(t, conn, db, "SELECT indexdef::text FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('t__kn', 't__kp', 't__kw') ORDER BY indexname")
+	if len(defs) != 3 {
+		t.Fatalf("indexes = %q, want three", defs)
+	}
+	for _, def := range defs {
+		if strings.Contains(def, "hash") || strings.Contains(def, "left(") {
+			t.Errorf("index %q is not a btree on the whole column", def)
+		}
+	}
+}

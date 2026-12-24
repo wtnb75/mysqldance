@@ -669,11 +669,13 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
   - 別件（この項目では実装しない）: 接頭辞のない列でも、MySQL が通して PostgreSQL が通さないインデックスがある。MySQL の鍵の長さの上限は 3,072 バイトで、PostgreSQL の約 2,692 バイトより大きい。たとえば `VARCHAR(700)`（`utf8mb4` で 2,800 バイト）の列の通常のインデックスは、4 バイト文字が詰まった値で失敗しうる。今回は試していない。
   - 確認していない: PostgreSQL 14〜16、18、MariaDB / MySQL 5.7 / 5.6 / 8.0 が読み出し元のとき（8.4 で作った DB だけ）。`docker-entrypoint-initdb.d` での復元（`psql` は `ON_ERROR_STOP` なしで流した）。ブロックサイズが 8kB でない PostgreSQL。`default_toast_compression = lz4` のときの圧縮が効く値の限界。`text` 以外の文字列型（`varchar`、`char`）と、`utf8mb4` 以外の文字集合（`cp932` など）での `left()` の文字数と MySQL の接頭辞の長さの一致。`hash` インデックスの大きさ・作成と更新の時間、`WHERE col = x` 以外（`IN`、結合）での使われ方。式の `UNIQUE INDEX` が外部キーの参照先にならないこと（MySQL も接頭辞は参照できない）。
   - 対応（B-251。確認日: 2026-12-23）: 上の案を `internal/writer/postgresindex.go` に実装した。対象は、主キー以外の、接頭辞を持つインデックス。主キーと SQLite 向けは変えていない。
-    - 単一列の非 UNIQUE は `USING hash`（`DESC` は付けない）。単一列の UNIQUE と、複数列のインデックス（UNIQUE か否かを問わない）は式の btree（`left` / `substring`。`DESC` は残す）。収まると言えないものは、警告して出さない（名前も取らない）。
+    - 単一列の非 UNIQUE は `USING hash`（`DESC` は付けない。列全体が収まる場合は、下の B-287 で上書き）。単一列の UNIQUE と、複数列のインデックス（UNIQUE か否かを問わない）は式の btree（`left` / `substring`。`DESC` は残す）。収まると言えないものは、警告して出さない（名前も取らない）。
     - 収まるかは、索引行の最大の大きさで決める: ヘッダ 8 バイト（どれかの列が `NULL` なら 16）+ 列ごとの「値の最大 + 長さのヘッダ 4 を 4 の倍数に切り上げた大きさ」（固定長の型は整列の余白込みの大きさ）≤ 2,704。単一列では値の最大 2,692 と同じ。**複数列では「最大バイト数の合計が 2,692 以下」より少し厳しい**（text 2 列は合計 2,688、NULL になりうる `int` と text は text が 2,684 まで）。`postgres:17`（17.12）で、text 2 列の通る最大の合計が 2,688、3 列が 2,678、`NULL` の `int` と text の組の text が 2,684 だった。
     - 文字の最大バイト幅は、MySQL の文字集合の幅ではなく **UTF-8 にしたときの幅**（`ascii` は 1、`utf8mb4` / `utf16` / `utf32` / `gb18030` と知らない文字集合は 4、ほかは 3）。PostgreSQL は UTF-8 で持つので、`latin1` でも 1 文字が 3 バイトになりうる。`--latin1-as-utf8` の列はバイト列を UTF-8 として読むので、4 として数える。`enum` は最長のメンバーの文字数 × 幅（`set` は型の定義全体の長さ）。
     - **CockroachDB v26.4.0 は `USING hash` を拒否する**（`unimplemented: this syntax`）。式のインデックス（`left`、`substring`、`DESC`）は通る。README の互換性の表の CockroachDB は `Conditional` にした。
     - 統合テスト（`TestPostgresPrefixHashIndex`、`TestPostgresPrefixExpressionIndexes`）で、圧縮の効かない 10,000 文字の値が復元できること、上の境界の大きさの行が式のインデックスのまま入ることを確かめる。
+  - 対応（B-287。確認日: 2026-12-24）: 非 UNIQUE の接頭辞インデックスは、単一列でも複数列でも、**列全体の値が必ず btree に収まるなら、列全体の btree** にする（`DESC` は残す。範囲検索と `ORDER BY` に使え、CockroachDB にも復元できる）。収まるかは、上と同じ計算を接頭辞なしの列で行う（`NULL` のときのヘッダーを含む）。`TEXT` / `TINYTEXT` / `BLOB` / `TINYBLOB` は上限なしと扱う。収まると言えないときは B-251 のまま（単一列は `hash`、複数列は式の btree か警告）。UNIQUE は変えない。B-251 の「単一列の非 UNIQUE は `hash`」はこの条件で上書きする。
+    - 統合テスト（`TestPostgresPrefixWholeColumnRestore`）で、`utf8mb4` の `VARCHAR(673)` に 4 バイト文字 673 個（圧縮が効かない値）を入れた行が、PostgreSQL と CockroachDB v26.4.0 の列全体の btree に復元できることを確かめる。
 - 【確認済み】MariaDB と MySQL 5.7 は、DB 名つきで作ったルーチンとイベントの見出しに、DB 名の修飾を**返さない**（B-255。確認日: 2026-12-23。`mariadb:10.11`（10.11.19）、`mariadb:11.4`（11.4.13）、`mysql:5.7.44`。コードは変えていない）。
   - 方法: `sql_mode=''`（ダンプのセッションと同じ）で、別の DB `other` を `USE` した状態から、`CREATE PROCEDURE qexp.p() ...`、`` `qexp`.`pq` ``、`qexp . pd`（点の前後に空白）、`CREATE FUNCTION qexp.f() ...`、`` `qexp` . `fq` ``、`CREATE EVENT qexp.e ... DISABLE`、`` `qexp`.`eq` `` を作り、`mysql` / `mariadb` クライアントで `SHOW CREATE` を読んだ。`p`、`f`、`e` は、`USE qexp` のあとでも読んだ。本体には DB 名を書かない。
   - 結果: 3 つのサーバーとも、見出しはどの書き方でも `` CREATE DEFINER=`root`@`%` PROCEDURE `p`() ``、`` FUNCTION `f`() ``、`` EVENT `e` ON SCHEDULE ... `` で、修飾が無い。同じ接続で作ったトリガー（`CREATE TRIGGER qexp.trg BEFORE INSERT ON qexp.t ...`）は、3 つとも書かれたとおり `qexp.` つきで返った（B-152 で取り除いている分）。
@@ -707,7 +709,7 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
 - **読み出し元の検査機能**: 13 節に案を書いた（B-078。コードは変えていない）。実装は、案を見てから別項目にする。
 - **`latin1` の列に入った UTF-8**: 14 節に案を書いた（B-081。コードは変えていない）。実装は、案を見てから別項目にする。
 - **ダンプの差分の要約**: 15 節に案を書いた（B-083。コードは変えていない）。実装は、案を見てから別項目にする。
-- **PostgreSQL 向けの接頭辞インデックス**: 11 節に実機の結果と案を書き（B-142）、B-251 で実装した（11 節）。主キーの接頭辞は列全体のままで、残っている。
+- **PostgreSQL 向けの接頭辞インデックス**: 11 節に実機の結果と案を書き（B-142）、B-251 で実装し、B-287 で列全体が収まる非 UNIQUE を列全体の btree にした（11 節）。主キーの接頭辞は列全体のままで、残っている。
 
 ## 13. 読み出し元の検査機能の設計案（B-078）
 
