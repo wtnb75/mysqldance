@@ -34,6 +34,17 @@ func TestHasUnassignedCodesIgnoresCase(t *testing.T) {
 	}
 }
 
+// TestLossCheckSelect checks the item that says whether a value is lost, apart
+// from its HEX (B-278). A NULL value is not lost; a comparison that gives NULL is.
+func TestLossCheckSelect(t *testing.T) {
+	got := lossCheckSelect(sqlvalue.Column{Name: "a`b", TypeName: "VARCHAR", CharacterSet: "cp932"})
+	want := "CASE WHEN `a``b` IS NULL OR CONVERT(CONVERT(`a``b` USING utf8mb4) USING cp932) COLLATE cp932_bin = `a``b` COLLATE cp932_bin" +
+		" THEN 0 ELSE 1 END"
+	if got != want {
+		t.Errorf("lossCheckSelect = %q, want %q", got, want)
+	}
+}
+
 // TestRawCheckSelect checks the select item that finds a value the character set
 // cannot give back (design document, section 11): the original bytes in hex when
 // utf8mb4 cannot round-trip the value, and NULL otherwise.

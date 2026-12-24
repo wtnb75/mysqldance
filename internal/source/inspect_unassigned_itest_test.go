@@ -54,7 +54,7 @@ func TestInspectUnassignedCodesAreCounted(t *testing.T) {
 		}
 		scans := 0
 		for _, q := range sent {
-			if strings.Contains(q, "`"+db+"`.`t_"+c.charset+"`") && strings.Contains(q, "IS NOT NULL), 0)") {
+			if strings.Contains(q, "`"+db+"`.`t_"+c.charset+"`") && strings.Contains(q, "THEN 0 ELSE 1 END), 0)") {
 				scans++
 			}
 		}
@@ -113,7 +113,7 @@ func TestInspectUnassignedCodesWithASelectOnlyAccount(t *testing.T) {
 			if err := checkReadOnlyStatement(q); err != nil {
 				t.Errorf("%v", err)
 			}
-			if strings.Contains(q, "`"+db+"`.`t`") && strings.Contains(q, "IS NOT NULL), 0)") {
+			if strings.Contains(q, "`"+db+"`.`t`") && strings.Contains(q, "THEN 0 ELSE 1 END), 0)") {
 				scans++
 			}
 		}

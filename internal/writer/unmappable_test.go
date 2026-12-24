@@ -76,6 +76,9 @@ func TestUnmappableValueIsAnErrorByDefault(t *testing.T) {
 					t.Errorf("error %q lacks %q", msg, want)
 				}
 			}
+			if strings.Contains(msg, "max_allowed_packet") {
+				t.Errorf("error of a value with its bytes names max_allowed_packet: %q", msg)
+			}
 			if strings.Contains(strings.ToUpper(msg), "8540") {
 				t.Errorf("error carries the bytes: %q", msg)
 			}
@@ -219,6 +222,81 @@ func TestUnmappableLeavesOtherRowsAlone(t *testing.T) {
 			if ws := rw.(Warner).Warnings(); len(ws) != 0 {
 				t.Errorf("%s replace=%v: warnings = %+v, want none", tg.name, replace, ws)
 			}
+		}
+	}
+}
+
+func unreadValue() sqlvalue.Value {
+	return sqlvalue.NewValueWithLostOriginal("VARCHAR", []byte("?"), "cp932")
+}
+
+// A value whose bytes the server could not give (B-278) is handled as one with
+// original bytes: an error by default, "?" and a counted warning with the flag.
+func TestUnreadOriginalIsUnmappable(t *testing.T) {
+	for _, tg := range unmappableTargets() {
+		t.Run(tg.name, func(t *testing.T) {
+			rows := [][]sqlvalue.Value{tg.row("7", unreadValue())}
+			err := dataParts(tg.writer(false), "d", tg.table(), rows)[0](io.Discard)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, want := range []string{`table "d.t"`, `column "s"`, "row key (id=7)", "character set cp932", "--replace-unmappable", "max_allowed_packet"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q lacks %q", err, want)
+				}
+			}
+
+			open := func() (io.WriteCloser, error) { return &fileBuffer{}, nil }
+			rw, err := tg.writer(true).NewRowWriter("d", tg.table(), open)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rw.Write(rows[0]); err != nil {
+				t.Fatal(err)
+			}
+			if err := rw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ws := rw.(Warner).Warnings()
+			if len(ws) != 1 || !strings.Contains(ws[0].Message, "1 value ") || !strings.Contains(ws[0].Message, "cp932") {
+				t.Errorf("warnings = %+v", ws)
+			}
+
+			render := func(s sqlvalue.Value) string {
+				var b bytes.Buffer
+				if err := dataParts(tg.writer(true), "d", tg.table(), [][]sqlvalue.Value{tg.row("1", s)})[0](&b); err != nil {
+					t.Fatal(err)
+				}
+				return b.String()
+			}
+			if got, want := render(unreadValue()), render(plainValue("?")); got != want {
+				t.Errorf("output:\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
+// The MySQL writer cannot write such a value as a hex literal, so it stops and
+// names the table and the column, never a value (B-278).
+func TestMySQLUnreadOriginalIsAnError(t *testing.T) {
+	tbl := source.TableInfo{Name: "t", OrderBy: []string{"id"}, Columns: []sqlvalue.Column{
+		{Name: "id", TypeName: "INT"},
+		{Name: "s", TypeName: "VARCHAR", CharacterSet: "cp932"},
+	}}
+	row := []sqlvalue.Value{sqlvalue.NewValue("INT", []byte("4711"), false),
+		sqlvalue.NewValueWithLostOriginal("VARCHAR", []byte("SECRET?"), "cp932")}
+	err := dataParts(NewMySQL(datafile.Options{}), "d", tbl, [][]sqlvalue.Value{row})[0](io.Discard)
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, want := range []string{`table "d.t"`, `column "s"`, "character set cp932", "max_allowed_packet"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+	for _, not := range []string{"SECRET", "4711"} {
+		if strings.Contains(err.Error(), not) {
+			t.Errorf("error holds a value: %q", err)
 		}
 	}
 }

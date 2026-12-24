@@ -122,8 +122,8 @@ func TestRowFindingsWithNoScanSendNoQuery(t *testing.T) {
 func TestUnassignedQueryCountsWithTheItemOfTheDump(t *testing.T) {
 	s := &Snapshot{name: "shop"}
 	cols := []columnRow{{name: "a", charset: "cp932"}, {name: "b", charset: "ujis"}}
-	want := "SELECT COALESCE(SUM((" + rawCheckSelect(unassignedColumn(cols[0])) + ") IS NOT NULL), 0)," +
-		" COALESCE(SUM((" + rawCheckSelect(unassignedColumn(cols[1])) + ") IS NOT NULL), 0) FROM `shop`.`t`"
+	want := "SELECT COALESCE(SUM(" + lossCheckSelect(unassignedColumn(cols[0])) + "), 0)," +
+		" COALESCE(SUM(" + lossCheckSelect(unassignedColumn(cols[1])) + "), 0) FROM `shop`.`t`"
 	if got := s.unassignedQuery("t", cols); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
@@ -153,6 +153,11 @@ func TestUnassignedFindingSeverityFollowsTargetAndFlag(t *testing.T) {
 		if f.ID != "C17" || f.Severity != tt.sev || f.Scope != finding.Column || f.Object != "t.v" ||
 			!slices.Equal(f.Recommend, tt.recommend) {
 			t.Errorf("target %q, replace %v: %+v", tt.target, tt.replace, f)
+		}
+		// The dump of --target mysql stops on a value whose HEX the server cannot
+		// give (B-278), so the info must not promise more.
+		if tt.sev == finding.Info && !strings.Contains(f.Message, "max_allowed_packet") {
+			t.Errorf("target %q: %q does not name max_allowed_packet", tt.target, f.Message)
 		}
 		for _, want := range []string{"3 value(s)", "`v`", "character set cp932", tt.text} {
 			if !strings.Contains(f.Message, want) {

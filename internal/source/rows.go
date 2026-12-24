@@ -93,7 +93,7 @@ type rowScanner interface {
 // t.Mask, and orders and passes them on.
 func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalue.Value) error) (err error) {
 	layout := newCellLayout(t.Columns)
-	raw, check, cell, dest := layout.raw, layout.check, layout.cell, layout.dest
+	raw, cell, dest := layout.raw, layout.cell, layout.dest
 
 	// The sorter of each unique index and the one that orders a table without a key
 	// share the memory budget (without a check the one sorter has all of it).
@@ -145,11 +145,8 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 			if c.Latin1AsUTF8 && b != nil && badUTF8 < 0 && !utf8.Valid(b) {
 				badUTF8 = i
 			}
-			var orig sql.RawBytes
-			if check[i] >= 0 {
-				orig = raw[check[i]]
-			}
-			if row[i], err = cellValue(t.Name, c, b, orig); err != nil {
+			lost, orig := layout.checks(i)
+			if row[i], err = cellValue(t.Name, c, b, lost, orig); err != nil {
 				return err
 			}
 		}
@@ -199,8 +196,8 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 
 // cellLayout is where the values of the columns are in a row of selectList: the
 // query returns each column, and after a column whose character set has
-// unassigned codes, the item that reads its original bytes. check[i] is the
-// position of that item for column i, or -1.
+// unassigned codes, the items of lossCheckSelect and rawCheckSelect. check[i] is
+// the position of the first of them for column i, or -1.
 type cellLayout struct {
 	raw         []sql.RawBytes
 	cell, check []int
@@ -216,7 +213,7 @@ func newCellLayout(cols []sqlvalue.Column) cellLayout {
 		l.check[i] = -1
 		if hasUnassignedCodes(c.CharacterSet) {
 			l.check[i] = len(raw)
-			raw = append(raw, nil)
+			raw = append(raw, nil, nil)
 		}
 	}
 	l.raw, l.dest = raw, make([]any, len(raw))
@@ -224,6 +221,15 @@ func newCellLayout(cols []sqlvalue.Column) cellLayout {
 		l.dest[i] = &raw[i]
 	}
 	return l
+}
+
+// checks returns the items of lossCheckSelect and rawCheckSelect of column i in
+// the row read last, or nils for a column without them.
+func (l cellLayout) checks(i int) (lost, orig sql.RawBytes) {
+	if at := l.check[i]; at >= 0 {
+		return l.raw[at], l.raw[at+1]
+	}
+	return nil, nil
 }
 
 // ScanRows calls fn with each row of t, typed as EachRow types it, in the order
@@ -243,11 +249,8 @@ func (s *Snapshot) ScanRows(ctx context.Context, t TableInfo, fn func(row []sqlv
 		}
 		row := make([]sqlvalue.Value, len(t.Columns))
 		for i, c := range t.Columns {
-			var orig sql.RawBytes
-			if layout.check[i] >= 0 {
-				orig = layout.raw[layout.check[i]]
-			}
-			if row[i], err = cellValue(t.Name, c, layout.raw[layout.cell[i]], orig); err != nil {
+			lost, orig := layout.checks(i)
+			if row[i], err = cellValue(t.Name, c, layout.raw[layout.cell[i]], lost, orig); err != nil {
 				return err
 			}
 		}
@@ -259,9 +262,10 @@ func (s *Snapshot) ScanRows(ctx context.Context, t TableInfo, fn func(row []sqlv
 }
 
 // cellValue is the value of column c of table from b, its item of selectList,
-// and orig, its item of rawCheckSelect (nil where there is none or the value
-// needs none).
-func cellValue(table string, c sqlvalue.Column, b, orig sql.RawBytes) (sqlvalue.Value, error) {
+// and lost and orig, its items of lossCheckSelect and rawCheckSelect (nil where
+// there are none; orig is also nil where the value needs none, or where the
+// server could not give it).
+func cellValue(table string, c sqlvalue.Column, b, lost, orig sql.RawBytes) (sqlvalue.Value, error) {
 	var zero sqlvalue.Value
 	if b != nil && sqlvalue.IsFloat(c.TypeName) {
 		exact, err := sqlvalue.ExactFloat(b)
@@ -274,7 +278,16 @@ func cellValue(table string, c sqlvalue.Column, b, orig sql.RawBytes) (sqlvalue.
 	// A value the character set could not give back in utf8mb4 also gets its
 	// original bytes (B-233). The value itself stays what the server converted,
 	// so the output does not change.
-	if b != nil && orig != nil {
+	if b != nil && lost != nil && string(lost) != "0" {
+		if string(lost) != "1" {
+			return zero, fmt.Errorf("table %s, column %s: the check of a value is neither 0 nor 1",
+				sqlvalue.QuoteIdent(table), sqlvalue.QuoteIdent(c.Name))
+		}
+		// No HEX: it is larger than max_allowed_packet (B-278). Whether that stops
+		// the run is up to the writer.
+		if orig == nil {
+			return sqlvalue.NewValueWithLostOriginal(c.TypeName, b, c.CharacterSet), nil
+		}
 		bytes, err := hex.DecodeString(string(orig))
 		if err != nil {
 			// The text itself is not shown: it is the value.
@@ -352,8 +365,9 @@ func (s *Snapshot) qualified(name string) string {
 // EachRow turns that text back into the FLOAT's own notation.
 //
 // A column whose character set has unassigned codes (hasUnassignedCodes) is
-// followed by rawCheckSelect, the item that gives the original bytes of a value
-// that utf8mb4 cannot give back, and NULL for the others (B-233). The item has no
+// followed by lossCheckSelect, which says whether utf8mb4 cannot give the value
+// back (B-278), and rawCheckSelect, the original bytes of such a value and NULL
+// for the others (B-233). The items have no
 // alias: EachRow reads the items by position, and an alias that equalled a column
 // name could be taken for it by the ORDER BY of rowsQuery.
 func selectList(cols []sqlvalue.Column) string {
@@ -370,7 +384,7 @@ func selectList(cols []sqlvalue.Column) string {
 		}
 		q = append(q, item)
 		if hasUnassignedCodes(c.CharacterSet) {
-			q = append(q, rawCheckSelect(c))
+			q = append(q, lossCheckSelect(c), rawCheckSelect(c))
 		}
 	}
 	return strings.Join(q, ", ")

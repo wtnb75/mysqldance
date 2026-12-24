@@ -9,20 +9,20 @@ import (
 	"mysqldance/internal/sqlvalue"
 )
 
-// unassignedColumn is c as rawCheckSelect takes it.
+// unassignedColumn is c as lossCheckSelect takes it.
 func unassignedColumn(c columnRow) sqlvalue.Column {
 	return sqlvalue.Column{Name: c.name, CharacterSet: c.charset}
 }
 
 // unassignedQuery is the query that counts, in one pass over the table, the
 // values of each of cols that the dump would read the original bytes of. The
-// condition is the item of the dump itself (rawCheckSelect), so that the two
+// condition is the item of the dump itself (lossCheckSelect), so that the two
 // cannot differ: it also holds where the conversion gives NULL, which a negated
-// comparison would not count. A column with only NULL gives 0, not NULL.
+// comparison would not count. A table without rows gives 0, not NULL.
 func (s *Snapshot) unassignedQuery(table string, cols []columnRow) string {
 	parts := make([]string, len(cols))
 	for i, c := range cols {
-		parts[i] = "COALESCE(SUM((" + rawCheckSelect(unassignedColumn(c)) + ") IS NOT NULL), 0)"
+		parts[i] = "COALESCE(SUM(" + lossCheckSelect(unassignedColumn(c)) + "), 0)"
 	}
 	return "SELECT " + strings.Join(parts, ", ") + " FROM " + s.qualified(table)
 }
@@ -75,7 +75,8 @@ func unassignedFinding(table string, c columnRow, n int64, opt InspectOptions) f
 	switch {
 	case opt.Target == "" || opt.Target == TargetMySQL:
 		f.Severity = finding.Info
-		f.Message = what + "; a dump writes them as hex literals on its own, keeping the original bytes" +
+		f.Message = what + "; a dump writes them as hex literals on its own, keeping the original bytes," +
+			" and stops on one whose hex the server cannot return within max_allowed_packet" +
 			" (--target sqlite and postgres stop on them without --replace-unmappable)"
 	case opt.ReplaceUnmappable:
 		f.Severity = finding.Warn

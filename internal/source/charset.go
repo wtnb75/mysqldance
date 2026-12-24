@@ -32,17 +32,31 @@ func hasUnassignedCodes(charset string) bool {
 	return unassignedCodeCharsets[strings.ToLower(charset)]
 }
 
-// rawCheckSelect returns the select item that reads the original bytes of c, a
-// column whose character set has unassigned codes, when the value does not
-// survive the trip to utf8mb4 and back, and NULL when it does (or when the value
-// is NULL). The comparison uses the _bin collation: it pads with spaces, but the
+// lossCheckSelect returns the select item that says whether the value of c, a
+// column whose character set has unassigned codes, does not survive the trip to
+// utf8mb4 and back: 1 if so, 0 if it does or if the value is NULL. It is an item
+// of its own because HEX (rawCheckSelect) is also NULL when its result is larger
+// than the server's max_allowed_packet (MariaDB, B-278).
+func lossCheckSelect(c sqlvalue.Column) string {
+	return "CASE WHEN " + sqlvalue.QuoteIdent(c.Name) + " IS NULL OR " + roundTrips(c) + " THEN 0 ELSE 1 END"
+}
+
+// rawCheckSelect returns the select item that reads the original bytes of c when
+// its value does not survive the trip (see lossCheckSelect), and NULL when it
+// does, when the value is NULL, or when the server cannot give the HEX.
+func rawCheckSelect(c sqlvalue.Column) string {
+	return "CASE WHEN " + roundTrips(c) + " THEN NULL ELSE HEX(CAST(" + sqlvalue.QuoteIdent(c.Name) + " AS BINARY)) END"
+}
+
+// roundTrips is the condition that the value of c comes back from utf8mb4 as it
+// was. The comparison uses the _bin collation: it pads with spaces, but the
 // trip never changes only the trailing spaces, so it hides no loss (R-270). A
 // conversion that gives NULL (a code the character set cannot convert at all)
 // does not equal the value either. The character set name is one of the fixed
 // list, not user input.
-func rawCheckSelect(c sqlvalue.Column) string {
+func roundTrips(c sqlvalue.Column) string {
 	q := sqlvalue.QuoteIdent(c.Name)
 	cs := strings.ToLower(c.CharacterSet)
-	return "CASE WHEN CONVERT(CONVERT(" + q + " USING utf8mb4) USING " + cs + ") COLLATE " + cs + "_bin = " +
-		q + " COLLATE " + cs + "_bin THEN NULL ELSE HEX(CAST(" + q + " AS BINARY)) END"
+	return "CONVERT(CONVERT(" + q + " USING utf8mb4) USING " + cs + ") COLLATE " + cs + "_bin = " +
+		q + " COLLATE " + cs + "_bin"
 }

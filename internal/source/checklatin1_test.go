@@ -1,12 +1,14 @@
 package source
 
 import (
+	"database/sql"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"mysqldance/internal/finding"
+	"mysqldance/internal/sqlvalue"
 )
 
 func TestLatin1QueryReadsTheRowsWithNonASCIIBytes(t *testing.T) {
@@ -235,5 +237,23 @@ func TestLatin1FindingQuotesTheRecommendationForAShell(t *testing.T) {
 		} else if !slices.Equal(f.Recommend, []string{tt.want}) {
 			t.Errorf("%q: recommend %q, want %q", tt.table, f.Recommend, tt.want)
 		}
+	}
+}
+
+// A key column with unassigned codes takes two more items (B-233, B-278), so the
+// columns after it must not shift.
+func TestLatin1RowNameSkipsTheCheckItems(t *testing.T) {
+	ti := TableInfo{Name: "t", OrderBy: []string{"a", "id"}, Columns: []sqlvalue.Column{
+		{Name: "a", TypeName: "VARCHAR", CharacterSet: "cp932"},
+		{Name: "id", TypeName: "INT"},
+	}}
+	l := newCellLayout(ti.Columns)
+	copy(l.raw, []sql.RawBytes{sql.RawBytes("k"), sql.RawBytes("0"), nil, sql.RawBytes("7")})
+	got, err := latin1RowName(ti, l, make([]sqlvalue.Value, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "key `a`='k', `id`=7"; got != want {
+		t.Errorf("latin1RowName = %q, want %q", got, want)
 	}
 }

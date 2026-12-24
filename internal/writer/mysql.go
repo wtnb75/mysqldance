@@ -222,7 +222,7 @@ func warnDBInBodies(s Schema, refs []bodyRef) {
 // its character set (sqlvalue.Value.OutputLiteral); the writer counts them per
 // column and reports them as Warnings (B-234).
 func (m *MySQL) NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowWriter, error) {
-	w := &mysqlRowWriter{table: t.Name, columns: t.Columns, hex: make([]int, len(t.Columns)), charsets: make([]string, len(t.Columns))}
+	w := &mysqlRowWriter{db: db, table: t.Name, columns: t.Columns, hex: make([]int, len(t.Columns)), charsets: make([]string, len(t.Columns))}
 	sw := newStreamWriter(t, open, datafile.HeaderMarked(db, m.mark), "", sqlvalue.QuoteIdent, m.data, w.literals)
 	if !m.noTransaction {
 		sw.stream.WrapStatements("START TRANSACTION;\n", "COMMIT;\n")
@@ -235,6 +235,7 @@ func (m *MySQL) NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowW
 // each column, the values written as a hex literal with a character set.
 type mysqlRowWriter struct {
 	RowWriter
+	db       string
 	table    string
 	columns  []sqlvalue.Column
 	hex      []int
@@ -243,6 +244,14 @@ type mysqlRowWriter struct {
 
 func (w *mysqlRowWriter) literals(row []sqlvalue.Value) ([]string, error) {
 	for i, v := range row {
+		// Without the bytes there is no literal that restores the value (B-278). The
+		// message holds no value, not even the key of the row.
+		if cs, lost := v.LostOriginal(); lost && i < len(w.columns) {
+			return nil, fmt.Errorf("table %q, column %q: a value has bytes that character set %s has no character for, "+
+				"and the server did not return them in hex: the hex is larger than max_allowed_packet. "+
+				"Raise max_allowed_packet on the server to more than twice the size of the value, then run again",
+				w.db+"."+w.table, w.columns[i].Name, cs)
+		}
 		if orig, cs, ok := v.Original(); ok && len(orig) > 0 && i < len(w.hex) {
 			w.hex[i]++
 			w.charsets[i] = cs

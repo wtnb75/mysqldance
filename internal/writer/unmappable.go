@@ -36,13 +36,24 @@ func newUnmappableGuard(target, db string, t source.TableInfo, replace bool) *un
 	}
 }
 
+// unmapped reports whether "?" stands for bytes of v that its character set has
+// no character for, whether or not they could be read (B-278), and returns that
+// character set.
+func unmapped(v sqlvalue.Value) (charset string, ok bool) {
+	if cs, lost := v.LostOriginal(); lost {
+		return cs, true
+	}
+	// An empty original is the same as no original: nothing was lost.
+	orig, cs, ok := v.Original()
+	return cs, ok && len(orig) > 0
+}
+
 // check looks at one row, before it is rendered.
 func (g *unmappableGuard) check(row []sqlvalue.Value) error {
 	g.rows++
 	for i, v := range row {
-		orig, cs, ok := v.Original()
-		// An empty original is the same as no original: nothing was lost.
-		if !ok || len(orig) == 0 {
+		cs, ok := unmapped(v)
+		if !ok {
 			continue
 		}
 		// The reader makes a value for each column, so this is a bug elsewhere; it is
@@ -52,10 +63,15 @@ func (g *unmappableGuard) check(row []sqlvalue.Value) error {
 				g.db+"."+g.table, len(g.columns), i+1, cs)
 		}
 		if !g.replace {
+			// --target mysql stops on a value whose bytes could not be read too (B-278).
+			hint := ""
+			if _, lost := v.LostOriginal(); lost {
+				hint = " (--target mysql also needs a larger max_allowed_packet on the server for this value)"
+			}
 			return fmt.Errorf("table %q, column %q, %s: the value has bytes that character set %s has no character for "+
 				"(the server returns \"?\"); --target %s cannot keep them. "+
-				"Use --target mysql, fix the data, or pass --replace-unmappable to write \"?\" instead",
-				g.db+"."+g.table, g.columns[i].Name, g.rowName(row), cs, g.target)
+				"Use --target mysql, fix the data, or pass --replace-unmappable to write \"?\" instead%s",
+				g.db+"."+g.table, g.columns[i].Name, g.rowName(row), cs, g.target, hint)
 		}
 		// Counted before the row is rendered: a row that fails later stops the table, and
 		// only a table that finished has its warnings logged.
@@ -76,7 +92,7 @@ func (g *unmappableGuard) rowName(row []sqlvalue.Value) string {
 	for n, at := range g.keyIdx {
 		// A key value that was lost reads "?", the same as a real "?" and as every
 		// other lost value; its bytes are not shown (B-235), so it is named as such.
-		if orig, _, ok := row[at].Original(); ok && len(orig) > 0 {
+		if _, ok := unmapped(row[at]); ok {
 			parts[n] = g.columns[at].Name + "=<unmappable>"
 			continue
 		}
