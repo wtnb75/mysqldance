@@ -650,7 +650,7 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
     - **式にしても、`n` が大きいと同じ上限に当たる**。ランダムな文字で、通る最大の `n`: 1 バイト文字 2,692、2 バイト文字 1,346、3 バイト文字 897、4 バイト文字 673（`n` × 文字の最大バイト幅が 2,692 まで）。MySQL の接頭辞は、`utf8mb4` で 768 文字、BLOB で 3,072 バイトまで作れる（`body(769)` と `body(3073)` は `ERROR 1071 ... max key length is 3072 bytes`）ので、`utf8mb4` の 674 文字以上、BLOB の 2,693 バイト以上は、式にしても失敗しうる。
     - 複数列のインデックスは上限が下がる（索引行の合計で決まる。通常の `text` 列 2〜3 本で測った。式や接頭辞の列との組み合わせは測っていない）。ランダムな文字で、通る最大の 1 列の大きさ（列の数ごと）: 1 列 2,692、2 列 1,344（合計 2,688）、3 列 892（合計 2,676）。
   - **`hash` インデックス**（`CREATE INDEX ... USING hash (col)`）: 4,000,000 文字の `text` と 4,000,000 バイトの `bytea` が入った（上限が実質ない）。`WHERE col = x` に**自動で使われた**（`text`、`bytea` とも `Index Scan`）。`LIKE 'abc%'` には使われなかった（`Seq Scan`）。**`UNIQUE` は作れない**（`access method "hash" does not support unique indexes`）。
-  - **主キーの接頭辞**: MySQL は `PRIMARY KEY (body(100))`（`LONGTEXT NOT NULL`）を作れる。PostgreSQL の主キーは式にできない。今の出力は列全体の `PRIMARY KEY` になり、同じ btree の上限があるはずだが、PostgreSQL での失敗は確かめていない。
+  - **主キーの接頭辞**: MySQL は `PRIMARY KEY (body(100))`（`LONGTEXT NOT NULL`）を作れる。PostgreSQL の主キーは式にできない。今の出力は列全体の `PRIMARY KEY` になり、同じ btree の上限があるはずだが、PostgreSQL での失敗は確かめていない（B-252 で確かめた。下）。
   - **SQLite**（B-036 の `--target sqlite`）: **15 表すべてが復元できた**（4,000,000 文字の行、100,000 バイトの BLOB を含む）。大きさの上限は効かない。スキーマは `CREATE INDEX ... (`body`)` の列全体のインデックスで、警告の文言は PostgreSQL と同じ。UNIQUE の弱さ（上の表の「列全体」）は同じ向きで効く。
   - **案の比較**（どれもスキーマをデータで変えない。データを見て、収まる値のときだけ btree にする案は、行を足すだけでスキーマが変わるので採らない）:
 
@@ -666,7 +666,7 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
     - **主キーの接頭辞**: 式にできない。この項目では扱わない（別件。PostgreSQL での失敗を確かめてから決める）。
     - **SQLite 向け（B-036）は変えない**。復元は通るので、今の警告のままにする（影響しない）。
     - 警告の文言は、どの案でも、ダンプ時に出す文を「何に変わったか」を言う形に直す。出力の形（`CREATE INDEX` の中身）が変わるので、実装のときは README の該当節（PostgreSQL 向けのインデックス）も同じ変更で直す。
-  - 別件（この項目では実装しない）: 接頭辞のない列でも、MySQL が通して PostgreSQL が通さないインデックスがある。MySQL の鍵の長さの上限は 3,072 バイトで、PostgreSQL の約 2,692 バイトより大きい。たとえば `VARCHAR(700)`（`utf8mb4` で 2,800 バイト）の列の通常のインデックスは、4 バイト文字が詰まった値で失敗しうる。今回は試していない。
+  - 別件（この項目では実装しない）: 接頭辞のない列でも、MySQL が通して PostgreSQL が通さないインデックスがある。MySQL の鍵の長さの上限は 3,072 バイトで、PostgreSQL の約 2,692 バイトより大きい。たとえば `VARCHAR(700)`（`utf8mb4` で 2,800 バイト）の列の通常のインデックスは、4 バイト文字が詰まった値で失敗しうる。今回は試していない（B-252 で確かめた。下）。
   - 確認していない: PostgreSQL 14〜16、18、MariaDB / MySQL 5.7 / 5.6 / 8.0 が読み出し元のとき（8.4 で作った DB だけ）。`docker-entrypoint-initdb.d` での復元（`psql` は `ON_ERROR_STOP` なしで流した）。ブロックサイズが 8kB でない PostgreSQL。`default_toast_compression = lz4` のときの圧縮が効く値の限界。`text` 以外の文字列型（`varchar`、`char`）と、`utf8mb4` 以外の文字集合（`cp932` など）での `left()` の文字数と MySQL の接頭辞の長さの一致。`hash` インデックスの大きさ・作成と更新の時間、`WHERE col = x` 以外（`IN`、結合）での使われ方。式の `UNIQUE INDEX` が外部キーの参照先にならないこと（MySQL も接頭辞は参照できない）。
   - 対応（B-251。確認日: 2026-12-23）: 上の案を `internal/writer/postgresindex.go` に実装した。対象は、主キー以外の、接頭辞を持つインデックス。主キーと SQLite 向けは変えていない。
     - 単一列の非 UNIQUE は `USING hash`（`DESC` は付けない。列全体が収まる場合は、下の B-287 で上書き）。単一列の UNIQUE と、複数列のインデックス（UNIQUE か否かを問わない）は式の btree（`left` / `substring`。`DESC` は残す）。収まると言えないものは、警告して出さない（名前も取らない）。
@@ -676,6 +676,70 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
     - 統合テスト（`TestPostgresPrefixHashIndex`、`TestPostgresPrefixExpressionIndexes`）で、圧縮の効かない 10,000 文字の値が復元できること、上の境界の大きさの行が式のインデックスのまま入ることを確かめる。
   - 対応（B-287。確認日: 2026-12-24）: 非 UNIQUE の接頭辞インデックスは、単一列でも複数列でも、**列全体の値が必ず btree に収まるなら、列全体の btree** にする（`DESC` は残す。範囲検索と `ORDER BY` に使え、CockroachDB にも復元できる）。収まるかは、上と同じ計算を接頭辞なしの列で行う（`NULL` のときのヘッダーを含む）。`TEXT` / `TINYTEXT` / `BLOB` / `TINYBLOB` は上限なしと扱う。収まると言えないときは B-251 のまま（単一列は `hash`、複数列は式の btree か警告）。UNIQUE は変えない。B-251 の「単一列の非 UNIQUE は `hash`」はこの条件で上書きする。
     - 統合テスト（`TestPostgresPrefixWholeColumnRestore`）で、`utf8mb4` の `VARCHAR(673)` に 4 バイト文字 673 個（圧縮が効かない値）を入れた行が、PostgreSQL と CockroachDB v26.4.0 の列全体の btree に復元できることを確かめる。
+- 【確認済み・案あり】PostgreSQL 向けの、接頭辞のない列のインデックスと接頭辞つきの主キー（B-252。確認日: 2026-12-24。コードは変えていない）。**どちらも、圧縮の効かない大きい値で復元が止まる**。
+  - 確かめ方: Docker の `mysql:8.4`（8.4.13）と `postgres:17`（17.12、aarch64）。MySQL の DB `b252` に表ごとに 1〜2 行を入れ、このブランチをビルドした `mysqldance --target postgres` で出力した。空の DB に、`psql`（`ON_ERROR_STOP` なし）でファイルをバイト順に 1 つずつ流し、表ごとの行数を見た。同じ出力を `postgres:17` の `/docker-entrypoint-initdb.d` にも置いて起動した。値は乱数で、文字列は CJK 拡張 B（U+20000〜U+2A6DF。UTF-8 で 4 バイト）または英数字、バイナリは任意のバイト。測定のスクリプトはリポジトリに入れない。再現に要る形は次のとおり（値はクライアント側で作り、リテラルで入れる）。
+
+    ```sql
+    -- 単一列: VARCHAR(n) の n 文字、VARBINARY(3000) の n バイト
+    CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(700), KEY k (v));
+    -- 複数列
+    CREATE TABLE m (id INT PRIMARY KEY, a VARCHAR(384), b VARCHAR(384), KEY k (a, b));
+    -- 外部キーに参照される UNIQUE
+    CREATE TABLE up (id INT PRIMARY KEY, code VARCHAR(700) NOT NULL, UNIQUE KEY uq (code));
+    CREATE TABLE uc (id INT PRIMARY KEY, code VARCHAR(700), CONSTRAINT fk_uc FOREIGN KEY (code) REFERENCES up (code));
+    -- 主キー
+    CREATE TABLE pp (body LONGTEXT NOT NULL, PRIMARY KEY (body(100)));
+    CREATE TABLE pk (v VARCHAR(700) NOT NULL PRIMARY KEY);
+    ```
+
+  - **復元の結果**（エラーは `index row size N exceeds btree version 4 maximum 2704 for index "..."`。表の「N」はその値。失敗したのはすべてデータファイルの `INSERT` で、失敗した表は 0 行）:
+
+    | 対象 | 値 | 復元 | N |
+    | --- | --- | --- | --- |
+    | `VARCHAR(700)` のインデックス | 4 バイト文字 700 個 | 失敗 | 2816 |
+    | `VARCHAR(768)` のインデックス | 4 バイト文字 768 個 | 失敗 | 3088 |
+    | `VARCHAR(700)` のインデックス | 4 バイト文字 673 個 / 674 個 | 成功 / 失敗 | - / 2712 |
+    | `VARCHAR(768)` のインデックス | 英数字 768 文字 | 成功 | - |
+    | `VARBINARY(3000)` のインデックス | 3000 バイト | 失敗 | 3016 |
+    | `VARBINARY(3000)` のインデックス | 2692 / 2693 バイト | 成功 / 失敗 | - / 2712 |
+    | `(VARCHAR(384), VARCHAR(384))` のインデックス | 4 バイト文字が各 384 個 | 失敗 | 3088 |
+    | 同上 | 各 336 個 / 337 個と 336 個 | 成功 / 失敗 | - / 2712 |
+    | 外部キーに参照される `UNIQUE`（`VARCHAR(700)`。親と子に同じ値） | 4 バイト文字 700 個 | 親も子も失敗 | 2816 |
+    | 接頭辞つきの主キー `(body(100))`（`LONGTEXT`） | 英数字 2692 / 2693 文字 | 成功 / 失敗 | - / 2712 |
+    | 接頭辞のない主キー `VARCHAR(700)` | 4 バイト文字 700 個 | 失敗 | 2816 |
+
+    - 子の表の失敗は、外部キーの列のインデックス（MySQL が作るもの。出力では `uc__fk_uc`）で起きる。親も子も 0 行なので、後の `ADD CONSTRAINT ... FOREIGN KEY` は成功し、外部キーだけが残る。
+    - 親に、大きい値の行（参照されない）と短い値の行（子が参照する）を 1 つの `INSERT` で入れると、親は 2 行とも入らず、子の行は入る。そのため `90-constraints.sql` の `ADD CONSTRAINT` が `violates foreign key constraint`（`Key (code)=(short) is not present`）で失敗し、外部キーがなくなる。
+    - 接頭辞つきの主キーのダンプ時の警告は `index PRIMARY covers a column prefix; the whole column is indexed` で、復元が止まりうることを言っていない。接頭辞のないインデックスと主キーには、警告がない。
+    - `docker-entrypoint-initdb.d` では、最初の失敗（バイト順で最初の `b2693`）で `psql` が止まり、コンテナは終了コード 3 で終わった。以降のファイルは流れない。
+  - **ほかの形を `postgres:17` で試した結果**:
+    - `hash` は `UNIQUE` にも複数列にもできない（`does not support unique indexes` / `multicolumn indexes`）。
+    - 単一列の `EXCLUDE USING hash (v WITH =)` は、12,800 バイトの値が入り、重複を拒否し、`WHERE v = 'a'` に使える（`enable_seqscan = off` で確認）。`ON CONFLICT DO NOTHING` は使えるが、`ON CONFLICT (v)` は使えない。外部キーの参照先にはできない。
+    - `md5(v)` の式の `UNIQUE INDEX` も、大きい値が入り、重複を拒否する。
+    - 外部キーの参照先は、列そのものの UNIQUE か主キーが要る。式の `UNIQUE INDEX`（`left(v, 600)`、`md5(v)`）、`hash` インデックス、`EXCLUDE` は参照できない（`there is no unique constraint matching given keys`）。
+    - データを入れた後に `CREATE INDEX` / `ADD PRIMARY KEY` をすると、失敗しても行は残る（インデックスと、それを参照する外部キーだけがなくなる）。
+  - **案の比較**（どれも、B-251 と同じくスキーマをデータで変えない。宣言の最大の大きさで決める）:
+
+    | 対象 | 案 | 復元 | 失うもの |
+    | --- | --- | --- | --- |
+    | 非 UNIQUE の単一列 | 今のまま | 値が大きいと止まる | 行（`INSERT` の単位）か、初期化全体 |
+    | 同上 | 収まると言えないものは `hash` | 通る | 範囲検索と並べ替え。CockroachDB は `hash` を拒否する |
+    | 同上 | 警告して落とす | 通る | 等値の検索もできない |
+    | 非 UNIQUE の複数列 | 今のまま | 値が大きいと止まる | 同上 |
+    | 同上 | 収まる先頭側の列だけの btree（先頭の列だけでも収まらなければ `hash`） | 通る | 後ろの列での絞り込みと並べ替え |
+    | 同上 | 警告して落とす（B-251 の接頭辞の複数列と同じ） | 通る | インデックス全体 |
+    | UNIQUE と主キー | 今のまま + 警告 | 値が大きいと止まる（黙っては落ちない） | なし（収まるデータでは今と同じ） |
+    | 同上 | 落とす / `md5` の式 / `EXCLUDE` | 通る（外部キーを除く） | 外部キーの参照先。`EXCLUDE` と式は、主キーの代わりにならない |
+    | 全部 | インデックスをデータの後に作る | 行は入る。`ON_ERROR_STOP` では止まる | 出力の形が全部変わる。`initdb.d` は直らない |
+
+  - 【判断（推奨）】対象は、接頭辞のないインデックスと主キーだけ。接頭辞を持つ主キー以外のインデックスは、B-251 / B-287 のまま。
+    - **非 UNIQUE の単一列**: 宣言の最大が収まると言えないものは `hash` にする（B-251 の接頭辞インデックスと同じ扱い）。
+    - **非 UNIQUE の複数列**: 収まる先頭側の列だけの btree にする。先頭の列の等値と範囲の検索が残る。
+    - **接頭辞のない UNIQUE と、主キー（接頭辞つきを含む）**: 出力は変えず、復元が止まりうることをダンプ時に警告する。落とすと制約と外部キーの参照先がなくなり、置き換える形はどれも外部キーから参照できない。失敗は復元のエラーとして出る。
+    - データの後に作る案は採らない（`initdb.d` が直らない）。
+    - 代償: 宣言の最大で決めるので、今のデータでは復元できるインデックスも変わる。`utf8mb4` では `VARCHAR(674)` 以上の単一列と、`VARCHAR(255)` 3 列のような複合が当たる（3 列は索引行の最大が 3,080 バイト。B-251 の式からの計算で、試していない）。
+  - 実装は B-291（todo。上の代償を受け入れるかは判断待ち）。
+  - 確認していない: PostgreSQL 14〜16 と 18、CockroachDB、MySQL 8.4 以外の読み出し元、`latin1` / `cp932` の列、ブロックサイズが 8kB でない PostgreSQL、3 列以上の複合、`initdb.d` が失敗した後のコンテナの再起動。
 - 【確認済み】MariaDB と MySQL 5.7 は、DB 名つきで作ったルーチンとイベントの見出しに、DB 名の修飾を**返さない**（B-255。確認日: 2026-12-23。`mariadb:10.11`（10.11.19）、`mariadb:11.4`（11.4.13）、`mysql:5.7.44`。コードは変えていない）。
   - 方法: `sql_mode=''`（ダンプのセッションと同じ）で、別の DB `other` を `USE` した状態から、`CREATE PROCEDURE qexp.p() ...`、`` `qexp`.`pq` ``、`qexp . pd`（点の前後に空白）、`CREATE FUNCTION qexp.f() ...`、`` `qexp` . `fq` ``、`CREATE EVENT qexp.e ... DISABLE`、`` `qexp`.`eq` `` を作り、`mysql` / `mariadb` クライアントで `SHOW CREATE` を読んだ。`p`、`f`、`e` は、`USE qexp` のあとでも読んだ。本体には DB 名を書かない。
   - 結果: 3 つのサーバーとも、見出しはどの書き方でも `` CREATE DEFINER=`root`@`%` PROCEDURE `p`() ``、`` FUNCTION `f`() ``、`` EVENT `e` ON SCHEDULE ... `` で、修飾が無い。同じ接続で作ったトリガー（`CREATE TRIGGER qexp.trg BEFORE INSERT ON qexp.t ...`）は、3 つとも書かれたとおり `qexp.` つきで返った（B-152 で取り除いている分）。
@@ -709,7 +773,7 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
 - **読み出し元の検査機能**: 13 節に案を書いた（B-078。コードは変えていない）。実装は、案を見てから別項目にする。
 - **`latin1` の列に入った UTF-8**: 14 節に案を書いた（B-081。コードは変えていない）。実装は、案を見てから別項目にする。
 - **ダンプの差分の要約**: 15 節に案を書いた（B-083。コードは変えていない）。実装は、案を見てから別項目にする。
-- **PostgreSQL 向けの接頭辞インデックス**: 11 節に実機の結果と案を書き（B-142）、B-251 で実装し、B-287 で列全体が収まる非 UNIQUE を列全体の btree にした（11 節）。主キーの接頭辞は列全体のままで、残っている。
+- **PostgreSQL 向けの接頭辞インデックス**: 11 節に実機の結果と案を書き（B-142）、B-251 で実装し、B-287 で列全体が収まる非 UNIQUE を列全体の btree にした（11 節）。主キーの接頭辞と接頭辞のないインデックスは、復元が止まることを B-252 で確かめた（11 節）。直すのは B-291。
 
 ## 13. 読み出し元の検査機能の設計案（B-078）
 
