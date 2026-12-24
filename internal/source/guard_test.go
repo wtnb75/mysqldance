@@ -35,6 +35,10 @@ func TestCheckReadOnlyStatement(t *testing.T) {
 		"SHOW GRANTS FOR CURRENT_USER() USING `r#`@`%`",
 		"SELECT 'a', \"b\" FROM `t`",
 		"SELECT 'it''s' FROM `t`",
+		// A parenthesis inside an identifier, or after a name but not next to it.
+		"SELECT `sleep(x)` FROM `t`",
+		"SHOW COLUMNS FROM `sleep(1)`",
+		"SELECT COUNT(`a`) FROM `t` WHERE `a` IN (1)",
 	}
 	for _, q := range allowed {
 		if err := checkReadOnlyStatement(q); err != nil {
@@ -98,6 +102,19 @@ func TestCheckReadOnlyStatement(t *testing.T) {
 		"SELECT '\\' INTO OUTFILE '/tmp/x'",
 		"SELECT ';'",
 		"SELECT '--'",
+		// A quoted name calls a function as an unquoted one does.
+		"SELECT `sleep`(1)",
+		"SELECT `get_lock` ('x',0)",
+		"SELECT `sleep`\n(1)",
+		"SELECT `sleep`\r\n\t\v\f (1)",
+		"SELECT `db`.`f`(1)",
+		"SELECT `a``b`(1)",
+		"SELECT``(1)",
+		"SHOW VARIABLES WHERE sleep(1)",
+		"SHOW VARIABLES WHERE sleep (1)",
+		"SHOW STATUS WHERE get_lock('x',0)",
+		"SHOW VARIABLES WHERE `sleep`(1)",
+		"SHOW VARIABLES WHERE `db`.`f` (1)",
 	}
 	for _, q := range denied {
 		if err := checkReadOnlyStatement(q); err == nil {
