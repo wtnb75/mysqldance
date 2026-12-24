@@ -19,9 +19,9 @@ func TestCatalogTables(t *testing.T) {
 				Columns: []ColumnDef{
 					{Name: "id", Type: "int unsigned", DataType: "int"},
 					{Name: "s", Type: "varchar(5)", DataType: "varchar", CharacterSet: "utf8mb4", Collation: "utf8mb4_0900_ai_ci", Nullable: true},
-					{Name: "g", Type: "int", DataType: "int", Generated: true},
+					{Name: "g", Type: "int", DataType: "int", Generated: true, GenExpr: "(`id` + 1)"},
 				},
-				Indexes: []IndexDef{{Name: "uq", Unique: true, Parts: []IndexPart{{Column: "s", Prefix: true}, {Column: ""}}}},
+				Indexes: []IndexDef{{Name: "uq", Unique: true, Parts: []IndexPart{{Column: "s", Prefix: true}, {Column: "", Expression: "lower(`s`)"}}}},
 				ForeignKeys: []ForeignKey{{
 					Name: "fk", Columns: []string{"id"}, RefSchema: "o", RefTable: "p", RefColumns: []string{"pid"},
 				}},
@@ -43,11 +43,11 @@ func TestCatalogTables(t *testing.T) {
 		Columns: []mask.CatalogColumn{
 			{Name: "id", TypeName: "UNSIGNED INT", ColumnType: "int unsigned", DataType: "int"},
 			{Name: "s", TypeName: "VARCHAR", ColumnType: "varchar(5)", DataType: "varchar", CharacterSet: "utf8mb4", Collation: "utf8mb4_0900_ai_ci", Nullable: true},
-			{Name: "g", TypeName: "INT", ColumnType: "int", DataType: "int", Generated: true},
+			{Name: "g", TypeName: "INT", ColumnType: "int", DataType: "int", Generated: true, GenExpr: "(`id` + 1)"},
 		},
 		// The functional key part has no column and is left out, but the index is
 		// marked; so is the column of which only a prefix is indexed.
-		Indexes:     []mask.CatalogIndex{{Name: "uq", Unique: true, Columns: []string{"s"}, PrefixColumns: []string{"s"}, Functional: true}},
+		Indexes:     []mask.CatalogIndex{{Name: "uq", Unique: true, Columns: []string{"s"}, PrefixColumns: []string{"s"}, Functional: true, Expressions: []string{"lower(`s`)"}}},
 		ForeignKeys: []mask.CatalogFK{{Name: "fk", Columns: []string{"id"}, RefDB: "o", RefTable: "p", RefColumns: []string{"pid"}}},
 		Checks:      []mask.CatalogCheck{{Name: "ck", Clause: "(`s` <> '')"}, {Name: "ck2", Clause: "(`id` > 0)", NotEnforced: true}},
 		Partitions: []mask.CatalogPartition{

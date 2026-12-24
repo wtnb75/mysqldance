@@ -29,6 +29,9 @@ func (s *Snapshot) MaskCatalog(ctx context.Context, dbs []string) (_ mask.Catalo
 		if err != nil {
 			return mask.Catalog{}, fmt.Errorf("database %q: %w", db, err)
 		}
+		if err := s.readExpressions(ctx, objects); err != nil {
+			return mask.Catalog{}, fmt.Errorf("database %q: %w", db, err)
+		}
 		cat.Databases[db] = CatalogTables(objects)
 	}
 	if len(dbs) > 1 {
@@ -53,7 +56,7 @@ func CatalogTables(objects []Object) []mask.CatalogTable {
 			t.Columns = append(t.Columns, mask.CatalogColumn{
 				Name: c.Name, TypeName: typeName,
 				ColumnType: c.Type, DataType: c.DataType, CharacterSet: c.CharacterSet,
-				Collation: c.Collation, Nullable: c.Nullable, Generated: c.Generated,
+				Collation: c.Collation, Nullable: c.Nullable, Generated: c.Generated, GenExpr: c.GenExpr,
 			})
 		}
 		for _, ix := range o.Def.Indexes {
@@ -61,6 +64,7 @@ func CatalogTables(objects []Object) []mask.CatalogTable {
 			for _, p := range ix.Parts {
 				if p.Column == "" { // a functional key part has no column
 					ci.Functional = true
+					ci.Expressions = append(ci.Expressions, p.Expression)
 					continue
 				}
 				ci.Columns = append(ci.Columns, p.Column)

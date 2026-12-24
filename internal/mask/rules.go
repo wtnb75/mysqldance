@@ -43,7 +43,9 @@ type Rule struct {
 	Quasi       bool
 	// Checked (B-208) says that the one who wrote the rule has checked that the
 	// value of fixed or nullify fits the CHECK constraints and the partitions
-	// that read the column. Without it such a column is an error (Resolve).
+	// that read the column. For fixed it also says that the rows stay unique on a
+	// unique index that reads the column through an expression or a generated
+	// column (B-221). Without it such a column is an error (Resolve).
 	Checked bool
 }
 

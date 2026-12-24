@@ -67,6 +67,9 @@ type ColumnDef struct {
 	OnUpdate      bool // ON UPDATE CURRENT_TIMESTAMP
 	AutoIncrement bool
 	Generated     bool // VIRTUAL or STORED GENERATED
+	// GenExpr is the generation expression of a Generated column. MaskCatalog
+	// reads it (B-221); Defs leaves it empty.
+	GenExpr string
 	// JSON is set by Objects for a LONGTEXT column that MariaDB keeps JSON in (a
 	// CHECK of json_valid of the column alone): the rules treat it as a JSON
 	// column. Defs leaves it false.
@@ -86,7 +89,10 @@ type IndexDef struct {
 type IndexPart struct {
 	// Column is empty for a functional key part.
 	Column string
-	Desc   bool
+	// Expression is the text of a functional key part. MaskCatalog reads it
+	// (B-221); Defs leaves it empty.
+	Expression string
+	Desc       bool
 	// Prefix is true when only a prefix of the column is indexed. PrefixLen is
 	// its length: characters for a string column, bytes for a binary one.
 	Prefix    bool
