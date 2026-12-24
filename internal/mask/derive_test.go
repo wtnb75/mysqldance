@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -12,8 +13,9 @@ import (
 	"mysqldance/internal/sqlvalue"
 )
 
-// deriveCatalog has a table whose columns are made from `email`, and a table whose
-// primary key and foreign key child a derived column must not be.
+// deriveCatalog has a table whose columns are made from `email`, tables whose
+// keys hold a derived column, and columns of foreign keys, which a derived column
+// must not be.
 func deriveCatalog() Catalog {
 	gen := col("gen", "VARCHAR", "varchar(100)", "varchar", "utf8mb4", true)
 	gen.Generated = true
@@ -62,7 +64,44 @@ func deriveCatalog() Catalog {
 		},
 		OrderBy: []string{"code"},
 		Indexes: []CatalogIndex{{Name: "PRIMARY", Unique: true, Columns: []string{"code"}}},
-	}}}}
+	},
+		// The derived column comes first in the key, so it decides the order.
+		derivePairTable("pairs", col("code", "VARCHAR", "varchar(64)", "varchar", "utf8mb4", false),
+			col("src", "VARCHAR", "varchar(64)", "varchar", "utf8mb4", false)),
+		derivePairTable("dated", col("code", "VARCHAR", "varchar(64)", "varchar", "utf8mb4", false),
+			col("src", "DATE", "date", "date", "", false)),
+		derivePairTable("latin", col("code", "VARCHAR", "varchar(64)", "varchar", "latin1", false),
+			col("src", "VARCHAR", "varchar(64)", "varchar", "utf8mb4", false)),
+		{
+			// No primary key: the NOT NULL unique key orders the rows.
+			Name: "uqkey",
+			Columns: []CatalogColumn{
+				col("code", "VARCHAR", "varchar(64)", "varchar", "utf8mb4", false),
+				col("src", "VARCHAR", "varchar(64)", "varchar", "utf8mb4", false),
+			},
+			OrderBy: []string{"code"},
+			Indexes: []CatalogIndex{{Name: "uq_code", Unique: true, Columns: []string{"code"}}},
+		}, {
+			Name: "pkfk",
+			Columns: []CatalogColumn{
+				col("code", "VARCHAR", "varchar(100)", "varchar", "utf8mb4", false),
+				col("src", "VARCHAR", "varchar(100)", "varchar", "utf8mb4", false),
+			},
+			OrderBy:     []string{"code"},
+			Indexes:     []CatalogIndex{{Name: "PRIMARY", Unique: true, Columns: []string{"code"}}},
+			ForeignKeys: []CatalogFK{{Name: "fk_pk", Columns: []string{"code"}, RefDB: "shop", RefTable: "groups", RefColumns: []string{"name"}}},
+		}}}}
+}
+
+// derivePairTable is a table whose primary key is its two columns, in this order.
+func derivePairTable(name string, first, second CatalogColumn) CatalogTable {
+	key := []string{first.Name, second.Name}
+	return CatalogTable{
+		Name:    name,
+		Columns: []CatalogColumn{first, second},
+		OrderBy: key,
+		Indexes: []CatalogIndex{{Name: "PRIMARY", Unique: true, Columns: key}},
+	}
 }
 
 // deriveRules builds a rule file for shop.accts from lines of "column: yaml".
@@ -311,7 +350,11 @@ func TestDeriveRefusals(t *testing.T) {
 		{"sha256 in tinytext is fine but md5 chain longer than varchar(10)", deriveRules(emailKeep, derive("small", "email", "[md5]")), "32"},
 		{"domain", deriveRules(emailKeep, derive("lower", "email", "[lower]")+"\n    domain: d"), "domain"},
 		{"when", deriveRules(emailKeep, derive("lower", "email", "[lower]")+"\n    when: id > 1"), "when"},
-		{"primary key", deriveRules("  shop.keys.src:\n    use: keep", "  shop.keys.code:\n    use: derive\n    from: src\n    via: [lower]"), "primary key"},
+		{"key with a column the dump cannot sort", deriveRules("  shop.dated.src:\n    use: keep", "  shop.dated.code:\n    use: derive\n    from: src\n    via: [lower]"), "type"},
+		{"key of a character set with another order", deriveRules("  shop.latin.src:\n    use: keep", "  shop.latin.code:\n    use: derive\n    from: src\n    via: [lower]"), "character set"},
+		{"primary key that is a foreign key child", deriveRules("  shop.pkfk.src:\n    use: keep", "  shop.pkfk.code:\n    use: derive\n    from: src\n    via: [lower]"), `part of the foreign key "fk_pk"`},
+		{"referenced column", deriveRules("  shop.groups.email:\n    use: keep", "  shop.groups.alias:\n    use: derive\n    from: email\n    via: [lower]"), `referenced by the foreign key "fk_d"`},
+		{"referenced primary key", deriveRules("  shop.groups.email:\n    use: keep", "  shop.groups.name:\n    use: derive\n    from: email\n    via: [lower]"), "referenced by the foreign key"},
 		{"foreign key child", deriveRules(emailKeep, derive("fkc", "email", "[lower]")), "foreign key"},
 		{"foreign key child with a derived parent of the same rule", deriveRules(emailKeep, derive("fkd", "email", "[lower]"),
 			"  shop.groups.email:\n    use: keep", "  shop.groups.alias:\n    use: derive\n    from: email\n    via: [lower]"), "foreign key"},
@@ -490,5 +533,63 @@ func TestDeriveCoverage(t *testing.T) {
 	}
 	if !cover(deriveRules(emailFixed, "  shop.accts.sha:\n    use: derive\n    from: email\n    via: [lower, sha256]")).Masked("shop", "accts", "sha", "") {
 		t.Error("a hash of a masked column does not count as masked")
+	}
+}
+
+// A derived column may be in the primary key, or in the unique key that orders
+// the rows: the rows are compared and sorted on the derived value (B-231).
+func TestDeriveOnTheKey(t *testing.T) {
+	for _, tt := range []struct {
+		table string
+		index string
+		parts []string
+	}{
+		{"keys", "PRIMARY", []string{"code"}},
+		{"pairs", "PRIMARY", []string{"code", "src"}},
+		{"uqkey", "uq_code", []string{"code"}},
+	} {
+		rules := deriveRules("  shop."+tt.table+".src:\n    use: hash_keep_shape", "  shop."+tt.table+".code:\n    use: derive\n    from: src\n    via: [upper]")
+		plan, err := resolveRules(t, deriveCatalog(), rules, shapeSaltOf(t, shapeSalt))
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", tt.table, err)
+		}
+		cols := deriveColumns(deriveCatalog(), tt.table)
+
+		parts, err := plan.Reorder("shop", tt.table, cols)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, p := range parts {
+			names = append(names, p.Column)
+		}
+		if !slices.Equal(names, tt.parts) {
+			t.Errorf("%s: reorder by %v, want %v", tt.table, names, tt.parts)
+		}
+		checks, err := plan.Uniques("shop", tt.table, cols)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(checks) != 1 || checks[0].Index != tt.index || !slices.Equal(checks[0].Columns, tt.parts) {
+			t.Errorf("%s: checks = %+v", tt.table, checks)
+		}
+
+		// The source is another column of the key: the derived value is made from
+		// what that column holds in the output, before anything is sorted.
+		fn, err := plan.Table("shop", tt.table, cols)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := deriveRow(cols, map[string]*string{"code": new("old"), "src": new("alice")})
+		if err := fn(row); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for i, c := range cols {
+			got[c.Name] = string(row[i].Bytes())
+		}
+		if got["src"] == "alice" || got["code"] != strings.ToUpper(got["src"]) {
+			t.Errorf("%s: src = %q, code = %q", tt.table, got["src"], got["code"])
+		}
 	}
 }
