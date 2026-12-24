@@ -466,7 +466,7 @@ var aggregateFuncs = setOf("count", "sum", "min", "max", "avg")
 // grouped columns (a + 1) is refused although PostgreSQL accepts it (B-115). A
 // WITH ROLLUP clause is read as part of the last grouping item, so it also
 // ends here, with a reason that does not name WITH ROLLUP. Only the query
-// itself and each branch of a UNION are checked, not subqueries.
+// itself and each SELECT of a UNION (see pgSelects) are checked, not subqueries.
 func checkGroupBy(toks []viewTok, env *pgViewEnv) string {
 	var sig []viewTok
 	for _, t := range toks {
@@ -474,22 +474,9 @@ func checkGroupBy(toks []viewTok, env *pgViewEnv) string {
 			sig = append(sig, t)
 		}
 	}
-	// Split into the branches of the UNION, at depth 0.
-	start, depth := 0, 0
-	for i := 0; i <= len(sig); i++ {
-		if i < len(sig) {
-			switch {
-			case sig[i].kind == tokOp && sig[i].text == "(":
-				depth++
-			case sig[i].kind == tokOp && sig[i].text == ")":
-				depth--
-			}
-		}
-		if i == len(sig) || depth == 0 && isWord(sig[i], "union") {
-			if reason := checkBranchGroupBy(sig[start:i], env); reason != "" {
-				return reason
-			}
-			start = i + 1
+	for _, r := range pgSelects(sig) {
+		if reason := checkBranchGroupBy(sig[r[0]:r[1]], env); reason != "" {
+			return reason
 		}
 	}
 	return ""
@@ -564,7 +551,7 @@ func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
 		rest = rest[:ends[0]]
 	}
 	// MySQL prints an aliased table as `table` `alias`. The qualifier of a column
-	// is then not the table, and its primary key is not looked up.
+	// is then not the table, which is looked up in the FROM.
 	aliased := false
 	for i := 0; i+1 < len(sig); i++ {
 		if sig[i].kind == tokIdent && sig[i+1].kind == tokIdent {
@@ -584,9 +571,13 @@ func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
 		if grouped[joinToks(item)] || hasAggregate(item) || hasSelect(item) || !hasColumn(item) {
 			continue
 		}
-		if !aliased && len(item) == 3 && item[0].kind == tokIdent && item[1].text == "." && item[2].kind == tokIdent {
-			table := unquoteIdent(item[0].text)
-			if pk := env.PKs[table]; len(pk) > 0 && allGrouped(table, pk, grouped) {
+		if len(item) == 3 && item[0].kind == tokIdent && item[1].text == "." && item[2].kind == tokIdent {
+			qualifier := unquoteIdent(item[0].text)
+			table := qualifier
+			if aliased {
+				table = pgFromTables(sig)[qualifier]
+			}
+			if pk := env.PKs[table]; len(pk) > 0 && allGrouped(qualifier, pk, grouped) {
 				continue
 			}
 		}

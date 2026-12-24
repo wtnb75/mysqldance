@@ -28,6 +28,31 @@ func pgBranches(sig sigToks) []pgBranch {
 	return out
 }
 
+// pgSelects returns the ranges of the SELECTs of a view body, each sig[lo:hi]
+// of the range {lo, hi}: the branches of its UNIONs without a leading ALL and
+// without the parentheses around them, which may hold a UNION of their own.
+// What follows a closing parenthesis (the ORDER BY or LIMIT of the whole UNION)
+// is in no range.
+func pgSelects(sig sigToks) [][2]int {
+	var out [][2]int
+	for _, b := range pgBranches(sig) {
+		lo, hi := b.Start, b.End
+		if lo < hi && isWord(sig[lo], "all") {
+			lo++
+		}
+		if lo < hi && sig.op(lo, "(") {
+			if end := matchingParen(sig[:hi], lo); end >= 0 {
+				for _, r := range pgSelects(sig[lo+1 : end]) {
+					out = append(out, [2]int{lo + 1 + r[0], lo + 1 + r[1]})
+				}
+				continue
+			}
+		}
+		out = append(out, [2]int{lo, hi})
+	}
+	return out
+}
+
 // pgFromTables reads the tables of the FROM of one branch.
 func pgFromTables(sig sigToks) map[string]string {
 	// WITH would name tables that are not the database's.

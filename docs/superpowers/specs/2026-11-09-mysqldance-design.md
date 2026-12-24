@@ -1931,7 +1931,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 | 形 | 理由（今の拒否の原因） |
 | --- | --- |
-| a1 別名つきテーブルの主キーでの `GROUP BY`（`from t x group by x.id` で `x.a` を読む）、a2 別名つきの 2 つのテーブル、a10 別名が別のテーブルの名前と同じ | 別名のあるビューでは主キーの免除をしない |
+| a1 別名つきテーブルの主キーでの `GROUP BY`（`from t x group by x.id` で `x.a` を読む）、a2 別名つきの 2 つのテーブル、a10 別名が別のテーブルの名前と同じ | 別名のあるビューでは主キーの免除をしない（B-276 で免除するようにした） |
 | e1 `UPPER(t.name)`、e2 `t.a + 1`、e4 `COALESCE(t.a, 0)`、e6 `CASE WHEN t.a > 1 ...`（すべて `group by t.name` / `t.a`）、e8 `UNION` の後ろの枝の `u.a + 1`（`group by u.a`） | `GROUP BY` に同じ文字列が無い式は、グループ化されていない列とみなす |
 | n1 整数列 `u.flag + 1`、n2 `u.flag = 1`、n5 別名 `x.flag + 1`（`from u x`）、n6 `SUM(u.flag)`、n3 他のテーブルの生成列と同じ名前の列 `u.gen` | boolean 列・生成列を列名だけで判定する（B-220 で解消。21.6） |
 
@@ -1971,7 +1971,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | `CASE` の枝、`UNION` の同じ位置、列同士の比較で、片方が boolean 列と解決でき、もう片方が数のリテラルか boolean でない列 | 拒否 | 14〜18 が拒否する | 14〜18 | B-218 |
 | 同じで、もう片方が関数や式（型が分からない） | 出力して注意 | 推論しない | — | B-218 |
 | boolean 列をそのまま出すビューの列（`v_flag.active`）を、boolean 列と同じに扱う | 拒否 | ビューの出力列が表の boolean 列の別名なら、その列は boolean（MySQL の出力にある）。ビューの出力列が式なら型が分からないので、出力 | 14〜18 | B-280 |
-| 別名つきテーブルの主キーで `GROUP BY` している列（a1、a2、a10） | 出力（`GROUP BY` の注意はそのまま） | 別名を表に解決して、主キーの免除を当てる | 14〜18 | B-219 |
+| 別名つきテーブルの主キーで `GROUP BY` している列（a1、a2、a10） | 出力（`GROUP BY` の注意はそのまま） | 別名を表に解決して、主キーの免除を当てる | 14〜18 | B-276 |
 | 式の中の列が全部 `GROUP BY` にある（または定数だけの）`SELECT` 句の式（e1、e2、e4、e6、e8） | 出力 | 受理される。式の中に集約・サブクエリがあるものは今のまま | 14〜18 | B-219 |
 | 主キーの一部だけ、`UNIQUE` だけ、片方のテーブルの主キーだけ（a6、a7、a9） | 拒否のまま | 拒否される | 14〜18 | — |
 | boolean 列・生成列を解決した結果が、boolean でも生成でもない（n1、n2、n3、n5、n6） | 出力 | 受理される | 14〜18 | B-220 |
@@ -1999,10 +1999,17 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 - `HAVING`（h7）: `GROUP BY` がなくても調べる。修飾名でない識別子を、括弧の全部の深さで探し（サブクエリの中は除く）、あれば出力しない。
 - `ORDER BY`（o1）: `GROUP BY` のあるビューで、末尾の `asc` / `desc` を外して調べる。`GROUP BY` の項目が全部ただの列なら、式の中の列を 1 つずつ調べる（集約の引数とサブクエリは除く）。そうでなければ、項目がただの列の場合だけ調べる。修飾名でない識別子は出力列の別名として通す。
-- `ORDER BY` の主キーの免除は、`pgFromTables` で修飾子（別名）を表に解決して当てる。`SELECT` 句の免除は今のまま（別名のあるビューでは免除しない。B-219）。
-- `UNION ALL` の 2 つ目以降の枝は、どちらの検査もしない（B-276）。
+- `ORDER BY` の主キーの免除は、`pgFromTables` で修飾子（別名）を表に解決して当てる。`SELECT` 句の免除は B-217 の時点では今のまま（別名のあるビューでは免除しない。B-276 で別名を解決するようにした）。
+- `UNION ALL` の 2 つ目以降の枝は、B-217 の時点ではどちらの検査もしなかった（B-276 で調べるようにした）。
 - 統合テストは `TestPostgresViewOrderByAndHaving`。PostgreSQL 14〜18 と CockroachDB v26.4.0 に復元して確かめた。MySQL 8.0 / 8.4、MariaDB 10.11 / 11.4、MySQL 5.7 / 5.6 / 5.5 の `SHOW CREATE VIEW` でも、拒否する形と出力する形は同じだった（PostgreSQL 17）。
 - 残る穴: `GROUP BY` のない `HAVING` が列を読むビュー（`select t.a from t having (t.a > 1)`）は出力し、PostgreSQL が拒否する。`ORDER BY` の式の中の別名（`order by (n + 1)`）も調べない。`GROUP BY` のない集約クエリが列で並べるビュー（`select count(0) from t order by t.b`）も出力し、PostgreSQL が拒否する。この `ORDER BY` が `SHOW CREATE VIEW` に残るのは MariaDB 10.11 / 11.4 と MySQL 5.6 / 5.5 で、MySQL 8.4 / 8.0 / 5.7 は消す（拒否は PostgreSQL 17 で確かめた）。
+
+**B-276 の結果（2026-12-24）**: `GROUP BY`・`HAVING`・`ORDER BY` の検査を、`UNION` の全部の `SELECT` に当てるようにした。
+
+- 枝の切り出し（`pgSelects`。`postgresview_scope.go`）で、先頭の `all` と、枝を囲む括弧を外す。括弧の中の `UNION` も分ける。閉じ括弧の後ろ（`UNION` 全体の `ORDER BY` / `LIMIT`）は、どの枝にも含めない。
+- 列の解決と boolean の検査（B-218）の枝の切り出しは、変えていない。
+- `SELECT` 句の主キーの免除も、別名を `pgFromTables` で表に解決して当てる（a1、a2、a10）。今まで出力していた、別名つきテーブルの主キーで `GROUP BY` する `UNION ALL` の枝を、新しい検査が落とさないため。`GROUP BY` の列だけでできた式の拒否は変えていない（B-219）。
+- 統合テストは `TestPostgresViewOrderByAndHaving` の `u_*` と `r_union_*`。
 
 **B-218 の結果（2026-12-23）**: `CASE` の枝（c1、c2）、`UNION` の同じ位置（u1、u2、u4、u6）、比較の両辺（k1、k3〜k5）の検査を `postgresview_mixed.go` に足した。
 
