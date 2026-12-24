@@ -48,7 +48,13 @@ type Options struct {
 	DirMode os.FileMode
 	// Log receives the progress records; nil discards them.
 	Log *slog.Logger
+	// Binary is the absolute path of the git executable every command of this
+	// package runs; empty means "git" from PATH.
+	Binary string
 }
+
+// repo returns the runner of git in dir with the executable of these options.
+func (o Options) repo(dir string) repo { return repo{dir: dir, bin: o.Binary} }
 
 func (o Options) remote() string {
 	if o.Remote == "" {
@@ -71,8 +77,9 @@ func (o Options) log() *slog.Logger {
 	return o.Log
 }
 
-// repo runs git in one directory.
-type repo struct{ dir string }
+// repo runs git in one directory; an empty dir leaves git in the current one.
+// bin is the executable; empty means "git" from PATH.
+type repo struct{ dir, bin string }
 
 // scrubbed are the variables that would point git at another repository, object
 // store or ref namespace (as some do when the tool runs inside a hook), or
@@ -110,10 +117,18 @@ func (r repo) git(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimRight(out, "\r\n"), err
 }
 
-// run runs git -C dir args with extra environment variables and stdin, and
+// run runs git -C dir args (no -C when dir is empty) with extra environment variables and stdin, and
 // returns the raw standard output. A failure carries the standard error.
 func (r repo) run(ctx context.Context, env []string, stdin string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.dir}, args...)...)
+	bin := r.bin
+	if bin == "" {
+		bin = "git"
+	}
+	argv := args
+	if r.dir != "" {
+		argv = append([]string{"-C", r.dir}, args...)
+	}
+	cmd := exec.CommandContext(ctx, bin, argv...)
 	// git never asks for a credential on a terminal: an unattended run (cron, a
 	// service) would wait for a password nobody types. Every call gets it, so a
 	// later command that can reach a remote is covered too; env comes last, so

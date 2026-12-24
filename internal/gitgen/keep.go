@@ -59,7 +59,7 @@ func DeleteRemote(ctx context.Context, o Options, names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	r := repo{o.Dir}
+	r := o.repo(o.Dir)
 	remote := o.remote()
 	have, err := branchTips(ctx, r, "ls-remote", "--heads", remote, "refs/heads/daily/*", "refs/heads/weekly/*")
 	if err != nil {

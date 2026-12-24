@@ -115,7 +115,7 @@ func TestGitDisablesTerminalPrompt(t *testing.T) {
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	t.Setenv("GITGEN_OUT", out)
 	t.Setenv("GIT_TERMINAL_PROMPT", "1") // the user's own setting does not win
-	r := repo{t.TempDir()}
+	r := repo{dir: t.TempDir()}
 	for _, args := range [][]string{{"push", "-q", "origin"}, {"ls-remote", "--heads", "origin"}} {
 		if _, err := r.git(context.Background(), args...); err != nil {
 			t.Fatal(err)

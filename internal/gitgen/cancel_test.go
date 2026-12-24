@@ -33,7 +33,7 @@ func TestRunInterruptsGitOnCancel(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := repo{t.TempDir()}.git(ctx, "add", "-A")
+		_, err := repo{dir: t.TempDir()}.git(ctx, "add", "-A")
 		done <- err
 	}()
 	deadline := time.After(5 * time.Second)
