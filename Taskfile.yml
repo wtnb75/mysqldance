@@ -555,8 +555,10 @@ tasks:
   # COMPAT_TIDB_IMAGE, as in compat:up; `latest` is v7.5.1). It is the source
   # only, and it runs as a single node on its own storage (unistore).
   #   - The whole suite runs; the tests that need what TiDB lacks (FLUSH TABLES
-  #     WITH READ LOCK, CHECK, descending keys, INVISIBLE columns, MyISAM) skip
-  #     themselves (isTiDB), and --jobs above 1 is refused (B-149).
+  #     WITH READ LOCK, CHECK, subpartitions, descending keys, INVISIBLE
+  #     columns, MyISAM, START TRANSACTION READ ONLY, views without a column
+  #     list) skip themselves (isTiDB, tidbSkips), and --jobs above 1 is
+  #     refused (B-149).
   #   - A MySQL 8.4 server is started next to it (RESTORE_IMAGE) for the tests
   #     that restore a TiDB dump and compare the data.
   test:integration:tidb:
