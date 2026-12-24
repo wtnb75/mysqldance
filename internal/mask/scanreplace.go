@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"unicode/utf8"
 
@@ -100,11 +101,25 @@ func cached(m *map[string]*scan.Config, key string, read func() (*scan.Config, e
 }
 
 // configKey is the absolute path, without symbolic links, of the file that path
-// opens. Nothing may clean the path before its links are resolved, because
+// opens.
+//
+// Windows makes a path full and removes its ".." before it follows any link, and
+// filepath.Abs does the same there. That also covers a path such as `\dir\a` or
+// `C:a`, which is not absolute but is not relative to the working directory
+// either.
+//
+// Elsewhere nothing may clean the path before its links are resolved, because
 // "link/.." is not the directory that holds link. So a relative path is put
 // after the resolved working directory as it is, not with filepath.Join or Abs:
 // the working directory may itself be named through a link ($PWD).
 func configKey(path string) (string, error) {
+	if runtime.GOOS == "windows" {
+		full, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(full)
+	}
 	if !filepath.IsAbs(path) {
 		wd, err := os.Getwd()
 		if err != nil {
