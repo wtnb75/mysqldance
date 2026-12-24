@@ -83,6 +83,9 @@ func inspect(ctx context.Context, cfg Config, dbs []string, opt InspectOptions, 
 		// must not discard them (the connection is closed right after).
 		cctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 		defer cancel()
+		if opt.atEnd != nil {
+			opt.atEnd(cctx, conn)
+		}
 		if _, rerr := conn.ExecContext(cctx, "ROLLBACK"); rerr != nil {
 			lg.Debug("ROLLBACK at the end of check failed", "error", rerr)
 		}

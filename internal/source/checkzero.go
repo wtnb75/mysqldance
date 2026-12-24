@@ -38,6 +38,9 @@ type InspectOptions struct {
 	// Sent, when set, gets every statement that was sent; the tests use it to
 	// see that check only reads.
 	Sent func(query string)
+	// atEnd, when set, gets the connection just before the ROLLBACK at the end.
+	// Only the tests set it, to read the counters of the session (13.6).
+	atEnd func(ctx context.Context, conn *sql.Conn)
 }
 
 func (o InspectOptions) postgres() bool { return o.Target == TargetPostgres }
