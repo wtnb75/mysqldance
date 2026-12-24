@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"mysqldance/internal/sqlvalue"
 )
 
 // PostgreSQL does not mix boolean and integer in the branches of a CASE, at one
@@ -33,6 +31,9 @@ const (
 type pgOperand struct {
 	class pgOperandClass
 	name  string // how a warning names a boolean column or a number
+	// column is true for a column whose table or view is known and that is not
+	// generated: it tells a column that is not boolean from a number literal.
+	column bool
 }
 
 type pgMixed struct {
@@ -124,7 +125,7 @@ func (m *pgMixed) operand(lo, hi int) pgOperand {
 	t := m.sig[lo]
 	switch {
 	case hi-lo == 1 && t.kind == tokNumber:
-		return pgOperand{pgNumber, "a number"}
+		return pgOperand{class: pgNumber, name: "a number"}
 	case hi-lo == 1 && (isWord(t, "null") || isWord(t, "true") || isWord(t, "false")):
 		return pgOperand{class: pgAnyType}
 	case m.sig.op(lo, "-", "+"):
@@ -137,11 +138,11 @@ func (m *pgMixed) operand(lo, hi int) pgOperand {
 		if col == nil || col.Generated {
 			return unknown
 		}
-		name := sqlvalue.QuoteIdent(unquoteIdent(m.sig[hi-1].text))
+		name := columnName(unquoteIdent(m.sig[hi-1].text), col.View)
 		if col.Boolean {
-			return pgOperand{pgBoolean, booleanName(unquoteIdent(m.sig[hi-1].text), col.View)}
+			return pgOperand{class: pgBoolean, name: name, column: true}
 		}
-		return pgOperand{pgNumber, "the column " + name + ", which is not boolean"}
+		return pgOperand{class: pgNumber, name: "the column " + name + ", which is not boolean", column: true}
 	}
 	return unknown
 }
