@@ -17,9 +17,10 @@ import (
 // that check was never meant to send, not a SQL parser: no statement of check
 // holds a semicolon or a comment, so any of them is refused, and so are the
 // forms of SELECT and SET that change the server or take a lock. In a SELECT or
-// SHOW, what is inside a backtick-quoted identifier is not looked at, since the
-// names of the server may hold anything (see emptyIdentifiers); string literals
-// are.
+// SHOW, the functions that take a lock are refused, and so is a
+// backtick-quoted name followed by "(", which calls a function of any name.
+// What is inside a backtick-quoted identifier is not looked at, since the names
+// of the server may hold anything (see emptyIdentifiers); string literals are.
 func checkReadOnlyStatement(q string) error {
 	s := strings.TrimSpace(q)
 	words := strings.Fields(strings.ToUpper(s))
@@ -36,10 +37,12 @@ func checkReadOnlyStatement(q string) error {
 	joined := " " + strings.Join(words, " ") + " "
 	ok := false
 	switch words[0] {
-	case "SHOW", "ROLLBACK":
+	case "ROLLBACK":
 		ok = true
+	case "SHOW":
+		ok = !callsRefusedFunction(joined)
 	case "SELECT":
-		ok = !lockingSelect.MatchString(joined)
+		ok = !lockingSelect.MatchString(joined) && !callsRefusedFunction(joined)
 	case "SET":
 		// Only the three forms that pinSession sends, each on the session:
 		// SET GLOBAL, SET PERSIST, SET PASSWORD, SET ROLE and the like change
@@ -93,13 +96,27 @@ func emptyIdentifiers(q string) (string, bool) {
 	return b.String(), quote == 0
 }
 
+// callsRefusedFunction reports whether a SELECT or SHOW, upper-cased, with its
+// identifiers emptied and its words joined by single spaces, calls a function
+// that check never calls.
+func callsRefusedFunction(joined string) bool {
+	return lockingFunction.MatchString(joined) || quotedCall.MatchString(joined)
+}
+
 // lockingSelect matches the parts of a SELECT that write a file on the server or
-// take a lock, in the upper-cased statement without the names in its
-// identifiers. It is a filter for the statements check never sends, not a proof
-// that any other SELECT is harmless: the server's READ ONLY transaction is the
-// other barrier.
-var lockingSelect = regexp.MustCompile(`\bINTO\s+(OUTFILE|DUMPFILE)\b|\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|` +
-	`\b(GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS|IS_FREE_LOCK|IS_USED_LOCK|SLEEP)\s*\(`)
+// take a lock by their syntax, in the upper-cased statement without the names
+// in its identifiers. It is a filter for the statements check never sends, not a
+// proof that any other SELECT is harmless: the server's READ ONLY transaction is
+// the other barrier against a write.
+var lockingSelect = regexp.MustCompile(`\bINTO\s+(OUTFILE|DUMPFILE)\b|\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b`)
+
+// lockingFunction matches a call of a function that takes a lock or keeps the
+// server waiting. A READ ONLY transaction does not stop these.
+var lockingFunction = regexp.MustCompile(`\b(GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS|IS_FREE_LOCK|IS_USED_LOCK|SLEEP)\s*\(`)
+
+// quotedCall matches an emptied identifier followed by "(": MySQL calls a
+// function by a quoted name too, and the name is not there to be told apart.
+var quotedCall = regexp.MustCompile("``" + `\s*\(`)
 
 // globalSet matches GLOBAL, PERSIST and PERSIST_ONLY as words (also as in
 // @@GLOBAL.x), so SET statements that change the server are refused wherever
