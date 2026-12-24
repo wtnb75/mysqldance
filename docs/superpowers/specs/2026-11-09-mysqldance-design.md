@@ -2074,7 +2074,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 - `UNION` のビューの列は、どれかの枝が boolean 列なら boolean、全部の枝が非 boolean の素通し列なら非 boolean、それ以外（数のリテラル、`NULL`、式の枝がある）は登録しない。
 - boolean 列と同じ名前の非 boolean 列は、ビューを通しても `checkSharedName` で判定する。列名だけで拒否していた形（`flag = 1`、`flag + 1`、`flag in (1, 2)`）は出力するようになる。
-- 残る穴: 表の列と同じに扱うので、boolean 列と同じ名前の `VARCHAR` などの列をビューから読んで、数と比較する・計算する・`SUM()` に渡す形は、列名だけでは拒否していたが、出力して PostgreSQL が拒否するようになる。boolean 列を含まない型の不一致、派生テーブルやサブクエリの中の列、式の出力列は、今までと同じに判定しない。
+- 残る穴: 表の列と同じに扱うので、boolean 列と同じ名前の `VARCHAR` などの列をビューから読んで、数と比較する・計算する・`SUM()`・`AVG()`・`ABS()` に渡す形と、整数などの文字列でない列を `UPPER()`・`LOWER()`・`SUBSTR()`・`TRIM()`・`REPLACE()` に渡す形は、列名だけでは拒否していたが、出力して PostgreSQL が拒否するようになる（`checkSharedName` が見る関数は `COALESCE()` と `NULLIF()` だけ）。boolean 列を含まない型の不一致、派生テーブルやサブクエリの中の列、式の出力列は、今までと同じに判定しない。
 - 統合テストは `TestPostgresViewThroughViewNotBoolean`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883 と 42804）。
 
 ### 21.7 B-217 〜 B-220 への反映
