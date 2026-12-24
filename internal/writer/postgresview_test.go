@@ -523,3 +523,89 @@ func TestConvertPostgresViewUnionBranches(t *testing.T) {
 		})
 	}
 }
+
+// An expression of the SELECT list is grouped when every column it reads is
+// (design section 21.3: e1, e2, e4, e6 and e8 are output, e5, a6, a7 and a9
+// are refused).
+func TestConvertPostgresViewGroupedExpression(t *testing.T) {
+	env := pgViewEnv{PKs: map[string][]string{"t": {"id"}, "u": {"id"}, "two": {"a", "b"}}}
+	tests := []struct {
+		name   string
+		body   string
+		reason string // "" when the view is converted
+	}{
+		{name: "e1 function", body: "select upper(`t`.`name`) AS `x` from `t` group by `t`.`name`"},
+		{name: "e2 arithmetic", body: "select (`t`.`a` + 1) AS `x` from `t` group by `t`.`a`"},
+		{name: "e3 the GROUP BY expression", body: "select upper(`t`.`name`) AS `x` from `t` group by upper(`t`.`name`)"},
+		{name: "e4 coalesce", body: "select coalesce(`t`.`a`,0) AS `x` from `t` group by `t`.`a`"},
+		{name: "e6 case", body: "select (case when (`t`.`a` > 1) then 1 else 0 end) AS `x` from `t` group by `t`.`a`"},
+		{name: "e7 the GROUP BY expression in parentheses", body: "select (`t`.`a` + 1) AS `x` from `t` group by (`t`.`a` + 1)"},
+		{name: "e8 later branch of a UNION",
+			body: "select `t`.`a` AS `x` from `t` group by `t`.`a` union select (`u`.`a` + 1) AS `x` from `u` group by `u`.`a`"},
+		{name: "two grouped columns", body: "select (`t`.`a` + `t`.`b`) AS `x` from `t` group by `t`.`a`,`t`.`b`"},
+		{name: "columns of a grouped primary key", body: "select (`t`.`a` + `t`.`b`) AS `x` from `t` group by `t`.`id`"},
+		{name: "columns of an aliased grouped primary key",
+			body: "select (`x`.`a` + 1) AS `x` from `t` `x` group by `x`.`id`"},
+		{name: "grouped column beside a column of a grouped primary key",
+			body: "select (`t`.`id` + `u`.`a`) AS `x` from (`t` join `u`) group by `t`.`id`,`u`.`a`"},
+		{name: "grouped column beside an expression in GROUP BY",
+			body: "select (`t`.`a` + 1) AS `x` from `t` group by `t`.`a`,upper(`t`.`name`)"},
+		{name: "primary key beside a derived UNION with branches in parentheses",
+			body: "select `t`.`a` AS `x` from (`t` join ((select `u`.`id` AS `id` from `u` limit 1) union (select `u`.`id` AS `id` from `u`)) `d`) group by `t`.`id`"},
+
+		{name: "e5 column that is not grouped", body: "select (`t`.`b` + 1) AS `x` from `t` group by `t`.`a`",
+			reason: "it selects `t`.`b` without grouping it"},
+		{name: "one of two columns grouped", body: "select (`t`.`a` + `t`.`b`) AS `x` from `t` group by `t`.`a`",
+			reason: "it selects `t`.`b` without grouping it"},
+		{name: "a6 part of a primary key", body: "select `two`.`x` AS `x` from `two` group by `two`.`a`",
+			reason: "`two`.`x`"},
+		{name: "a6 in an expression", body: "select (`two`.`x` + 1) AS `x` from `two` group by `two`.`a`",
+			reason: "`two`.`x`"},
+		{name: "a7 unique column only", body: "select `uq`.`x` AS `x` from `uq` group by `uq`.`id`",
+			reason: "`uq`.`x`"},
+		{name: "a7 in an expression", body: "select (`uq`.`x` + 1) AS `x` from `uq` group by `uq`.`id`",
+			reason: "`uq`.`x`"},
+		{name: "a9 primary key of the other table",
+			body:   "select `u`.`a` AS `x` from (`t` join `u`) group by `t`.`id`",
+			reason: "`u`.`a`"},
+		{name: "a9 in an expression",
+			body:   "select (`t`.`a` + `u`.`a`) AS `x` from (`t` join `u`) group by `t`.`id`",
+			reason: "`u`.`a`"},
+		{name: "column under a GROUP BY expression of it",
+			body:   "select `t`.`name` AS `x` from `t` group by upper(`t`.`name`)",
+			reason: "`t`.`name`"},
+		{name: "expression of a column under a GROUP BY expression of it",
+			body:   "select lower(`t`.`name`) AS `x` from `t` group by upper(`t`.`name`)",
+			reason: "`t`.`name`"},
+		{name: "column beside the GROUP BY expression",
+			body:   "select concat(upper(`t`.`name`),`t`.`name`) AS `x` from `t` group by upper(`t`.`name`)",
+			reason: "`t`.`name`"},
+		{name: "derived table of the name of a table has no primary key",
+			body:   "select (`t`.`b` + 1) AS `x` from (select `u`.`id` AS `id`,`u`.`b` AS `b` from `u`) `t` group by `t`.`id`",
+			reason: "`t`.`b`"},
+		{name: "column of a derived table of the name of a table",
+			body:   "select `t`.`b` AS `x` from (select `u`.`id` AS `id`,`u`.`b` AS `b` from `u`) `t` group by `t`.`id`",
+			reason: "`t`.`b`"},
+		{name: "name without a table", body: "select (`b` + 1) AS `x` from `t` group by `t`.`a`",
+			reason: "without grouping it"},
+		{name: "name without a table beside a grouped column",
+			body:   "select (`t`.`a` + `b`) AS `x` from `t` group by `t`.`a`",
+			reason: "without grouping it"},
+		{name: "WITH ROLLUP", body: "select (`t`.`a` + 1) AS `x` from `t` group by `t`.`a`,`t`.`b` with rollup",
+			reason: "WITH cannot be converted"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, reason := convertPostgresView("v", viewHead+tc.body, env)
+			if tc.reason == "" {
+				if reason != "" || got == "" {
+					t.Fatalf("refused: %s", reason)
+				}
+				return
+			}
+			if !strings.Contains(reason, tc.reason) || got != "" {
+				t.Errorf("got %q, reason %q, want a refusal containing %q", got, reason, tc.reason)
+			}
+		})
+	}
+}

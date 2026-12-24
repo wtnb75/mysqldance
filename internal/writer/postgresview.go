@@ -14,9 +14,10 @@ import (
 // operator, or a column that is selected without being grouped, is an error, and
 // the error stops the restore. So besides the allow list that SQLite uses, the
 // shapes that are refused are found here and the view is not output. Most are
-// certain to be refused; a few (a GROUP BY expression, see checkGroupBy) are
-// refused on purpose although PostgreSQL would accept them. What cannot be found without the types of the expressions is left to
-// the PostgreSQL integration tests.
+// certain to be refused; a few (an expression over a GROUP BY expression, see
+// checkGroupBy) are refused on purpose although PostgreSQL would accept them.
+// What cannot be found without the types of the expressions is left to the
+// PostgreSQL integration tests.
 
 // pgViewEnv is what the checks need to know about the tables and the views of
 // the database.
@@ -461,11 +462,12 @@ var aggregateFuncs = setOf("count", "sum", "min", "max", "avg")
 // the grouped columns, and so does PostgreSQL, but only through a primary key
 // that is wholly grouped. It also refuses an alias read in HAVING (see
 // checkHaving) and an ungrouped column in ORDER BY (see checkOrderBy). A
-// selected expression is ungrouped unless the same text is
-// in the GROUP BY or it holds an aggregate; so an expression built only from
-// grouped columns (a + 1) is refused although PostgreSQL accepts it (B-115). A
-// WITH ROLLUP clause is read as part of the last grouping item, so it also
-// ends here, with a reason that does not name WITH ROLLUP. Without GROUP BY,
+// selected expression is grouped when the same text is in the GROUP BY or every
+// column it reads is grouped (see ungroupedSelected); one with an aggregate or a
+// subquery is not checked. So an expression over a grouped expression
+// (concat(upper(a), 'x') under GROUP BY upper(a)) is refused although
+// PostgreSQL accepts it. A WITH ROLLUP clause is read as part of the last
+// grouping item, so that item is not grouped here. Without GROUP BY,
 // see checkUngrouped; with or without it, see checkOrderAlias. Only the query
 // itself and each SELECT of a UNION (see pgSelects) are checked, not subqueries.
 func checkGroupBy(toks []viewTok, env *pgViewEnv) string {
@@ -559,20 +561,13 @@ func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
 	}); len(ends) > 0 {
 		rest = rest[:ends[0]]
 	}
-	// MySQL prints an aliased table as `table` `alias`. The qualifier of a column
-	// is then not the table, which is looked up in the FROM.
-	aliased := false
-	for i := 0; i+1 < len(sig); i++ {
-		if sig[i].kind == tokIdent && sig[i+1].kind == tokIdent {
-			aliased = true
-		}
-	}
 	grouped := map[string]bool{}
 	plainGroups := true
 	for _, g := range splitTop(rest) {
 		grouped[joinToks(g)] = true
 		plainGroups = plainGroups && isColumn(g)
 	}
+	tables := pgFromTables(sig)
 	for _, item := range splitTop(list) {
 		if n := len(item); n >= 2 && isWord(item[n-2], "as") {
 			item = item[:n-2]
@@ -580,20 +575,56 @@ func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
 		if grouped[joinToks(item)] || hasAggregate(item) || hasSelect(item) || !hasColumn(item) {
 			continue
 		}
-		if len(item) == 3 && item[0].kind == tokIdent && item[1].text == "." && item[2].kind == tokIdent {
-			qualifier := unquoteIdent(item[0].text)
-			table := qualifier
-			if aliased {
-				table = pgFromTables(sig)[qualifier]
-			}
-			if pk := env.PKs[table]; len(pk) > 0 && allGrouped(qualifier, pk, grouped) {
-				continue
-			}
+		if name := ungroupedSelected(item, grouped, tables, env); name != "" {
+			return fmt.Sprintf("it selects %s without grouping it (PostgreSQL accepts that only for the columns of a grouped primary key)",
+				name)
 		}
-		return fmt.Sprintf("it selects %s without grouping it (PostgreSQL accepts that only for the columns of a grouped primary key)",
-			joinToks(item))
 	}
-	return checkOrderBy(sig, grouped, plainGroups, env)
+	return checkOrderBy(sig, grouped, plainGroups, tables, env)
+}
+
+// ungroupedSelected returns what keeps an item of the SELECT list from being
+// grouped, or "": the first column that is neither in the GROUP BY nor of a
+// grouped primary key, or the whole item when it holds a name that is not part
+// of a column written with its table.
+func ungroupedSelected(item sigToks, grouped map[string]bool, tables map[string]string, env *pgViewEnv) string {
+	names := 0
+	for _, column := range ungroupedColumns(item) {
+		if !columnGrouped(column, grouped, tables, env) {
+			return joinToks(column)
+		}
+		names += countNames(column)
+	}
+	if names != countNames(item) {
+		return joinToks(item)
+	}
+	return ""
+}
+
+// countNames returns the number of identifiers in toks.
+func countNames(toks []viewTok) int {
+	n := 0
+	for _, t := range toks {
+		if t.kind == tokIdent {
+			n++
+		}
+	}
+	return n
+}
+
+// columnGrouped reports whether the column is in the GROUP BY, or belongs to a
+// table whose whole primary key is. tables maps a qualifier of the FROM to its
+// table; a derived table has none.
+func columnGrouped(column sigToks, grouped map[string]bool, tables map[string]string, env *pgViewEnv) bool {
+	if grouped[joinToks(column)] {
+		return true
+	}
+	if len(column) != 3 {
+		return false
+	}
+	qualifier := unquoteIdent(column[0].text)
+	pk := env.PKs[tables[qualifier]]
+	return len(pk) > 0 && allGrouped(qualifier, pk, grouped)
 }
 
 // checkHaving refuses an alias of the SELECT list read in HAVING: MySQL prints
@@ -747,27 +778,19 @@ func havingCond(sig sigToks) (cond sigToks, ok bool) {
 }
 
 // checkOrderBy refuses a grouped query that orders by an ungrouped column,
-// with the same primary key exemption as the SELECT list, but by the qualifier
-// (an alias is resolved to its table). When every GROUP BY item is a column,
-// each column of an ORDER BY expression is checked, except in aggregates and
-// subqueries. Otherwise the expression may be built on a grouped expression,
+// with the same primary key exemption as the SELECT list (see columnGrouped).
+// When every GROUP BY item is a column, each column of an ORDER BY expression is
+// checked, except in aggregates and subqueries. Otherwise the expression may be built on a grouped expression,
 // so only an item that is a column is checked. A name without a table is an
 // output column.
-func checkOrderBy(sig sigToks, grouped map[string]bool, plainGroups bool, env *pgViewEnv) string {
-	tables := pgFromTables(sig)
+func checkOrderBy(sig sigToks, grouped map[string]bool, plainGroups bool, tables map[string]string, env *pgViewEnv) string {
 	for _, item := range orderItems(sig) {
 		if grouped[joinToks(item)] || !plainGroups && !isColumn(item) {
 			continue
 		}
 		for _, column := range ungroupedColumns(item) {
-			if grouped[joinToks(column)] {
+			if columnGrouped(column, grouped, tables, env) {
 				continue
-			}
-			if len(column) == 3 {
-				pk := env.PKs[tables[unquoteIdent(column[0].text)]]
-				if len(pk) > 0 && allGrouped(unquoteIdent(column[0].text), pk, grouped) {
-					continue
-				}
 			}
 			return fmt.Sprintf("it orders by %s without grouping it (PostgreSQL accepts that only for the columns of a grouped primary key)",
 				joinToks(column))

@@ -1936,7 +1936,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | 形 | 理由（今の拒否の原因） |
 | --- | --- |
 | a1 別名つきテーブルの主キーでの `GROUP BY`（`from t x group by x.id` で `x.a` を読む）、a2 別名つきの 2 つのテーブル、a10 別名が別のテーブルの名前と同じ | 別名のあるビューでは主キーの免除をしない（B-276 で免除するようにした） |
-| e1 `UPPER(t.name)`、e2 `t.a + 1`、e4 `COALESCE(t.a, 0)`、e6 `CASE WHEN t.a > 1 ...`（すべて `group by t.name` / `t.a`）、e8 `UNION` の後ろの枝の `u.a + 1`（`group by u.a`） | `GROUP BY` に同じ文字列が無い式は、グループ化されていない列とみなす |
+| e1 `UPPER(t.name)`、e2 `t.a + 1`、e4 `COALESCE(t.a, 0)`、e6 `CASE WHEN t.a > 1 ...`（すべて `group by t.name` / `t.a`）、e8 `UNION` の後ろの枝の `u.a + 1`（`group by u.a`） | `GROUP BY` に同じ文字列が無い式は、グループ化されていない列とみなす（B-219 で解消） |
 | n1 整数列 `u.flag + 1`、n2 `u.flag = 1`、n5 別名 `x.flag + 1`（`from u x`）、n6 `SUM(u.flag)`、n3 他のテーブルの生成列と同じ名前の列 `u.gen` | boolean 列・生成列を列名だけで判定する（B-220 で解消。21.6） |
 
 **(3) 拒否されるのに、今は出力している形（24。拒否を足す、または型が要る）**
@@ -2076,6 +2076,14 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - boolean 列と同じ名前の非 boolean 列は、ビューを通しても `checkSharedName` で判定する。列名だけで拒否していた形（`flag = 1`、`flag + 1`、`flag in (1, 2)`）は出力するようになる。
 - 残る穴: 表の列と同じに扱うので、boolean 列と同じ名前の `VARCHAR` などの列をビューから読んで、数と比較する・計算する・`SUM()`・`AVG()`・`ABS()` に渡す形と、整数などの文字列でない列を `UPPER()`・`LOWER()`・`SUBSTR()`・`TRIM()`・`REPLACE()` に渡す形は、列名だけでは拒否していたが、出力して PostgreSQL が拒否するようになる（`checkSharedName` が見る関数は `COALESCE()` と `NULLIF()` だけ）。boolean 列を含まない型の不一致、派生テーブルやサブクエリの中の列、式の出力列は、今までと同じに判定しない。
 - 統合テストは `TestPostgresViewThroughViewNotBoolean`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883 と 42804）。
+
+**B-219 の結果（2026-12-24）**: `GROUP BY` の列だけでできた `SELECT` 句の式（e1、e2、e4、e6、e8）を出力するようにした。
+
+- 式の中の列を `ORDER BY` と同じ部品（`ungroupedColumns` と主キーの免除）で 1 つずつ調べ、全部が `GROUP BY` にあるか、主キーの全部が `GROUP BY` にある表の列なら出力する。表の付かない名前を含む式は出力しない。集約とサブクエリを含む式は、今までどおり調べない。
+- `ORDER BY` と違い、`GROUP BY` に式があるときも列を全部調べる（`GROUP BY UPPER(c)` で `c` を読む式を出力しないため）。そのため、`GROUP BY` の式を含む別の式（`GROUP BY UPPER(c)` の `CONCAT(UPPER(c), 'x')`）は、PostgreSQL が受け付けるが出力しない。
+- `SELECT` 句の主キーの免除は、別名の有無によらず、`pgFromTables` で修飾子を表に解決して当てる。表と同じ名前の派生テーブルの列は、その表の主キーで免除しない（今までは、列だけの項目で免除して、PostgreSQL が拒否しうるビューを出力していた）。
+- 残る穴: 型が合わない式（整数列を `GROUP BY` した `UPPER(n)` など。21.3 (3) の x 系）は、今まではグループ化の検査で拒否していたが、出力して PostgreSQL が拒否する。
+- 統合テストは `TestPostgresViewGroupedExpression`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42803）。
 
 ### 21.7 B-217 〜 B-220 への反映
 

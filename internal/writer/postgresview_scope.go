@@ -139,11 +139,12 @@ func (p *pgFromParser) joined() bool {
 // factor reads a table name, a derived table or a list in parentheses.
 func (p *pgFromParser) factor() bool {
 	if p.sig.op(p.i, "(") {
-		if p.word(p.i+1, "select") {
-			end := matchingParen(p.sig, p.i)
-			if end < 0 {
-				return false
-			}
+		end := matchingParen(p.sig, p.i)
+		if end < 0 {
+			return false
+		}
+		// Not only a SELECT: the first side of a UNION may be in parentheses.
+		if isSubquery(p.sig[p.i+1 : end]) {
 			p.i = end + 1
 			alias, ok := p.alias()
 			if ok {

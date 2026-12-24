@@ -3,6 +3,7 @@ package dump
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -134,6 +135,89 @@ func TestPostgresViewOrderByAndHaving(t *testing.T) {
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != c.code {
 			t.Errorf("raw view %s: err = %v, want SQLSTATE %s", c.name, err, c.code)
+		}
+	}
+}
+
+// An expression of grouped columns in the SELECT list (design section 21.3:
+// e1, e2, e4, e6 and e8) is output and gives the rows of MySQL.
+func TestPostgresViewGroupedExpression(t *testing.T) {
+	e := newEnv(t)
+	pg := newPGEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	// Without ONLY_FULL_GROUP_BY, so that MySQL creates the refused views too.
+	e.exec(t,
+		"SET SESSION sql_mode = ''",
+		"CREATE TABLE t (id INT NOT NULL PRIMARY KEY, a INT NOT NULL, b INT NOT NULL, name VARCHAR(10) NOT NULL)",
+		"CREATE TABLE u (id INT NOT NULL PRIMARY KEY, a INT NOT NULL)",
+		"INSERT INTO t VALUES (1, 10, 5, 'ab'), (2, 10, 5, 'ab'), (3, 20, 7, 'cd')",
+		"INSERT INTO u VALUES (1, 10), (2, 30)",
+		"CREATE VIEW e1 AS SELECT UPPER(name) AS x, COUNT(*) AS n FROM t GROUP BY name",
+		"CREATE VIEW e2 AS SELECT a + 1 AS x FROM t GROUP BY a",
+		"CREATE VIEW e4 AS SELECT COALESCE(a, 0) AS x FROM t GROUP BY a",
+		"CREATE VIEW e6 AS SELECT a, CASE WHEN a > 15 THEN 1 ELSE 0 END AS x FROM t GROUP BY a",
+		"CREATE VIEW e8 AS SELECT a AS x FROM t GROUP BY a UNION SELECT a + 1 FROM u GROUP BY a",
+		"CREATE VIEW e_two AS SELECT a + b AS x FROM t GROUP BY a, b",
+		"CREATE VIEW e_mixed AS SELECT a + 1 AS x FROM t GROUP BY a, UPPER(name)",
+		"CREATE VIEW e_pk AS SELECT id, a + b AS x FROM t GROUP BY id",
+		"CREATE VIEW e_pk_alias AS SELECT y.id, y.a + 1 AS x FROM t y GROUP BY y.id",
+		"CREATE VIEW r_column AS SELECT b + 1 AS x FROM t GROUP BY a",
+		"CREATE VIEW r_under AS SELECT LOWER(name) AS x FROM t GROUP BY UPPER(name)",
+		"CREATE VIEW r_other_pk AS SELECT t.a + u.a AS x FROM t JOIN u ON t.id = u.id GROUP BY t.id",
+	)
+	dir := t.TempDir()
+	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
+	for view, column := range map[string]string{
+		"r_column":   "`t`.`b`",
+		"r_under":    "`t`.`name`",
+		"r_other_pk": "`u`.`a`",
+	} {
+		if want := "view `" + view + "` is not output: it selects " + column + " without grouping it"; !strings.Contains(log, want) {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
+	}
+
+	pg.restore(t, dir)
+	conn := pg.connect(t)
+	my := adminQuery{e}
+	// The first column is the key of the view.
+	columns := map[string]string{"e1": "x,n", "e2": "x", "e4": "x", "e6": "a,x", "e8": "x",
+		"e_mixed": "x", "e_pk": "id,x", "e_pk_alias": "id,x", "e_two": "x"}
+	views := slices.Sorted(maps.Keys(columns))
+	output := make([]string, len(views))
+	for i, v := range views {
+		output[i] = `"` + v + `"`
+	}
+	if got := pgCells(t, conn, db, "SELECT table_name::text FROM information_schema.views WHERE table_schema = current_schema() ORDER BY 1"); !reflect.DeepEqual(got, output) {
+		t.Errorf("views = %q, want %q", got, output)
+	}
+	for _, v := range views {
+		names := strings.Split(columns[v], ",")
+		text := slices.Clone(names)
+		for i := range text {
+			text[i] += "::text"
+		}
+		want := cells(t, my, "SELECT "+columns[v]+" FROM `"+db+"`.`"+v+"` ORDER BY "+names[0])
+		got := pgCells(t, conn, db, "SELECT "+strings.Join(text, ", ")+" FROM "+v+" ORDER BY "+names[0])
+		if !reflect.DeepEqual(got, want) || len(got) == 0 {
+			t.Errorf("view %s differs\nMySQL:      %q\nPostgreSQL: %q", v, want, got)
+		}
+	}
+
+	// PostgreSQL itself refuses what is not output (grouping_error).
+	if pg.cockroach {
+		return
+	}
+	for name, body := range map[string]string{
+		"r_column":   `select ("t"."b" + 1) AS "x" from "t" group by "t"."a"`,
+		"r_under":    `select lower("t"."name") AS "x" from "t" group by upper("t"."name")`,
+		"r_other_pk": `select ("t"."a" + "u"."a") AS "x" from ("t" join "u" on(("t"."id" = "u"."id"))) group by "t"."id"`,
+	} {
+		_, err := conn.Exec(context.Background(), "CREATE VIEW raw_"+name+" AS "+body)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42803" {
+			t.Errorf("raw view %s: err = %v, want SQLSTATE 42803", name, err)
 		}
 	}
 }
