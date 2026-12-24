@@ -171,6 +171,7 @@ func withBoolColumn(d source.TableDef) source.TableDef {
 
 func TestConvertPostgresView(t *testing.T) {
 	env := pgViewEnv{
+		Tables:   map[string]map[string]pgColumn{"t": {"flag": {Boolean: true}}},
 		BoolCols: map[string]bool{"flag": true},
 		PKs:      map[string][]string{"t": {"id"}, "two": {"a", "b"}},
 		NotOut:   map[string]bool{"gen": true},
