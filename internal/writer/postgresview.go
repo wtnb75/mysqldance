@@ -465,7 +465,8 @@ var aggregateFuncs = setOf("count", "sum", "min", "max", "avg")
 // in the GROUP BY or it holds an aggregate; so an expression built only from
 // grouped columns (a + 1) is refused although PostgreSQL accepts it (B-115). A
 // WITH ROLLUP clause is read as part of the last grouping item, so it also
-// ends here, with a reason that does not name WITH ROLLUP. Only the query
+// ends here, with a reason that does not name WITH ROLLUP. Without GROUP BY,
+// see checkUngrouped; with or without it, see checkOrderAlias. Only the query
 // itself and each SELECT of a UNION (see pgSelects) are checked, not subqueries.
 func checkGroupBy(toks []viewTok, env *pgViewEnv) string {
 	var sig []viewTok
@@ -475,11 +476,16 @@ func checkGroupBy(toks []viewTok, env *pgViewEnv) string {
 		}
 	}
 	for _, r := range pgSelects(sig) {
-		if reason := checkBranchGroupBy(sig[r[0]:r[1]], env); reason != "" {
+		branch := sig[r[0]:r[1]]
+		if reason := checkBranchGroupBy(branch, env); reason != "" {
+			return reason
+		}
+		if reason := checkOrderAlias(branch); reason != "" {
 			return reason
 		}
 	}
-	return ""
+	// The ORDER BY after a UNION in parentheses is in no SELECT.
+	return checkOrderAlias(sig)
 }
 
 func isWord(t viewTok, w string) bool { return t.kind == tokWord && strings.EqualFold(t.text, w) }
@@ -537,7 +543,10 @@ func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
 		return isWord(sig[i], "group") && i+1 < len(sig) && isWord(sig[i+1], "by")
 	})
 	froms := depth0(sig, func(i int) bool { return isWord(sig[i], "from") })
-	if len(groups) == 0 || len(froms) == 0 {
+	if len(groups) == 0 {
+		return checkUngrouped(sig)
+	}
+	if len(froms) == 0 {
 		return ""
 	}
 	list := sig[1:froms[0]]
@@ -591,14 +600,7 @@ func checkBranchGroupBy(sig []viewTok, env *pgViewEnv) string {
 // a column there with its table and an alias without, and PostgreSQL does not
 // know the alias there. Subqueries are not checked.
 func checkHaving(sig sigToks) string {
-	havings := depth0(sig, func(i int) bool { return isWord(sig[i], "having") })
-	if len(havings) == 0 {
-		return ""
-	}
-	cond := sig[havings[0]+1:]
-	if ends := depth0(cond, func(i int) bool { return isWord(cond[i], "order") || isWord(cond[i], "limit") }); len(ends) > 0 {
-		cond = cond[:ends[0]]
-	}
+	cond, _ := havingCond(sig)
 	for i := 0; i < len(cond); i++ {
 		if end := subqueryEnd(cond, i); end >= 0 {
 			i = end
@@ -612,6 +614,138 @@ func checkHaving(sig sigToks) string {
 	return ""
 }
 
+// checkUngrouped checks a query without GROUP BY. PostgreSQL refuses a column
+// outside an aggregate in its HAVING, and in its ORDER BY when the query is an
+// aggregate one (it has HAVING or an aggregate of its own); no primary key
+// groups anything there. The SELECT list of an aggregate query is not checked.
+func checkUngrouped(sig sigToks) string {
+	if cond, ok := havingCond(sig); ok {
+		if columns := ungroupedColumns(cond); len(columns) > 0 {
+			return fmt.Sprintf("it reads %s in HAVING without GROUP BY, which PostgreSQL does not accept",
+				joinToks(columns[0]))
+		}
+	} else if !hasOwnAggregate(sig) {
+		return ""
+	}
+	for _, item := range orderItems(sig) {
+		if columns := ungroupedColumns(item); len(columns) > 0 {
+			return fmt.Sprintf("it orders by %s in an aggregate query without GROUP BY, which PostgreSQL does not accept",
+				joinToks(columns[0]))
+		}
+	}
+	return ""
+}
+
+// checkOrderAlias refuses an alias of the SELECT list inside an ORDER BY
+// expression: PostgreSQL knows an alias there only as a whole item. MySQL
+// prints a column with its table and an alias without. Subqueries are not
+// checked.
+func checkOrderAlias(sig sigToks) string {
+	for _, item := range orderItems(sig) {
+		// Parentheses around the whole item do not make it an expression.
+		for item.op(0, "(") && subqueryEnd(item, 0) < 0 && matchingParen(item, 0) == len(item)-1 {
+			item = item[1 : len(item)-1]
+		}
+		if len(item) == 1 {
+			continue
+		}
+		for i := 0; i < len(item); i++ {
+			if end := subqueryEnd(item, i); end >= 0 {
+				i = end
+				continue
+			}
+			if item[i].kind == tokIdent && !item.op(i-1, ".") && !item.op(i+1, ".") {
+				return fmt.Sprintf("it reads %s in an ORDER BY expression by a name without a table (an alias of the SELECT list), which PostgreSQL does not accept",
+					item[i].text)
+			}
+		}
+	}
+	return ""
+}
+
+// orderItems returns the items of the ORDER BY outside any parenthesis, without
+// their asc or desc.
+func orderItems(sig sigToks) []sigToks {
+	orders := depth0(sig, func(i int) bool { return isWord(sig[i], "order") && i+1 < len(sig) && isWord(sig[i+1], "by") })
+	if len(orders) == 0 {
+		return nil
+	}
+	rest := sig[orders[0]+2:]
+	if ends := depth0(rest, func(i int) bool { return isWord(rest[i], "limit") }); len(ends) > 0 {
+		rest = rest[:ends[0]]
+	}
+	var out []sigToks
+	for _, part := range splitTop(rest) {
+		item := sigToks(part)
+		if n := len(item); n > 0 && (isWord(item[n-1], "asc") || isWord(item[n-1], "desc")) {
+			item = item[:n-1]
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// ungroupedColumns returns the columns written with their table that are read
+// outside aggregates and subqueries.
+func ungroupedColumns(sig sigToks) []sigToks {
+	var out []sigToks
+	for i := 0; i < len(sig); i++ {
+		if end := subqueryEnd(sig, i); end >= 0 {
+			i = end
+			continue
+		}
+		if isAggregateAt(sig, i) {
+			if end := matchingParen(sig, i+1); end >= 0 {
+				i = end
+				continue
+			}
+		}
+		if sig[i].kind != tokIdent || !sig.op(i+1, ".") {
+			continue
+		}
+		end := i + 1
+		for sig.op(end, ".") {
+			end += 2
+		}
+		out = append(out, sig[i:min(end, len(sig))])
+		i = end - 1
+	}
+	return out
+}
+
+// hasOwnAggregate reports whether sig holds an aggregate outside subqueries.
+func hasOwnAggregate(sig sigToks) bool {
+	for i := 0; i < len(sig); i++ {
+		if end := subqueryEnd(sig, i); end >= 0 {
+			i = end
+			continue
+		}
+		if isAggregateAt(sig, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// isAggregateAt reports whether a call of an aggregate starts at sig[i].
+func isAggregateAt(sig sigToks, i int) bool {
+	return sig[i].kind == tokWord && aggregateFuncs[strings.ToLower(sig[i].text)] && sig.op(i+1, "(")
+}
+
+// havingCond returns the condition of the HAVING outside any parenthesis; ok is
+// false when there is none.
+func havingCond(sig sigToks) (cond sigToks, ok bool) {
+	havings := depth0(sig, func(i int) bool { return isWord(sig[i], "having") })
+	if len(havings) == 0 {
+		return nil, false
+	}
+	cond = sig[havings[0]+1:]
+	if ends := depth0(cond, func(i int) bool { return isWord(cond[i], "order") || isWord(cond[i], "limit") }); len(ends) > 0 {
+		cond = cond[:ends[0]]
+	}
+	return cond, true
+}
+
 // checkOrderBy refuses a grouped query that orders by an ungrouped column,
 // with the same primary key exemption as the SELECT list, but by the qualifier
 // (an alias is resolved to its table). When every GROUP BY item is a column,
@@ -620,43 +754,12 @@ func checkHaving(sig sigToks) string {
 // so only an item that is a column is checked. A name without a table is an
 // output column.
 func checkOrderBy(sig sigToks, grouped map[string]bool, plainGroups bool, env *pgViewEnv) string {
-	orders := depth0(sig, func(i int) bool { return isWord(sig[i], "order") && i+1 < len(sig) && isWord(sig[i+1], "by") })
-	if len(orders) == 0 {
-		return ""
-	}
-	rest := sig[orders[0]+2:]
-	if ends := depth0(rest, func(i int) bool { return isWord(rest[i], "limit") }); len(ends) > 0 {
-		rest = rest[:ends[0]]
-	}
 	tables := pgFromTables(sig)
-	for _, part := range splitTop(rest) {
-		item := sigToks(part)
-		if n := len(item); n > 0 && (isWord(item[n-1], "asc") || isWord(item[n-1], "desc")) {
-			item = item[:n-1]
-		}
+	for _, item := range orderItems(sig) {
 		if grouped[joinToks(item)] || !plainGroups && !isColumn(item) {
 			continue
 		}
-		for i := 0; i < len(item); i++ {
-			if end := subqueryEnd(item, i); end >= 0 {
-				i = end
-				continue
-			}
-			if item[i].kind == tokWord && aggregateFuncs[strings.ToLower(item[i].text)] && item.op(i+1, "(") {
-				if end := matchingParen(item, i+1); end >= 0 {
-					i = end
-					continue
-				}
-			}
-			if item[i].kind != tokIdent || !item.op(i+1, ".") {
-				continue
-			}
-			end := i + 1
-			for item.op(end, ".") {
-				end += 2
-			}
-			column := item[i:min(end, len(item))]
-			i = end - 1
+		for _, column := range ungroupedColumns(item) {
 			if grouped[joinToks(column)] {
 				continue
 			}

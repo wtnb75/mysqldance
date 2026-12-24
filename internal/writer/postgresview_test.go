@@ -349,6 +349,8 @@ func TestConvertPostgresViewOrderByAndHaving(t *testing.T) {
 	env := pgViewEnv{PKs: map[string][]string{"t": {"id"}, "two": {"a", "b"}}}
 	const notGrouped, byAlias = "without grouping it", "in HAVING"
 	const from = "select `t`.`a` AS `a`,count(0) AS `n` from `t` group by `t`.`a` "
+	const agg = "select count(0) AS `n` from `t` "
+	const inHaving, inOrder, inExpr = "in HAVING without GROUP BY", "in an aggregate query without GROUP BY", "in an ORDER BY expression"
 	const byID = "select `t`.`id` AS `id` from `t` group by `t`.`id` "
 	tests := []struct {
 		name   string
@@ -403,6 +405,54 @@ func TestConvertPostgresViewOrderByAndHaving(t *testing.T) {
 		{name: "h4 HAVING reads an aggregate", body: from + "having (count(0) > 1)"},
 		{name: "identifiers in a subquery of HAVING",
 			body: from + "having `t`.`a` in (select `id` AS `id` from `u` where exists(select 1 from `u` where (`b` = 1)))"},
+
+		// Without GROUP BY, nothing is grouped.
+		{name: "HAVING reads a column without GROUP BY", body: "select `t`.`a` AS `a` from `t` having (`t`.`a` > 1)", reason: inHaving},
+		{name: "HAVING reads a column beside an aggregate",
+			body:   "select count(0) AS `n` from `t` having ((count(0) > 0) and (`t`.`a` > 1))",
+			reason: inHaving},
+		{name: "HAVING without GROUP BY has no primary key exemption",
+			body: "select `t`.`id` AS `id` from `t` having (`t`.`id` > 1)", reason: inHaving},
+		{name: "HAVING without GROUP BY in a UNION",
+			body:   "select 1 AS `n` union all select `t`.`a` AS `a` from `t` having (`t`.`a` > 1)",
+			reason: inHaving},
+		{name: "HAVING of an aggregate without GROUP BY", body: "select count(0) AS `n` from `t` having (count(`t`.`a`) > 0)"},
+		{name: "HAVING of a constant without GROUP BY", body: "select count(0) AS `n` from `t` having (1 = 1)"},
+		{name: "ORDER BY a column of an aggregate query", body: agg + "order by `t`.`b`", reason: inOrder},
+		{name: "ORDER BY the primary key of an aggregate query", body: agg + "order by `t`.`id` desc", reason: inOrder},
+		{name: "ORDER BY an expression of a column of an aggregate query", body: agg + "order by (`t`.`b` + 1)", reason: inOrder},
+		{name: "ORDER BY a column when only ORDER BY aggregates",
+			body: "select 1 AS `n` from `t` order by count(0),`t`.`b`", reason: inOrder},
+		{name: "ORDER BY a column when only HAVING aggregates",
+			body: "select 1 AS `n` from `t` having (count(0) > 0) order by `t`.`b`", reason: inOrder},
+		{name: "ORDER BY in an aggregate reads a column", body: agg + "order by max(`t`.`b`)"},
+		{name: "ORDER BY of a query that is not an aggregate one", body: "select `t`.`a` AS `a` from `t` order by `t`.`b`"},
+		{name: "an aggregate in a subquery does not make the query an aggregate one",
+			body: "select (select count(0) from `u`) AS `n` from `t` order by `t`.`b`"},
+		{name: "ORDER BY a subquery in an aggregate query", body: agg + "order by (select max(`u`.`b`) from `u`)"},
+
+		// An alias is known to PostgreSQL only as a whole ORDER BY item.
+		{name: "alias in an expression", body: "select `t`.`a` AS `n` from `t` order by (`n` + 1)", reason: inExpr},
+		{name: "alias in an expression of a grouped query", body: from + "order by (`n` + 1) desc", reason: inExpr},
+		{name: "alias in an expression with an expression in GROUP BY",
+			body:   "select count(0) AS `n` from `t` group by (`t`.`a` + 1) order by (`n` + 1)",
+			reason: inExpr},
+		{name: "alias in the argument of an aggregate", body: from + "order by sum(`n`)", reason: inExpr},
+		{name: "alias in the argument of a function", body: "select `t`.`a` AS `n` from `t` order by abs(`n`)", reason: inExpr},
+		{name: "alias in an expression, second item", body: from + "order by `n`,(`a` + 1)", reason: inExpr},
+		{name: "alias in an expression of a UNION",
+			body:   "select `t`.`a` AS `a` from `t` union select `t`.`b` AS `b` from `t` order by (`a` + 1)",
+			reason: inExpr},
+		{name: "alias in an expression after a UNION in parentheses",
+			body:   "(select `t`.`a` AS `a` from `t`) union (select `t`.`b` AS `b` from `t`) order by (`a` + 1)",
+			reason: inExpr},
+		{name: "alias in an expression in a SELECT of a UNION in parentheses",
+			body:   "select 1 AS `n` union all (select `t`.`a` AS `a` from `t` order by (`a` + 1) limit 1)",
+			reason: inExpr},
+		{name: "alias alone", body: "select `t`.`a` AS `n` from `t` order by `n`"},
+		{name: "alias alone, descending", body: "select `t`.`a` AS `n` from `t` order by `n` desc"},
+		{name: "alias alone in parentheses", body: "select `t`.`a` AS `n` from `t` order by (`n`) desc"},
+		{name: "names in a subquery of ORDER BY", body: from + "order by (select max(`b`) from `u`)"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
