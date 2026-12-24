@@ -288,9 +288,10 @@ func argOf(sig sigToks, r viewRef) (fn string, ok bool) {
 }
 
 // isBetweenAnd reports whether the AND at sig[k] is the one of a BETWEEN, not a
-// boolean operator.
+// boolean operator. A CASE ... END before it is skipped as a whole: MariaDB
+// prints it without parentheses as a bound.
 func isBetweenAnd(sig sigToks, k int) bool {
-	depth := 0
+	depth, cases := 0, 0
 	for j := k - 1; j >= 0; j-- {
 		t := sig[j]
 		if t.kind == tokOp {
@@ -308,10 +309,17 @@ func isBetweenAnd(sig sigToks, k int) bool {
 		if depth > 0 || t.kind != tokWord {
 			continue
 		}
-		switch strings.ToLower(t.text) {
-		case "between":
+		switch w := strings.ToLower(t.text); {
+		case w == "end":
+			cases++
+		case cases > 0:
+			if w == "case" {
+				cases--
+			}
+		case w == "between":
 			return true
-		case "and", "or", "where", "on", "when", "then", "else", "having", "select":
+		case w == "and" || w == "or" || w == "where" || w == "on" || w == "when" || w == "then" ||
+			w == "else" || w == "having" || w == "select":
 			return false
 		}
 	}

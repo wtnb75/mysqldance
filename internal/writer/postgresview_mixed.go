@@ -11,8 +11,9 @@ import (
 // PostgreSQL does not mix boolean and integer in the branches of a CASE, at one
 // position of a UNION or on the two sides of a comparison (design section 21.4).
 // A boolean column next to a number is refused; next to anything whose type is
-// not known, the view is output with a caution. Nothing is judged without a
-// boolean column whose table is known (see resolvePGColumns).
+// not known, the view is output with a caution. The mix is judged only with a
+// boolean column whose table is known (see resolvePGColumns); a column used as a
+// condition is judged apart (see conditions).
 
 // pgMayRefusePrefix starts a caution about a view that PostgreSQL may refuse;
 // writeViews reports it apart from the results that differ.
@@ -60,6 +61,7 @@ func checkPGMixed(toks []viewTok, resolved map[*viewTok]pgColumn) (reason string
 		}
 	}
 	m.union()
+	m.conditions()
 	if m.reason != "" {
 		return m.reason, nil
 	}

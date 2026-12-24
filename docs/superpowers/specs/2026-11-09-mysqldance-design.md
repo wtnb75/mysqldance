@@ -1970,6 +1970,8 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | `HAVING` の、`GROUP BY` に無い列（h1） | 追加なし | `SELECT` 句にも同じ列があり、`SELECT` 句の検査が拒否する。`SELECT` 句に無い列は MySQL が受け付けない（21.2） | 14〜18 | — |
 | `CASE` の枝、`UNION` の同じ位置、列同士の比較で、片方が boolean 列と解決でき、もう片方が数のリテラルか boolean でない列 | 拒否 | 14〜18 が拒否する | 14〜18 | B-218 |
 | 同じで、もう片方が関数や式（型が分からない） | 出力して注意 | 推論しない | — | B-218 |
+| boolean にならない列が、そのまま条件の位置にある（`IF` の第 1 引数、`CASE WHEN`、`WHERE`、`HAVING`、`ON`、`AND` / `OR`、`NOT`） | 拒否 | PostgreSQL は条件に boolean を要求する（`42804`） | 17（統合テストは 14〜18） | B-277 |
+| 同じ位置の、型を解決できない列（派生テーブル、サブクエリの中など） | 出力して注意 | 推論しない | — | B-277 |
 | boolean 列をそのまま出すビューの列（`v_flag.active`）を、boolean 列と同じに扱う | 拒否 | ビューの出力列が表の boolean 列の別名なら、その列は boolean（MySQL の出力にある）。ビューの出力列が式なら型が分からないので、出力 | 14〜18 | B-280 |
 | 別名つきテーブルの主キーで `GROUP BY` している列（a1、a2、a10） | 出力（`GROUP BY` の注意はそのまま） | 別名を表に解決して、主キーの免除を当てる | 14〜18 | B-276 |
 | 式の中の列が全部 `GROUP BY` にある（または定数だけの）`SELECT` 句の式（e1、e2、e4、e6、e8） | 出力 | 受理される。式の中に集約・サブクエリがあるものは今のまま | 14〜18 | B-219 |
@@ -2016,7 +2018,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - boolean 列は、表が解決できるものだけを数える。相手が数のリテラル（符号・括弧つきを含む）か、解決できた boolean でない列なら拒否する。相手が `NULL` / `TRUE` / `FALSE` なら何もしない。それ以外（式、関数、サブクエリ、文字列、解決できない列）は出力して、「PostgreSQL may refuse it」の警告を出す。
 - `IF()` は `CASE` になるので、2 番目と 3 番目の引数を枝として調べる。
 - `UNION` は一番外側の枝だけを比べる。派生テーブルやサブクエリの中の `UNION` は調べない。括弧で囲まれた枝の列は解決しないので、boolean 列がその枝にだけあると、拒否も警告もしない。
-- 調べないもの: 別のビューを通して読む boolean 列（B-280 で調べるようにした）、条件に使う整数列（B-277）、単純な `CASE` の比較（`case t.flag when 1`）、入れ子の `CASE` の結果の型（`then (case ... then t.flag end) else 1` のように、boolean 列が内側だけにある形）。
+- 調べないもの: 別のビューを通して読む boolean 列（B-280 で調べるようにした）、条件に使う整数列（B-277 で調べるようにした）、単純な `CASE` の比較（`case t.flag when 1`）、入れ子の `CASE` の結果の型（`then (case ... then t.flag end) else 1` のように、boolean 列が内側だけにある形）。
 - 統合テストは `TestPostgresViewMixedBoolean`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（`CASE` / `UNION` は SQLSTATE 42804、比較は 42883）。
 
 **B-280 の結果（2026-12-23）**: 別のビューを通して読む boolean 列（v1、v2、v4、v5）を、表の boolean 列と同じに検査するようにした。
@@ -2028,6 +2030,15 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - 残る穴: 派生テーブルやサブクエリの中で読むビューの列は、表の列の名前だけで判定する（名前を変えた boolean 列は見つけない）。式の出力列が PostgreSQL で boolean になるもの（`a > 0 AS positive`、boolean 列だけの `CASE` など）を数として使うビューは、型が分からないので出力し、PostgreSQL が拒否する。整数列をそのまま出す列も登録しないので、同じビューの boolean 列との比較（`z.active = z.a`）は「PostgreSQL may refuse it」の警告だけで出力し、PostgreSQL が拒否する。
 - PostgreSQL が受け付けるのに拒否する形（表の boolean 列と同じ）: 相手が boolean でも、`IN` / `BETWEEN` の左の boolean 列（`active in (true,false)`、`active not in (select t.ok ...)`、`active between false and true`）と、`COALESCE` / `IFNULL` / `NULLIF` の引数の boolean 列は拒否する。
 - 統合テストは `TestPostgresViewThroughView`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883）。
+
+**B-277 の結果（2026-12-24）**: boolean にならない列が、そのまま条件の位置にあるビューを出力しないようにした（`postgresview_condition.go`）。
+
+- MySQL の `SHOW CREATE VIEW`（`n INT`）: `IF` / `CASE` の条件は、どの版も列のまま出力する。`WHERE` / `AND` / `ON` / `NOT` は、MySQL 5.5 / 5.6 / 5.7 が列のまま（`not(n)` も）、MySQL 8.0 / 8.4 と MariaDB 10.11 / 11.4 が `<> 0`（`NOT` は `= 0`）を足す。（`CASE` は MySQL 8.4 と MariaDB 11.4、ほかの版は `IF` で確かめた。）PostgreSQL 17 は、整数を条件にすると `42804` で拒否する。
+- 調べる位置: `IF` の第 1 引数、`CASE WHEN`（単純な `CASE x WHEN v` の `x` と `v` は対象外）、`WHERE`、`HAVING`、`ON`、`AND` / `OR` の項（`SELECT` 句の中も）、`NOT`。括弧で包んだ列も同じ。`BETWEEN` の `AND` は条件の `AND` ではない（MariaDB 11.4 は `BETWEEN` の下限の `CASE` を括弧なしで出力するので、`CASE ... END` は飛ばして判定する）。`HAVING` と `OR` の `<> 0` は、MySQL 8.4 と MariaDB 11.4 で確かめた。`XOR` は、前から変換の対象外で出力しない。
+- 列の型は、B-220 の部品で解決する。boolean になる列は今のまま出力し、boolean にならない列は出力しない。解決できない列（派生テーブル、サブクエリの中、boolean 列を素通ししないビューの列、括弧で囲まれた `UNION` の枝）は、「PostgreSQL may refuse it」の警告を付けて出力する。
+- 却下: `<> 0` を足して出力する（条件の範囲の書き換えを誤ると、結果の違うビューになる）。`IF` / `CASE` だけを直す（MySQL 5.x の他の位置の見逃しが残る）。
+- 調べないもの: 式やリテラルを条件にする形（`n + 1`、`coalesce(...)`、`where 1`）。
+- 統合テストは `TestPostgresViewCondition`。`IF` / `CASE` の形で、復元と、生のビューを PostgreSQL が拒否することを確かめる。
 
 ### 21.7 B-217 〜 B-220 への反映
 
