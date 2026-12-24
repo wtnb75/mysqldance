@@ -202,3 +202,70 @@ func TestPostgresIndexValueSize(t *testing.T) {
 		}
 	}
 }
+
+// A non-unique prefix index whose whole columns always fit a btree row is a
+// btree over the whole columns. Otherwise it is converted as before.
+func TestPostgresPrefixWholeColumnIndex(t *testing.T) {
+	name := textCol("name", "varchar(100)", "utf8mb4")
+	id := source.ColumnDef{Name: "id", Type: "int", DataType: "int"}
+	part := func(col string) source.IndexPart { return source.IndexPart{Column: col} }
+	desc := func(p source.IndexPart) source.IndexPart { p.Desc = true; return p }
+	one := func(typ, charset string) []source.ColumnDef { return []source.ColumnDef{textCol("v", typ, charset)} }
+	v := []source.IndexPart{prefixPart("v", 10)}
+	const (
+		btree = `CREATE INDEX "t__k" ON "t" ("v");`
+		hash  = `CREATE INDEX "t__k" ON "t" USING hash ("v");`
+		whole = "btree on the whole"
+	)
+
+	for _, tc := range []struct {
+		name       string
+		unique     bool
+		cols       []source.ColumnDef
+		parts      []source.IndexPart
+		want, warn string
+	}{
+		{name: "short varchar", cols: []source.ColumnDef{name}, parts: []source.IndexPart{prefixPart("name", 10)},
+			want: `CREATE INDEX "t__k" ON "t" ("name");`, warn: whole},
+		{name: "descending", cols: []source.ColumnDef{name}, parts: []source.IndexPart{desc(prefixPart("name", 10))},
+			want: `CREATE INDEX "t__k" ON "t" ("name" DESC);`, warn: whole},
+		{name: "ascii at the limit", cols: one("varchar(2692)", "ascii"), parts: v, want: btree, warn: whole},
+		{name: "ascii over the limit", cols: one("varchar(2693)", "ascii"), parts: v, want: hash, warn: "hash index"},
+		{name: "utf8mb4 at the limit", cols: one("varchar(673)", "utf8mb4"), parts: v, want: btree, warn: whole},
+		{name: "utf8mb4 over the limit", cols: one("varchar(674)", "utf8mb4"), parts: v, want: hash, warn: "hash index"},
+		{name: "varbinary at the limit", cols: one("varbinary(2692)", ""), parts: v, want: btree, warn: whole},
+		{name: "varbinary over the limit", cols: one("varbinary(2693)", ""), parts: v, want: hash, warn: "hash index"},
+		{name: "text", cols: one("text", "ascii"), parts: v, want: hash, warn: "hash index"},
+		{name: "tinytext", cols: one("tinytext", "ascii"), parts: v, want: hash, warn: "hash index"},
+		{name: "tinyblob", cols: one("tinyblob", ""), parts: v, want: hash, warn: "hash index"},
+
+		{name: "several columns", cols: []source.ColumnDef{name, textCol("v", "char(20)", "utf8mb4"), id},
+			parts: []source.IndexPart{prefixPart("name", 10), desc(prefixPart("v", 5)), part("id")},
+			want:  `CREATE INDEX "t__k" ON "t" ("name", "v" DESC, "id");`, warn: whole},
+		{name: "nullable at the limit", cols: []source.ColumnDef{textCol("v", "varchar(2684)", "ascii"), nullableCol(id)},
+			parts: []source.IndexPart{prefixPart("v", 10), part("id")},
+			want:  `CREATE INDEX "t__k" ON "t" ("v", "id");`, warn: whole},
+		{name: "nullable over the limit", cols: []source.ColumnDef{textCol("v", "varchar(2685)", "ascii"), nullableCol(id)},
+			parts: []source.IndexPart{prefixPart("v", 10), part("id")},
+			want:  `CREATE INDEX "t__k" ON "t" (left("v", 10), "id");`, warn: "left"},
+		{name: "only the prefixes fit", cols: []source.ColumnDef{name, textCol("v", "text", "ascii")},
+			parts: []source.IndexPart{prefixPart("name", 10), prefixPart("v", 10)},
+			want:  `CREATE INDEX "t__k" ON "t" (left("name", 10), left("v", 10));`, warn: "left"},
+
+		{name: "unique", unique: true, cols: []source.ColumnDef{name}, parts: []source.IndexPart{prefixPart("name", 10)},
+			want: `CREATE UNIQUE INDEX "t__k" ON "t" (left("name", 10));`, warn: "left"},
+		{name: "unique several columns", unique: true, cols: []source.ColumnDef{name, id},
+			parts: []source.IndexPart{prefixPart("name", 10), part("id")},
+			want:  `CREATE UNIQUE INDEX "t__k" ON "t" (left("name", 10), "id");`, warn: "left"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warns := writeSchemaText(t, prefixSchema(tc.unique, tc.cols, tc.parts...))
+			if !strings.Contains(got, tc.want+"\n") {
+				t.Errorf("no %q in:\n%s", tc.want, got)
+			}
+			if !containsAny(warns, "index `k` covers a column prefix") || !containsAny(warns, tc.warn) {
+				t.Errorf("warnings = %q, want one with %q", warns, tc.warn)
+			}
+		})
+	}
+}

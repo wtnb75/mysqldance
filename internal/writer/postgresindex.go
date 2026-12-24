@@ -2,6 +2,7 @@ package writer
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,31 +27,56 @@ type pgPrefixIndex struct {
 }
 
 // postgresPrefixIndex converts a secondary index that has a prefix key part. A
-// btree over the whole column would stop the restore on a long value, so a
-// single non-unique column becomes a hash index, and any other index one over
-// expressions of the prefixes, if its rows are certain to fit. The error says
-// why the index cannot be output. cols holds every column of ix by name.
+// btree over a whole column would stop the restore on a long value, so a
+// non-unique index keeps the whole columns only if their rows are certain to
+// fit. Otherwise a single non-unique column becomes a hash index, and any other
+// index one over expressions of the prefixes, if its rows are certain to fit.
+// The error says why the index cannot be output. cols holds every column of ix
+// by name.
 func postgresPrefixIndex(ix source.IndexDef, cols map[string]source.ColumnDef) (pgPrefixIndex, error) {
-	if len(ix.Parts) == 1 && !ix.Unique {
-		// A hash index has no size limit, and no order either.
-		return pgPrefixIndex{
-			using:  "USING hash ",
-			keys:   pgQuote(ix.Parts[0].Column),
-			became: "it is a hash index on the whole column, which serves equality but not ranges or ORDER BY (CockroachDB rejects it)",
-		}, nil
+	if !ix.Unique {
+		// Cloned: the parts are shared with the table definition.
+		whole := slices.Clone(ix.Parts)
+		for i := range whole {
+			whole[i].Prefix = false
+		}
+		// An error only means that the whole columns cannot be indexed; the
+		// conversions below apply then.
+		if list, err := pgBtreeKeys(whole, cols); err == nil {
+			return pgPrefixIndex{keys: list, became: "it is a btree on the whole of " + list + ", whose values always fit"}, nil
+		}
+		if len(ix.Parts) == 1 {
+			// A hash index has no size limit, and no order either.
+			return pgPrefixIndex{
+				using:  "USING hash ",
+				keys:   pgQuote(ix.Parts[0].Column),
+				became: "it is a hash index on the whole column, which serves equality but not ranges or ORDER BY (CockroachDB rejects it)",
+			}, nil
+		}
 	}
-	keys := make([]string, len(ix.Parts))
+	list, err := pgBtreeKeys(ix.Parts, cols)
+	if err != nil {
+		return pgPrefixIndex{}, err
+	}
+	return pgPrefixIndex{keys: list, became: "it is created on " + list + ", which a query on the whole of a prefixed column cannot use for that column"}, nil
+}
+
+// pgBtreeKeys returns the key list of a btree index over parts, with an
+// expression for each prefix part. The error says why the rows of that index are
+// not certain to fit.
+func pgBtreeKeys(parts []source.IndexPart, cols map[string]source.ColumnDef) (string, error) {
+	keys := make([]string, len(parts))
 	sum, smallestNullable := 0, 0
-	for i, p := range ix.Parts {
+	for i, p := range parts {
 		c := cols[p.Column]
 		typ, _, err := pgColumnType(c)
 		if err != nil {
-			return pgPrefixIndex{}, err
+			return "", err
 		}
 		keys[i] = pgQuote(p.Column)
 		size, bounded := pgIndexValueSize(c, typ, p)
 		if !bounded {
-			return pgPrefixIndex{}, fmt.Errorf("column %s has no size limit", sqlvalue.QuoteIdent(p.Column))
+			return "", fmt.Errorf("column %s has no size limit", sqlvalue.QuoteIdent(p.Column))
 		}
 		if p.Prefix {
 			if typ == "bytea" {
@@ -69,10 +95,9 @@ func postgresPrefixIndex(ix source.IndexDef, cols map[string]source.ColumnDef) (
 	}
 	if pgIndexHeader+sum > pgMaxIndexRow ||
 		smallestNullable > 0 && pgIndexHeaderOfNull+sum-smallestNullable > pgMaxIndexRow {
-		return pgPrefixIndex{}, fmt.Errorf("its key can be longer than PostgreSQL's btree takes")
+		return "", fmt.Errorf("its key can be longer than PostgreSQL's btree takes")
 	}
-	list := strings.Join(keys, ", ")
-	return pgPrefixIndex{keys: list, became: "it is created on " + list + ", which a query on the whole of a prefixed column cannot use for that column"}, nil
+	return strings.Join(keys, ", "), nil
 }
 
 // pgIndexValueSize returns the most bytes the key part p of column c (of the

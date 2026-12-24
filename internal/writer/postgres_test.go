@@ -64,7 +64,7 @@ const wantPostgresDDL = wantSettings +
 	"  \"note\" varchar(100),\n" +
 	"  CONSTRAINT \"child__PRIMARY\" PRIMARY KEY (\"id\")\n" +
 	");\n" +
-	"CREATE INDEX \"child__idx_note\" ON \"child\" (left(\"note\", 10), \"created\" DESC);\n" +
+	"CREATE INDEX \"child__idx_note\" ON \"child\" (\"note\", \"created\" DESC);\n" +
 	"CREATE TABLE \"parent\" (\n" +
 	"  \"id\" numeric(20,0) NOT NULL,\n" +
 	"  \"code\" varchar(10) NOT NULL,\n" +
