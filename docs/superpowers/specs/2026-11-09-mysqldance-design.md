@@ -1953,6 +1953,117 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - **ライセンス**: gitleaks は MIT。`THIRD_PARTY_LICENSES` に、取得するファイルと同じ版のライセンス全文を置き、GoReleaser のアーカイブとコンテナ（`/licenses/mysqldance/`）に含める。版を上げるときは、そのタグの `LICENSE` に差し替える。
 - **確認していないこと**: 標準ルールの正規表現を RE2 で当てた結果が gitleaks 本体と同じになるか（20.4 と同じ）。
 
+### 20.8 betterleaks の既定設定に対応する案（B-230 の調査）
+
+**結論**: 推奨は **(a) Expr の評価器（`github.com/expr-lang/expr`）を依存に足し、`internal/scan` の中で `filter` を評価する**。ビルドタグつきで取り込み、`tokenRatio` は実装しない（常に偽）。実装は B-293 に積む。この調査ではコードを変えていない。
+
+**対象**: betterleaks `v2.0.3`（commit `bc75d2b1c15aa90276023ec7fd4c61ef5853af76`、2026-12-16）の `config/betterleaks.toml`。905,360 バイト、SHA-256 `6c675adc3afd513c5a2b613d3ad6a20784a823809a2c0bc750d2c05d03c3d6de`。`config.Default()` が読む 506 ルールを数えた: `filter` 458、`validate` 283、`analyze` 86、`revoke` 14、`components` 45、`valueGroup` 4、`skipReport` 52、`path` 7（うち `regex` なしは `pkcs12-file` の 1）、`specificity` 5、最上位の `filter` と `prefilter`。
+
+#### 20.8.1 キーの意味（`v2.0.3` のソースで確かめた）
+
+| キー | 意味 | `internal/scan` との違い |
+| --- | --- | --- |
+| `prefilter`（最上位） | 入力（ファイル）を、中身を読む前に**捨てる**式（真で捨てる）。`scan.Scanner` は使わず、入力を作る側（`sources`）が適用する | 対応するものが無い。中身は `attributes["path"]` のファイル名の一覧 1 つだけ |
+| `filter`（最上位、ルール） | 正規表現の一致ごとに評価し、**真ならその検出を捨てる**。最上位、ルールの順。評価が失敗したら警告して検出を**残す** | 許可リストと同じ向き（捨てる条件） |
+| `components` | 別のルールの一致を、`within`（行・桁の窓。省略は入力全体）の中で組にする。`optional` でない部品が 1 つも見つからなければ、**本体の検出を捨てる**。45 ルール、参照 52（`optional` 9、必須を持つルール 36）。参照される 51 ルールは `skipReport`（単独では報告しない）。組にした検出と同じ値の単独の検出は落ちる | 無い |
+| `confidence` | `low`・`medium`・`high`（`high` 417、`medium` 86、`low` 3）。既定の最小値は未設定で、**何も捨てない**。`filter` の `setConfidence` が書き換える（3 ルール: `generic-api-key`、`generic-password`、`generic-credential-uri`） | 無い。捨てないので、読み捨てても検出は変わらない |
+| `valueGroup` | 秘密の値にする捕捉グループ（1 始まり）。0 は最初の空でないグループ、無ければ一致の全体。指定したグループが加わらなければ値は空（4 ルール） | `secretGroup` に当たる。ただし本ツールは、空なら一致の全体にする（20.2。検出が増える向き） |
+| `specificity` | 位置が重なり、相手の値がこちらの値を含むとき、**値の高いルールが低いルールの検出を消す**。`generic-api-key` -100、`generic-password` -80、`generic-credential-uri` -70、`gitlab-incoming-mail-address-token` -50、`monday-api-token.1` 10、他は 0 | 無い |
+
+`filter` で使う関数は、`entropy`（450 ルール）、`tokenRatio`（124）、`matchesAny`（25）、`findMatch`・`setConfidence`・`containsAny`（各 3）、`startsWithAny`（1）と、Expr の組み込み（`len`、`split`、`max`、`min`、`replace`、`fromBase64`、`join`、`lower`、`repeat`、`map`）。変数は、`finding["secret"]`（456）、`finding["match"]`（8）、`attributes["path"]`（6）、`finding["fragment_raw"]`・`finding["match_start_idx"]`（各 5）、`finding["match_end_idx"]`（4）、`finding["match_line_start_idx"]`（2）、`finding["match_line_end_idx"]`・`finding["line"]`（各 1）。
+
+**`filter` の式の種類**（互いに重ならない。合計 458。「許可リストへ」は、式を `||` で分けた各項が、`regexes`・`stopwords`・`paths`・ルールの `entropy` で書けるか）:
+
+| 式の形 | 件数 | 許可リストへ |
+| --- | ---: | --- |
+| `entropy(secret) < N` か `<= N` だけ | 305 | `entropy`（`<` は閾値ちょうどが違う。非 ASCII の値は下の注） |
+| `entropy(…) < N \|\| tokenRatio(secret) >= N` | 122 | `entropy` だけ。`tokenRatio` は書けない |
+| `entropy(…) \|\| matchesAny(secret, …)` | 11 | `entropy` と `regexes` |
+| `!matchesAny(secret, …) \|\| entropy(…)` | 5 | `entropy` だけ。否定は書けない |
+| `entropy(…) \|\| matchesAny(path, …)` | 2 | `entropy` と `paths`（ファイル向けなので捨てる。20.2） |
+| `containsAny(secret, …)` だけ | 1 | `stopwords` |
+| `matchesAny(match, …) \|\| matchesAny(secret, …)` | 1 | `regexTarget` の違う `regexes` 2 つ |
+| `lower(secret) endsWith …` | 1 | そのままは書けない（正規表現への書き換えなら可） |
+| `let` を使う複合の式（`generic-*` の 4 つ、base64 の中身を見るものなど） | 10 | 書けない |
+
+式の `entropy` は**バイト**の出現数で計算する。`internal/scan` の `shannonEntropy` は**ルーン**の出現数をバイト長で割るので、非 ASCII の値では結果が違う。(a) の式の `entropy` はバイトの版を作り、今の関数を流用しない。
+
+最上位の `filter` は `matchesAny(secret, …) || containsAny(secret, …)`（全体の許可リストの `regexes` と `stopwords` に写せる）。最上位の `prefilter` は `matchesAny(attributes["path"], …)`（ファイル向け）。
+
+**TOML の外にある検出の性質**（式を評価しても再現しないので、(a) と (b) では別に作る）: 上の `components`・`specificity`・`valueGroup`・`skipReport`、一致の前後の改行の除去、`betterleaks:allow` / `gitleaks:allow` の印のある行の検出を捨てる既定の動作（本ツールでは入れない）、base64 などの復号（CLI の既定は深さ 5。ライブラリの既定は 0。`internal/scan` には無い）。`scan/assignment_guard.go`・`context_guard.go` は、正規表現を当てる前の絞り込みで、検出の条件ではないと読んだ（突き合わせてはいない）。
+
+#### 20.8.2 `path` が DB で意味すること
+
+- ルールの `path`（7）は全てファイル名（`\.ya?ml$` など）で、`DB.TABLE.COLUMN` に当てると発火しない。テストの入力で、ファイル名を `shop.users.note` に変えると、この 7 ルールだけが正例を失った。20.7 と同じく、`path` は捨てて全ての列に当て、`path` だけの `pkcs12-file` は取り込まない。
+- `filter` の `attributes["path"]`（6 ルール）もファイル向け。`DB.TABLE.COLUMN` を渡すと、`\.(?:bb|inc)$`（`inc` という列）や、ソースコードの拡張子の一覧（`c`、`go`、`r`、`h` という列）に当たり、検出を捨てる側に働きうる（B-206 と同じ問題）。**式には `path` を渡さない**（`attributes` は空）。利用者の許可リストの `paths` は、今まで通り本ツールの側で当てる。
+- `prefilter` は取り込まない。
+
+#### 20.8.3 `validate` / `analyze` / `revoke` の扱い
+
+- **案**: 取り込む betterleaks の既定ファイルに限り、この 3 つのキーを読んで捨てる。評価しないので、秘密は外へ出ない。
+- **利用者のファイルでは今まで通りエラー**にする。本ツールの `validate` は検査の名前（`luhn`、`my_number`、20.5）で、betterleaks の `validate`（Expr の式）と同じ名前で別のものになる。Expr の式は「unknown validate」のエラーになる。
+- **検出が弱くならない根拠**: `scan` はこの 3 つを読まない（`scan/` で参照するのはテストだけで、コンパイルするのは `filter` だけ。`validate` は検出の後に別の `analyze.Analyzer` が実行し、`revoke` は `revoke` コマンドだけ）。ルールのテストの入力 2507 件で、3 つを消した設定と元の設定の検出（ルール、値、行、桁）は一致した（違い 0）。
+- `components` は検出を変える。無視すると、同じ入力で検出が 54 件増え、8 件（`generic-api-key`）が減り、負例への誤検出が 0 から 9 になった（この比較はルールの `path` を残した状態。下の表は `path` を捨てた状態で 5 から 14）。読み捨てるキーにはできない。
+
+#### 20.8.4 3 案の比較
+
+**大きさ**（実測。`go1.26.0`、`CGO_ENABLED=0`、`-tags=gitleaks_default -ldflags="-s -w"`、呼び出しを実際に足した写しでビルド。バイト）:
+
+| 構成 | linux/arm64 | linux/amd64 | arm64 の gzip -9 |
+| --- | ---: | ---: | ---: |
+| 今 | 8,716,450 | 9,658,530 | 3,483,134 |
+| + `expr` | 10,682,530（+1.97 MB） | 11,714,722（+2.06 MB） | 4,130,716 |
+| + betterleaks の `config` と `scan` | 15,073,442（+6.36 MB） | 16,191,650（+6.53 MB） | 6,087,766 |
+
+(a) の実測は評価器だけで、設定ファイル（約 0.9 MB）を `go:embed` する分が足される。
+
+| 観点 | (a) Expr を自前で評価 | (b) 許可リストへ写す | (c) betterleaks をライブラリに |
+| --- | --- | --- | --- |
+| 依存 | `expr`（MIT）1 つ。`go.mod` の他の版は変わらない | 増えない | `config` と `scan` が `expr`・`go-toml`・`regexp2`・`ahocorasick`・`go-version`（**MPL-2.0**）を持ち込み、`x/crypto` を v0.31.0→v0.58.0、`x/text` を v0.21.0→v0.43.0 に上げる。今は無い `net/http` がリンクされる |
+| Go の版 | `go 1.26.0` のまま | 同じ | `go 1.26.0` のまま |
+| 決定性 | 関数は本ツールが選ぶ。Expr の組み込みの `now()` などは無効にする | 今のまま | 既定の式は時刻・環境を使わない（使う関数は上の一覧）。利用者の式は `now()` を使える。1 つの入力を 1 回の走査にすれば順序は同じ（3 回）。多数の入力を 16 並列の 1 回の走査にすると、集合は同じで順序は毎回違う（10 回） |
+| 取りこぼし | `components`・`specificity` などを作り、本体との突き合わせが要る | 正例は失わないが、誤検出が多い（下） | 無い（本体そのもの） |
+| `internal/scan` の性質 | 保てる（値を返さない、バイト位置、利用者の許可リストと `paths`、順序） | 保てる | 値を含む構造体が返るので落とす層が要る。秘密の値のバイト位置が直接は取れない（`WithRedaction` の `ValueOffset` を使っても、1556 件のうち 8 件は未設定、3 件はこの計算では値と一致しなかった。原因は調べていない）。利用者のルール（TOML の形式、`paths`、`AND`、`validate`）は別のエンジンになる |
+
+**検出への影響**（`rules/` のルールのテストの入力 2507 件。正例 1292、負例 1022。`path` を捨て、betterleaks のエンジンで設定を書き換えて測った。本ツールのエンジンでの測定ではない）:
+
+| 設定 | 検出 | 正例 | 負例への誤検出 |
+| --- | ---: | ---: | ---: |
+| 元のまま | 1586 | 1281 | 5 |
+| `tokenRatio` の条件を常に偽に | 1609 | 1281 | 8 |
+| `components` を無視 | 1632 | 1281 | 14 |
+| `specificity` を無視 | 2350 | 1289 | 5 |
+| `filter` を許可リストに写せる項だけに | 1802 | 1281 | 166 |
+| 上に加えて `components`・`specificity` も無視 | 2645 | 1289 | 182 |
+
+「写せる項だけ」は、`let` を使う式を丸ごと捨てた値で、手で書き換えれば減る余地がある。
+
+**推奨の理由（(a)）**:
+
+- (b) は依存が増えないが、負例への誤検出が 5 から 166 になる。漏れを探す道具として、報告が読めなくなる。
+- (c) は本体と同じ検出になるが、バイナリが約 7 割大きくなり、`net/http` と MPL-2.0 の依存が入り、2 つのエンジン（利用者のルールは今のまま）を持つことになる。秘密の値の位置も取れない場合がある。
+- (a) は増えるのが約 2 MB と依存 1 つで、値を返さない・位置・`paths`・順序の性質を 1 つのエンジンで保てる。`tokenRatio` は、実装すると `cl100k_base` の表（圧縮で 775,417 バイト）と、入力を分ける正規表現の依存（`regexp2`）が要るが、常に偽でも検出が 23 件（1.5%）増えるだけで、見逃しは増えない。
+- (a) の弱点は、`components`・`specificity`・`skipReport`・`valueGroup` を本ツールで作り、版を上げるたびに本体との違いを確かめること。ルールのテストの入力で突き合わせる。知らない関数は Expr のコンパイルのエラーになるので、黙って弱くはならない。知らないキーもエラーにする（20.1）。
+
+#### 20.8.5 通信しないことの確認（(c)）
+
+`config` と `scan`（型のための `sources`、`report`）だけを import した小さなプログラム（リポジトリには入れない）を静的にビルドし、`docker run --network none`（インターフェースは `lo` だけ）で動かした。`config.Default()`、`scan.New`、2507 件の走査が終わり、`validate` を持つルールの検出は 701 件、`Analysis`（検証の結果）は全て空だった。同じ条件の `wget http://1.1.1.1` は `Network unreachable` で失敗した。
+
+ただし、`scan` は式の実行環境のパッケージを通じて `net/http` をリンクする（式が使う `filter` 用の実行環境は HTTP クライアントを持たない）。接続を試みて失敗を握りつぶしていないことは、システムコールの追跡では確かめていない。(a) はこの依存を持たない。
+
+#### 20.8.6 ファイルの取得、版の固定、ライセンス
+
+- (a) は、gitleaks と同じ形（20.7）にする。ファイルはリポジトリに置かず、`scripts/fetch-betterleaks-config.sh` が `v2.0.3` のタグの `config/betterleaks.toml` を取得し、`Taskfile.yml` に固定した SHA-256 を確かめる。`main` は使わない。905,360 バイトを `go:embed` するビルドタグ（例: `betterleaks_default`）を足し、設定では `[extend]` の別のキー（例: `useBetterleaks = true`）で足す。
+- betterleaks は MIT（`Copyright (c) 2026 Zachary Rice`）。`THIRD_PARTY_LICENSES` に、取得する版のライセンス全文を置く。`expr` は MIT（`Copyright (c) 2018 Anton Medvedev`）で、これも足す。
+- (c) を選ぶ場合は、設定は `config` パッケージに埋め込まれているので、版は `go.mod` / `go.sum` で固定される。持ち込む依存すべてのライセンス表示が要る（`go-version` は MPL-2.0）。
+
+#### 20.8.7 確認していないこと
+
+- (a) の実装と、本体との検出の突き合わせ。上の表は betterleaks のエンジンで設定を削って測ったもの。
+- DB のセルの実データでの検出と誤検出、走査の速さ（今のエンジンとの比較を含む）。
+- `tokenRatio` が使う `cl100k_base` の表のライセンス（実装しないので調べていない）。
+- darwin と windows の大きさ。
+
 ## 21. PostgreSQL 向けのビューの静的検査の方針（B-115）
 
 確認日: 2026-11-29。コードは変えていない。11 節の B-064（PostgreSQL 向けのビュー）の続きで、**「式の型を推論せず、形ごとに検査を足す」と決めた**ことと、その根拠の実機の結果を書く。形ごとの実装は B-217 / B-218 / B-219 / B-220。
