@@ -2171,3 +2171,24 @@
 - 却下の理由: 小文字化すると、区別するファイルシステムで別のアーカイブ（ロックも別）が一時ディレクトリを共有し、実行中の他方の一時ファイルを掃除する（B-161 の確定した仕様「掃除の対象をそのアーカイブのものだけにする」に反する）。残るのは同じ綴りの次の実行まで消えないことだけで、出力は壊れない。README の「Failure handling」に、綴りが同じ実行が消すと書いた。
 - 初出: B-161
 - 再出: 0
+
+## R-B283-1 左辺の TRUE / FALSE と数の組など、boolean 列を含まない組を判定しない
+- 対象: internal/writer/postgresview_mixed.go の judge / judgePairs
+- 指摘: `true in (flag, 1)` や `true between flag and 1` は、PostgreSQL が `true = 1` を拒否するが、警告なしで出力する。
+- 却下の理由: B-283 の決定は「boolean 列と、数のリテラルか boolean でない列の組」を 1 組ずつ判定し、型は推論しない。`(true, 1)` は boolean 列を含まない。残る穴として設計書 21.6 と `README.md` に書いた。
+- 初出: B-283
+- 再出: 0
+
+## R-B283-2 サブクエリ・派生テーブルの中の組と、サブクエリが出す列・行・`case null` は判定しない
+- 対象: internal/writer/postgresview_mixed.go の inElements / predicateLeft / caseOperands
+- 指摘: サブクエリの中の `a in (flag, 2)`、`a in (select flag from t)`、`(a, flag) in ((1, 1))`、`case null when flag` は、PostgreSQL が拒否するが警告なしで出力する。
+- 却下の理由: 混在は表が解決できる boolean 列だけで判定する（B-218。設計書 21.6）。サブクエリの中の列は解決しない（B-220）。B-283 の決定は型を推論しない。残る穴として設計書 21.6 と `README.md` に書いた。
+- 初出: B-283
+- 再出: 0
+
+## R-B283-3 CHECK 制約には、単純な CASE / IN / BETWEEN の組の判定がない
+- 対象: internal/writer/sqlitecheck.go の convertCheck
+- 指摘: `CHECK (a in (flag, 2))` などは警告なしで出力され、PostgreSQL への復元が止まる。
+- 却下の理由: B-283 はビュー向けの項目で、変更の前から出力していた。`README.md` の CHECK 制約の節に書いた。
+- 初出: B-283
+- 再出: 0

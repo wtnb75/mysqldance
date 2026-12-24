@@ -1971,6 +1971,8 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | `HAVING` の、`GROUP BY` に無い列（h1） | 追加なし | `SELECT` 句にも同じ列があり、`SELECT` 句の検査が拒否する。`SELECT` 句に無い列は MySQL が受け付けない（21.2） | 14〜18 | — |
 | `CASE` の枝、`UNION` の同じ位置、列同士の比較で、片方が boolean 列と解決でき、もう片方が数のリテラルか boolean でない列 | 拒否 | 14〜18 が拒否する | 14〜18 | B-218 |
 | 同じで、もう片方が関数や式（型が分からない） | 出力して注意 | 推論しない | — | B-218 |
+| 単純な `CASE` の左辺と各 `WHEN` の値、`IN` の左辺と各要素、`BETWEEN` の左辺と各境界（`NOT` つきも）の 1 組が、boolean 列と、数のリテラルか boolean でない列 | 拒否 | 14〜18 が拒否する（`42883`） | 14〜18 | B-283 |
+| 同じ組で、もう片方が関数や式（型が分からない） | 出力して注意 | 推論しない | — | B-283 |
 | boolean にならない列が、そのまま条件の位置にある（`IF` の第 1 引数、`CASE WHEN`、`WHERE`、`HAVING`、`ON`、`AND` / `OR`、`NOT`） | 拒否 | PostgreSQL は条件に boolean を要求する（`42804`） | 17（統合テストは 14〜18） | B-277 |
 | 同じ位置の、型を解決できない列（派生テーブル、サブクエリの中など） | 出力して注意 | 推論しない | — | B-277 |
 | boolean 列をそのまま出すビューの列（`v_flag.active`）を、boolean 列と同じに扱う | 拒否 | ビューの出力列が表の boolean 列の別名なら、その列は boolean（MySQL の出力にある）。ビューの出力列が式なら型が分からないので、出力 | 14〜18 | B-280 |
@@ -2033,7 +2035,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - boolean 列は、表が解決できるものだけを数える。相手が数のリテラル（符号・括弧つきを含む）か、解決できた boolean でない列なら拒否する。相手が `NULL` / `TRUE` / `FALSE` なら何もしない。それ以外（式、関数、サブクエリ、文字列、解決できない列）は出力して、「PostgreSQL may refuse it」の警告を出す。
 - `IF()` は `CASE` になるので、2 番目と 3 番目の引数を枝として調べる。
 - `UNION` は一番外側の枝だけを比べる。派生テーブルやサブクエリの中の `UNION` は調べない。括弧で囲まれた枝も、括弧を外して同じように比べる（B-282）。
-- 調べないもの: 別のビューを通して読む boolean 列（B-280 で調べるようにした）、条件に使う整数列（B-277 で調べるようにした）、単純な `CASE` の比較（`case t.flag when 1`）、入れ子の `CASE` の結果の型（`then (case ... then t.flag end) else 1` のように、boolean 列が内側だけにある形）。
+- 調べないもの: 別のビューを通して読む boolean 列（B-280 で調べるようにした）、条件に使う整数列（B-277 で調べるようにした）、単純な `CASE` の比較（`case t.flag when 1`。B-283 で調べるようにした）、入れ子の `CASE` の結果の型（`then (case ... then t.flag end) else 1` のように、boolean 列が内側だけにある形）。
 - 統合テストは `TestPostgresViewMixedBoolean`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（`CASE` / `UNION` は SQLSTATE 42804、比較は 42883）。
 
 **B-280 の結果（2026-12-23）**: 別のビューを通して読む boolean 列（v1、v2、v4、v5）を、表の boolean 列と同じに検査するようにした。
@@ -2054,6 +2056,16 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - 却下: `<> 0` を足して出力する（条件の範囲の書き換えを誤ると、結果の違うビューになる）。`IF` / `CASE` だけを直す（MySQL 5.x の他の位置の見逃しが残る）。
 - 調べないもの: 式やリテラルを条件にする形（`n + 1`、`coalesce(...)`、`where 1`）。
 - 統合テストは `TestPostgresViewCondition`。`IF` / `CASE` の形で、復元と、生のビューを PostgreSQL が拒否することを確かめる。
+
+**B-283 の結果（2026-12-24）**: 単純な `CASE`、`IN`、`BETWEEN`（`NOT IN` / `NOT BETWEEN` も）の、boolean 列と整数の混在を `postgresview_mixed.go` で調べるようにした。
+
+- 左辺と、各 `WHEN` の値・各要素・各境界を、1 組ずつ B-218 の規則で判定する。まとめて判定しない（`null in (flag, 1)` まで拒否しないため）。`IN` のサブクエリは、型の分からない 1 つの値とする。
+- `IN` / `BETWEEN` の左辺が boolean 列の形は、今までと同じに `checkBool` が先に拒否する（緩めるのは B-289）。
+- 残る穴（PostgreSQL 17 が `42883` で拒否するが、出力する）: boolean 列を含まない組の型の不一致（左辺の `TRUE` と数の `true in (flag, 1)`、`true between flag and 1`）、サブクエリや派生テーブルの中の組（列の表が解決できないので、`a in (flag, 2)` を警告なしで出力する）、行の比較（`(a, flag) in ((1, 1))`）、`case null when flag`（`NULL` の左辺を `text` にする）、サブクエリが出す列との不一致（`a in (select t.flag from t)`。サブクエリは型の分からない値で、相手が boolean 列でなければ警告もしない）。
+- CHECK 制約はこの組の判定を通らない（`CHECK (a IN (flag, 2))` は出力して PostgreSQL が拒否する）。
+- MariaDB と MySQL 5.5 / 5.6 は `TRUE` / `FALSE` を `1` / `0` で保存する（MySQL 5.6.51 の `SHOW CREATE VIEW` で確かめた。5.5 は `TestPostgresViewColumnScope` の前提）。`case flag when true` と `true in (flag, false)` は、数との比較になって出力しない（PostgreSQL も拒否する形）。`(a > 15) between flag and true` は `... and 1` になり、左辺の式と `1` の組に boolean 列がない（上の残る穴）ので、復元が止まる。
+- CockroachDB v26.4.0 は `null in (flag, 1)` を拒否する（リスト全体を 1 つの型にする）。PostgreSQL 14〜18 は受け付けるので、出力する。統合テストは、このビューを CockroachDB では作らない。
+- 統合テストは `TestPostgresViewMixedBoolean` の `s1`〜`s3`、`i1`〜`i3`、`b1`〜`b4`、`o1`〜`o4`、`q1`〜`q3`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（SQLSTATE 42883）。
 
 ### 21.7 B-217 〜 B-220 への反映
 
