@@ -8,14 +8,16 @@ import (
 	"strings"
 	"testing"
 
+	"mysqldance/internal/finding"
 	"mysqldance/internal/naming"
 	"mysqldance/internal/source"
 )
 
 // MariaDB returns NULL for a HEX larger than max_allowed_packet (B-278). A value
 // over half of it with a code cp932 does not assign stops a --target mysql dump
-// instead of being written as "?", and check counts it. MySQL returns the HEX, so
-// there is nothing to stop there.
+// instead of being written as "?", and check reports it as an error. On MySQL 5.5
+// to 8.4 the HEX was seen not to be NULL inside the server, so the test is for
+// MariaDB only; how MySQL returns it to the client is not tested.
 func TestHexOverMaxAllowedPacketOnAServer(t *testing.T) {
 	e := newEnv(t)
 	var version string
@@ -71,7 +73,8 @@ func TestHexOverMaxAllowedPacketOnAServer(t *testing.T) {
 		for _, f := range fs {
 			if f.ID == "C17" {
 				found++
-				if f.Object != db+".t.v" || !strings.Contains(f.Message, "1 value(s)") {
+				if f.Object != db+".t.v" || f.Severity != finding.Error ||
+					!strings.Contains(f.Message, "1 value(s)") || !strings.Contains(f.Message, "stops on 1 of them") {
 					t.Errorf("%+v", f)
 				}
 			}
@@ -84,6 +87,9 @@ func TestHexOverMaxAllowedPacketOnAServer(t *testing.T) {
 	t.Run("a large value that makes the trip is written as before", func(t *testing.T) {
 		db := uniqueName(t)
 		e.createDB(t, db)
+		// Over two thirds of max_allowed_packet, so the utf8mb4 form that the
+		// round trip is judged by is larger than it (1.2 times).
+		n := strconv.Itoa(maxPacket * 8 / 10)
 		e.exec(t,
 			"CREATE TABLE t (id INT PRIMARY KEY, v LONGTEXT CHARACTER SET cp932)",
 			// Hiragana A: 2 bytes in cp932, 3 in utf8mb4.

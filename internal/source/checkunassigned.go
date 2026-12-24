@@ -19,10 +19,20 @@ func unassignedColumn(c columnRow) sqlvalue.Column {
 // condition is the item of the dump itself (lossCheckSelect), so that the two
 // cannot differ: it also holds where the conversion gives NULL, which a negated
 // comparison would not count. A table without rows gives 0, not NULL.
-func (s *Snapshot) unassignedQuery(table string, cols []columnRow) string {
+//
+// With overHex, a second count of each column follows, in the same order: the
+// values among them whose HEX the server does not give, on which the dump of
+// --target mysql stops (B-278).
+func (s *Snapshot) unassignedQuery(table string, cols []columnRow, overHex bool) string {
 	parts := make([]string, len(cols))
 	for i, c := range cols {
 		parts[i] = "COALESCE(SUM(" + lossCheckSelect(unassignedColumn(c)) + "), 0)"
+	}
+	if overHex {
+		for _, c := range cols {
+			col := unassignedColumn(c)
+			parts = append(parts, "COALESCE(SUM(("+lossCheckSelect(col)+") = 1 AND ("+rawCheckSelect(col)+") IS NULL), 0)")
+		}
 	}
 	return "SELECT " + strings.Join(parts, ", ") + " FROM " + s.qualified(table)
 }
@@ -40,6 +50,8 @@ func (s *Snapshot) unassignedFindings(ctx context.Context, tables []string, opt 
 	if err != nil {
 		return nil, err
 	}
+	// Only the dump of --target mysql reads the original bytes.
+	overHex := opt.Target == "" || opt.Target == TargetMySQL
 	var out []finding.Finding
 	for _, t := range tables {
 		var targets []columnRow
@@ -51,32 +63,45 @@ func (s *Snapshot) unassignedFindings(ctx context.Context, tables []string, opt 
 		if len(targets) == 0 {
 			continue
 		}
-		counts, err := s.countRow(ctx, s.unassignedQuery(t, targets), len(targets))
+		n := len(targets)
+		if overHex {
+			n *= 2
+		}
+		counts, err := s.countRow(ctx, s.unassignedQuery(t, targets, overHex), n)
 		if err != nil {
 			return nil, fmt.Errorf("table %s: %w", sqlvalue.QuoteIdent(t), err)
 		}
-		for i, n := range counts {
-			if n > 0 {
-				out = append(out, unassignedFinding(t, targets[i], n, opt))
+		for i, c := range targets {
+			if counts[i] == 0 {
+				continue
 			}
+			var noHex int64
+			if overHex {
+				noHex = counts[len(targets)+i]
+			}
+			out = append(out, unassignedFinding(t, c, counts[i], noHex, opt))
 		}
 	}
 	return out, nil
 }
 
 // unassignedFinding is the check C17 for the n values of column c of table. The
-// dump of --target mysql writes their original bytes; that of the other targets
-// stops on the first, unless --replace-unmappable is given. The Object is
-// "table.column"; the caller puts the database in front.
-func unassignedFinding(table string, c columnRow, n int64, opt InspectOptions) finding.Finding {
+// dump of --target mysql writes their original bytes, and stops if noHex of them
+// have no HEX; that of the other targets stops on the first, unless
+// --replace-unmappable is given. The Object is "table.column"; the caller puts
+// the database in front.
+func unassignedFinding(table string, c columnRow, n, noHex int64, opt InspectOptions) finding.Finding {
 	f := finding.Finding{ID: "C17", Scope: finding.Column, Object: table + "." + c.name}
 	what := fmt.Sprintf("%d value(s) of column %s have bytes that character set %s has no character for",
 		n, sqlvalue.QuoteIdent(c.name), c.charset)
 	switch {
+	case (opt.Target == "" || opt.Target == TargetMySQL) && noHex > 0:
+		f.Severity = finding.Error
+		f.Message = what + fmt.Sprintf("; a dump stops on %d of them, whose hex the server cannot return within"+
+			" max_allowed_packet (raise it on the server to more than twice the size of the value)", noHex)
 	case opt.Target == "" || opt.Target == TargetMySQL:
 		f.Severity = finding.Info
-		f.Message = what + "; a dump writes them as hex literals on its own, keeping the original bytes," +
-			" and stops on one whose hex the server cannot return within max_allowed_packet" +
+		f.Message = what + "; a dump writes them as hex literals on its own, keeping the original bytes" +
 			" (--target sqlite and postgres stop on them without --replace-unmappable)"
 	case opt.ReplaceUnmappable:
 		f.Severity = finding.Warn
