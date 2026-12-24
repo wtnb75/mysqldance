@@ -42,7 +42,6 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		// MySQL keeps the parentheses of a branch that has a LIMIT.
 		"CREATE VIEW p1 AS SELECT flag AS v FROM t UNION (SELECT a FROM u ORDER BY a LIMIT 1)",
 		"CREATE VIEW p2 AS SELECT a AS v FROM u UNION (SELECT flag FROM t ORDER BY flag LIMIT 1)",
-		"CREATE VIEW p3 AS (SELECT flag AS v FROM t ORDER BY flag LIMIT 1) UNION SELECT a FROM u",
 		"CREATE VIEW p4 AS (SELECT flag AS v FROM t ORDER BY flag LIMIT 1) UNION ALL (SELECT ok FROM t ORDER BY ok LIMIT 1)",
 		"CREATE VIEW k1 AS SELECT t.id FROM t JOIN u ON t.flag = u.flag",
 		"CREATE VIEW k2 AS SELECT id FROM t WHERE flag = ok",
@@ -77,10 +76,15 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 	if !pg.cockroach {
 		e.exec(t, "CREATE VIEW o3 AS SELECT id, NULL IN (flag, 1) AS v FROM t")
 	}
+	// MySQL 5.5 and 5.6 do not create a view whose first branch is in parentheses.
+	firstInParens := !e.isMySQLBefore57(t)
+	if firstInParens {
+		e.exec(t, "CREATE VIEW p3 AS (SELECT flag AS v FROM t ORDER BY flag LIMIT 1) UNION SELECT a FROM u")
+	}
 
 	dir := t.TempDir()
 	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
-	for _, name := range []string{"c1", "c2", "u1", "u2", "u4", "u6", "u7", "p1", "p2", "p3", "k1", "k3", "k4", "k5",
+	for _, name := range []string{"c1", "c2", "u1", "u2", "u4", "u6", "u7", "p1", "p2", "k1", "k3", "k4", "k5",
 		"s1", "s2", "s3", "i1", "i2", "i3", "b1", "b2", "b3", "b4"} {
 		if want := "view `" + name + "` is not output: the boolean column `flag`"; !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
@@ -93,7 +97,14 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 	}
 
 	// The views above must reach the converter with their parentheses.
-	for name, want := range map[string]int{"p1": 1, "p2": 1, "p3": 1, "p4": 2} {
+	parens := map[string]int{"p1": 1, "p2": 1, "p4": 2}
+	if firstInParens {
+		parens["p3"] = 1
+		if want := "view `p3` is not output: the boolean column `flag`"; !strings.Contains(log, want) {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
+	}
+	for name, want := range parens {
 		create := fmt.Sprint(cells(t, adminQuery{e}, "SHOW CREATE VIEW `"+db+"`.`"+name+"`"))
 		if got := strings.Count(create, "(select "); got != want {
 			t.Errorf("view %s: %d branches in parentheses, want %d: %s", name, got, want, create)
@@ -121,7 +132,8 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 
 	// MariaDB and MySQL 5.5 and 5.6 store TRUE and FALSE as 1 and 0, so o1 and o4 compare a boolean
 	// column with a number there, and PostgreSQL would refuse them.
-	keepsTrue := strings.Contains(fmt.Sprint(cells(t, adminQuery{e}, "SHOW CREATE VIEW `"+db+"`.o1")), " when true ")
+	// MySQL 5.7 writes TRUE, 8.0 and later true.
+	keepsTrue := strings.Contains(strings.ToLower(fmt.Sprint(cells(t, adminQuery{e}, "SHOW CREATE VIEW `"+db+"`.o1"))), " when true ")
 	if !keepsTrue {
 		for _, name := range []string{"o1", "o4"} {
 			if want := "view `" + name + "` is not output: the boolean column `flag`"; !strings.Contains(log, want) {

@@ -318,6 +318,14 @@ func lexView(s, target string) ([]viewTok, string) {
 				i = j
 				continue
 			}
+			// MariaDB and MySQL 5.5 and 5.6 store UPPER and LOWER as these
+			// synonyms. Names are quoted here, so a bare word is the function.
+			switch strings.ToLower(word) {
+			case "ucase":
+				word = "upper"
+			case "lcase":
+				word = "lower"
+			}
 			toks = append(toks, viewTok{tokWord, word})
 			i = j
 		default:
