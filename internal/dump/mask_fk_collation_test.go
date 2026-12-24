@@ -138,17 +138,17 @@ func TestMaskForeignKeyThatDoesNotStop(t *testing.T) {
 func TestMaskForeignKeyThatPassesKeepsOutput(t *testing.T) {
 	e := newEnv(t)
 	dbs := []string{uniqueName(t), uniqueName(t)}
-	var rules string
+	var rules strings.Builder
 	// A key in each database, so that the check has to change the default one.
 	for _, db := range dbs {
 		e.createDB(t, db)
 		pair(t, e, "parent", "child", "utf8mb4_general_ci", "('SECRET-A'),('SECRET-B')", "(1,'SECRET-A'),(2,'SECRET-B'),(3,NULL)")
-		rules += fkRules("hash_keep_shape", db+".parent.code", db+".child.pcode")
+		rules.WriteString(fkRules("hash_keep_shape", db+".parent.code", db+".child.pcode"))
 	}
 	dump := func() (map[string]string, bool) {
 		t.Helper()
 		var log strings.Builder
-		files, err := fkDump(t, e, &log, dbs, rules)
+		files, err := fkDump(t, e, &log, dbs, rules.String())
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
