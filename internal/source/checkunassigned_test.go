@@ -122,8 +122,8 @@ func TestRowFindingsWithNoScanSendNoQuery(t *testing.T) {
 func TestUnassignedQueryCountsWithTheItemOfTheDump(t *testing.T) {
 	s := &Snapshot{name: "shop"}
 	cols := []columnRow{{name: "a", charset: "cp932"}, {name: "b", charset: "ujis"}}
-	want := "SELECT COALESCE(SUM(" + lossCheckSelect(unassignedColumn(cols[0])) + "), 0)," +
-		" COALESCE(SUM(" + lossCheckSelect(unassignedColumn(cols[1])) + "), 0) FROM `shop`.`t`"
+	want := "SELECT COUNT(" + lostCheckSelect(unassignedColumn(cols[0])) + ")," +
+		" COUNT(" + lostCheckSelect(unassignedColumn(cols[1])) + ") FROM `shop`.`t`"
 	if got := s.unassignedQuery("t", cols, false); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
@@ -139,11 +139,10 @@ func TestUnassignedQueryCountsTheValuesWithoutHex(t *testing.T) {
 	cols := []columnRow{{name: "a", charset: "cp932"}, {name: "b", charset: "ujis"}}
 	var parts []string
 	for _, c := range cols {
-		parts = append(parts, "COALESCE(SUM("+lossCheckSelect(unassignedColumn(c))+"), 0)")
+		parts = append(parts, "COUNT("+lostCheckSelect(unassignedColumn(c))+")")
 	}
 	for _, c := range cols {
-		col := unassignedColumn(c)
-		parts = append(parts, "COALESCE(SUM(("+lossCheckSelect(col)+") = 1 AND ("+rawCheckSelect(col)+") IS NULL), 0)")
+		parts = append(parts, "COALESCE(SUM(("+lostCheckSelect(unassignedColumn(c))+") = '-'), 0)")
 	}
 	want := "SELECT " + strings.Join(parts, ", ") + " FROM `shop`.`t`"
 	if got := s.unassignedQuery("t", cols, true); got != want {

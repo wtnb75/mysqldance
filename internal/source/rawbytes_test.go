@@ -26,10 +26,18 @@ func rawCols() []sqlvalue.Column {
 func TestSelectListAddsTheRawCheck(t *testing.T) {
 	cols := rawCols()
 	got := selectList(cols)
-	want := "`id`, `a`, " + lossCheckSelect(cols[1]) + ", " + rawCheckSelect(cols[1]) +
-		", `l`, `b`, " + lossCheckSelect(cols[3]) + ", " + rawCheckSelect(cols[3])
+	want := "`id`, `a`, " + lostCheckSelect(cols[1]) + ", `l`, `b`, " + lostCheckSelect(cols[3])
 	if got != want {
 		t.Errorf("selectList =\n%s\nwant\n%s", got, want)
+	}
+	// The server converts the value once for each target column, not more (B-238).
+	for _, c := range []sqlvalue.Column{cols[1], cols[3]} {
+		if n := strings.Count(got, roundTrips(c)); n != 1 {
+			t.Errorf("the round trip of %s appears %d times, want 1", c.Name, n)
+		}
+	}
+	if n := strings.Count(got, "CONVERT(CONVERT("); n != 2 {
+		t.Errorf("%d round trips in the list, want 2", n)
 	}
 	// A table without such a column is read exactly as before.
 	plain := []sqlvalue.Column{{Name: "id", TypeName: "INT"}, {Name: "l", TypeName: "VARCHAR", CharacterSet: "latin1"},
@@ -43,23 +51,16 @@ func rawTable(mask func([]sqlvalue.Value) error) TableInfo {
 	return TableInfo{Name: "t", Columns: rawCols(), OrderBy: []string{"id"}, Mask: mask}
 }
 
-// rawRow is a row as the query of selectList returns it: id, a, a's loss check and
-// raw check, l, b, b's loss check and raw check. A nil cell is NULL. The loss check
-// is 1 where there is a raw value.
+// rawRow is a row as the query of selectList returns it: id, a, a's check, l, b,
+// b's check. A nil cell is NULL.
 func rawRow(id, a, aRaw, l, b, bRaw string) [][]byte {
-	flag := func(raw string) string {
-		if raw == "<NULL>" {
-			return "0"
-		}
-		return "1"
-	}
 	cell := func(s string) []byte {
 		if s == "<NULL>" {
 			return nil
 		}
 		return []byte(s)
 	}
-	return [][]byte{cell(id), cell(a), cell(flag(aRaw)), cell(aRaw), cell(l), cell(b), cell(flag(bRaw)), cell(bRaw)}
+	return [][]byte{cell(id), cell(a), cell(aRaw), cell(l), cell(b), cell(bRaw)}
 }
 
 func collectRows(t *testing.T, s *Snapshot, ti TableInfo, rows *fakeRows) []([]sqlvalue.Value) {
@@ -188,7 +189,7 @@ func TestEachRowKeepsTheOriginalThroughTheSort(t *testing.T) {
 // lostRow is a row of rawCols whose value in a does not make the trip while the
 // server gave no HEX for it (over max_allowed_packet, B-278); b is NULL.
 func lostRow(id string) [][]byte {
-	return [][]byte{[]byte(id), []byte("?"), []byte("1"), nil, []byte("x"), nil, []byte("0"), nil}
+	return [][]byte{[]byte(id), []byte("?"), []byte(noHexMark), []byte("x"), nil, nil}
 }
 
 func checkLost(t *testing.T, v sqlvalue.Value, want bool) {
@@ -199,7 +200,7 @@ func checkLost(t *testing.T, v sqlvalue.Value, want bool) {
 	}
 }
 
-// A value the loss check reports without a HEX is not taken for one that made the
+// A value the check reports without a HEX is not taken for one that made the
 // trip (B-278). A NULL value is not lost.
 func TestEachRowMarksALostOriginal(t *testing.T) {
 	s := &Snapshot{sortMemory: 1 << 20}
@@ -211,20 +212,6 @@ func TestEachRowMarksALostOriginal(t *testing.T) {
 	checkLost(t, got[1][1], false)
 	if got[0][1].Literal() != "'?'" {
 		t.Errorf("literal = %s", got[0][1].Literal())
-	}
-}
-
-// A loss check that is not 0 or 1 is an error that does not show the value.
-func TestEachRowRejectsABadLossCheck(t *testing.T) {
-	s := &Snapshot{sortMemory: 1 << 20}
-	row := lostRow("1")
-	row[2] = []byte("SECRET")
-	err := s.eachRowOf(&fakeRows{rows: [][][]byte{row}}, rawTable(nil), func([]sqlvalue.Value) error { return nil })
-	if err == nil {
-		t.Fatal("err = nil, want an error")
-	}
-	if !strings.Contains(err.Error(), "`t`") || !strings.Contains(err.Error(), "`a`") || strings.Contains(err.Error(), "SECRET") {
-		t.Errorf("err = %v", err)
 	}
 }
 

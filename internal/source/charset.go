@@ -32,20 +32,19 @@ func hasUnassignedCodes(charset string) bool {
 	return unassignedCodeCharsets[strings.ToLower(charset)]
 }
 
-// lossCheckSelect returns the select item that says whether the value of c, a
-// column whose character set has unassigned codes, does not survive the trip to
-// utf8mb4 and back: 1 if so, 0 if it does or if the value is NULL. It is an item
-// of its own because HEX (rawCheckSelect) is also NULL when its result is larger
-// than the server's max_allowed_packet (MariaDB, B-278).
-func lossCheckSelect(c sqlvalue.Column) string {
-	return "CASE WHEN " + sqlvalue.QuoteIdent(c.Name) + " IS NULL OR " + roundTrips(c) + " THEN 0 ELSE 1 END"
-}
+// noHexMark is what lostCheckSelect returns for a value that does not survive
+// the trip and has no HEX. It is not a hex digit, so no HEX equals it.
+const noHexMark = "-"
 
-// rawCheckSelect returns the select item that reads the original bytes of c when
-// its value does not survive the trip (see lossCheckSelect), and NULL when it
-// does, when the value is NULL, or when the server cannot give the HEX.
-func rawCheckSelect(c sqlvalue.Column) string {
-	return "CASE WHEN " + roundTrips(c) + " THEN NULL ELSE HEX(CAST(" + sqlvalue.QuoteIdent(c.Name) + " AS BINARY)) END"
+// lostCheckSelect returns the select item of c, a column whose character set has
+// unassigned codes: NULL when the value is NULL or comes back from utf8mb4 as it
+// was, else its original bytes in hex, or noHexMark when the server gives no HEX
+// because it is larger than max_allowed_packet (MariaDB, B-278). It is one item,
+// so that the server makes the trip once for each value (B-238).
+func lostCheckSelect(c sqlvalue.Column) string {
+	q := sqlvalue.QuoteIdent(c.Name)
+	return "CASE WHEN " + q + " IS NULL OR " + roundTrips(c) +
+		" THEN NULL ELSE COALESCE(HEX(CAST(" + q + " AS BINARY)), '" + noHexMark + "') END"
 }
 
 // roundTrips is the condition that the value of c comes back from utf8mb4 as it
