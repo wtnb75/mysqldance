@@ -44,6 +44,52 @@ func TestParseArgsMaskRules(t *testing.T) {
 	}
 }
 
+// Every command that reads --mask-rules gets the directory of the rule file as
+// written, so that a path with "link/.." resolves the files the way the system
+// opens them (B-294).
+func TestMaskRulesDirAsWrittenForEveryCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows folds .. before it follows a link")
+	}
+	root := t.TempDir()
+	for _, d := range []string{"here", filepath.Join("real", "dir")} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join("..", "real", "dir"), filepath.Join(root, "here", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "real", "r.yaml"), []byte(goodRules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	written := strings.Join([]string{root, "here", "link", "..", "r.yaml"}, sep)
+	wantDir := strings.Join([]string{root, "here", "link", ".."}, sep)
+
+	dumpOpt, err := parseArgs([]string{"--mask-rules", written, "-o", "out", "d"}, noEnv)
+	if err != nil {
+		t.Fatalf("dump: %v", err)
+	}
+	previewOpt, err := parseMaskPreview([]string{"--mask-rules", written, "--table", "shop.users"}, noEnv, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("mask-preview: %v", err)
+	}
+	valueOpt, err := parseMaskValue([]string{"--mask-rules", written, "--column", "shop.users.email"}, noEnv, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("mask-value: %v", err)
+	}
+	for name, dir := range map[string]string{
+		"dump":         dumpOpt.Mask.Dir,
+		"mask-preview": previewOpt.Rules.Dir,
+		"mask-value":   valueOpt.Rules.Dir,
+	} {
+		if dir != wantDir {
+			t.Errorf("%s: Dir = %q, want %q", name, dir, wantDir)
+		}
+	}
+}
+
 func TestParseArgsMaskRulesErrors(t *testing.T) {
 	bad := writeFile(t, "bad.yaml", "version: 1\nrules:\n  shop.users.email:\n    use: nope\n", 0o600)
 	if _, err := parseArgs([]string{"--mask-rules", bad, "-o", "out", "d"}, noEnv); err == nil || !strings.Contains(err.Error(), `unknown transform "nope"`) {

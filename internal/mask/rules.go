@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -76,10 +77,10 @@ type Entry struct {
 // Rules is a parsed rule file; the entries are in file order.
 type Rules struct {
 	Entries []Entry
-	// Dir is the directory of the rule file (Load), which a transform that names
-	// another file (scan_replace, B-188) reads it from. It is empty for rules that
-	// Parse read from memory, and a relative name is then relative to the working
-	// directory.
+	// Dir is the directory of the rule file (Load), as the path was written
+	// (see ruleDir), which a transform that names another file (scan_replace,
+	// B-188) reads it from. It is empty for rules that Parse read from memory,
+	// and a relative name is then relative to the working directory.
 	Dir string
 	// Hash is the first 8 bytes, as 16 hex digits, of the SHA-256 of the bytes
 	// Parse read (B-175): comments count, a file named by scan_replace does not.
@@ -114,8 +115,30 @@ func Load(path string, reg *Registry) (*Rules, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	rules.Dir = filepath.Dir(path)
+	rules.Dir = ruleDir(path)
 	return rules, nil
+}
+
+// ruleDir returns the directory of the rule file at path as the system opens
+// it. filepath.Dir cleans the path, so a ".." after a link is folded as text
+// while the system follows the link first: `link/../r.yaml` opens the rule
+// file where link points, not beside link (B-294). Elsewhere than Windows the
+// path up to its last separator is kept as written, so a file named from it
+// opens the same directory. Windows folds ".." before it follows a link, so
+// filepath.Dir is right there.
+func ruleDir(path string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Dir(path)
+	}
+	sep := string(filepath.Separator)
+	i := strings.LastIndex(path, sep)
+	switch {
+	case i < 0:
+		return "."
+	case i == 0:
+		return sep
+	}
+	return path[:i]
 }
 
 // Parse reads a rule file. The version must be FileVersion, and a key, a
