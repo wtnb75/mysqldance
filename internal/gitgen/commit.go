@@ -9,13 +9,20 @@ import (
 	"time"
 )
 
-// EmptyTree is the hash of git's empty tree.
+// EmptyTree is the hash of git's empty tree in a SHA-1 repository.
 const EmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 // RootCommit is the hash of the fixed commit every generation branch starts
-// from: the empty tree, no parent, and a fixed author and date, so it is the
-// same in every repository.
+// from in a SHA-1 repository: the empty tree, no parent, and a fixed author and
+// date, so it is the same in every repository of the same object format.
 const RootCommit = "c684cbfa6f56efe977b595a49607810dfca4bf9c"
+
+// EmptyTreeSHA256 and RootCommitSHA256 are the same two objects in a SHA-256
+// repository.
+const (
+	EmptyTreeSHA256  = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+	RootCommitSHA256 = "3a492f521bee4b3aa512593bc579ca207d5449a59fbb509257891aeb810dd744"
+)
 
 // The identity and date of the root commit. They are part of its hash, so they
 // never change.
@@ -211,10 +218,29 @@ func ensureLine(path, line string) error {
 	return os.WriteFile(path, append(b, line+"\n"...), 0o644)
 }
 
+// rootObjects returns the empty tree and the fixed root commit of the object
+// format of the repository. Only the answer "sha256" means SHA-256: a git older
+// than 2.29 prints an option it does not know as it is, and has SHA-1 only.
+func rootObjects(ctx context.Context, r repo) (tree, root string, err error) {
+	format, err := r.git(ctx, "rev-parse", "--show-object-format")
+	if err != nil {
+		return "", "", err
+	}
+	if format == "sha256" {
+		return EmptyTreeSHA256, RootCommitSHA256, nil
+	}
+	return EmptyTree, RootCommit, nil
+}
+
 // ensureRoot makes sure the fixed root commit exists in the repository and
-// returns its hash. It refuses a result that is not RootCommit: a root that
-// differs between repositories would defeat the shared base of the branches.
+// returns its hash. It refuses a result that is not the fixed one of the object
+// format: a root that differs between repositories would defeat the shared base
+// of the branches.
 func ensureRoot(ctx context.Context, r repo) (string, error) {
+	tree, fixed, err := rootObjects(ctx, r)
+	if err != nil {
+		return "", err
+	}
 	if _, err := r.run(ctx, nil, "", "hash-object", "-t", "tree", "-w", "--stdin"); err != nil {
 		return "", err
 	}
@@ -225,13 +251,13 @@ func ensureRoot(ctx context.Context, r repo) (string, error) {
 	// A user's i18n.commitEncoding other than UTF-8 adds an "encoding" header to
 	// the commit, which changes its hash; the setting is overridden for this one
 	// command and nothing is written to the configuration.
-	out, err := r.run(ctx, env, "", "-c", "i18n.commitEncoding=UTF-8", "commit-tree", EmptyTree, "-m", "root")
+	out, err := r.run(ctx, env, "", "-c", "i18n.commitEncoding=UTF-8", "commit-tree", tree, "-m", "root")
 	if err != nil {
 		return "", err
 	}
 	root := strings.TrimSpace(out)
-	if root != RootCommit {
-		return "", fmt.Errorf("the root commit is %s, not the fixed %s: this git writes commits differently", root, RootCommit)
+	if root != fixed {
+		return "", fmt.Errorf("the root commit is %s, not the fixed %s: this git writes commits differently", root, fixed)
 	}
 	return root, nil
 }

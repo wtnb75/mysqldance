@@ -29,6 +29,9 @@ func isolateGit(t *testing.T) {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
+	// The tests expect SHA-1 unless they ask for SHA-256, whatever the default of
+	// the developer or of this git is.
+	t.Setenv("GIT_DEFAULT_HASH", "sha1")
 }
 
 // runGit runs git in dir and returns its trimmed output; a failure ends the test.
