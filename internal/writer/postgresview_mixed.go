@@ -10,6 +10,8 @@ import (
 
 // PostgreSQL does not mix boolean and integer in the branches of a CASE, at one
 // position of a UNION or on the two sides of a comparison (design section 21.4).
+// The left side of a simple CASE, IN and BETWEEN is compared with each WHEN
+// value, element or bound, so those are judged one pair at a time.
 // A boolean column next to a number is refused; next to anything whose type is
 // not known, the view is output with a caution. The mix is judged only with a
 // boolean column whose table is known (see resolvePGColumns); a column used as a
@@ -48,7 +50,15 @@ func checkPGMixed(toks []viewTok, resolved map[*viewTok]pgColumn) (reason string
 	for i := 0; i < len(m.sig) && m.reason == ""; i++ {
 		switch {
 		case m.sig.word(i, "case"):
-			m.judge("used in a CASE branch with", m.caseBranches(i))
+			results, subject, values := m.caseOperands(i)
+			m.judge("used in a CASE branch with", results)
+			m.judgePairs(subject, values)
+		case m.sig.word(i, "in") && m.sig.op(i+1, "("):
+			m.judgePairs(m.predicateLeft(i), m.inElements(i))
+		case m.sig.word(i, "between"):
+			if and := m.betweenAnd(i); and >= 0 {
+				m.judgePairs(m.predicateLeft(i), []pgOperand{m.operand(i+1, and), m.right(and)})
+			}
 		case m.sig.word(i, "if") && m.sig.op(i+1, "("):
 			// IF() is written as a CASE.
 			if end := matchingParen(m.sig, i+1); end >= 0 {
@@ -194,10 +204,20 @@ func (m *pgMixed) right(op int) pgOperand {
 	return m.operand(op+1, end)
 }
 
-// caseBranches returns the results (THEN and ELSE) of the CASE at sig[at].
-func (m *pgMixed) caseBranches(at int) []pgOperand {
-	var out []pgOperand
-	start, parens, nested := -1, 0, 0
+// judgePairs judges left with each of others on its own: judged all together,
+// NULL IN (flag, 1) would be refused for the boolean column and the number,
+// which PostgreSQL never compares with each other.
+func (m *pgMixed) judgePairs(left pgOperand, others []pgOperand) {
+	for _, o := range others {
+		m.judge("compared with", []pgOperand{left, o})
+	}
+}
+
+// caseOperands returns the results (THEN and ELSE) of the CASE at sig[at] and,
+// for CASE value WHEN, the value and what each WHEN compares it with.
+func (m *pgMixed) caseOperands(at int) (results []pgOperand, subject pgOperand, values []pgOperand) {
+	simple := !m.sig.word(at+1, "when")
+	start, when, parens, nested := -1, -1, 0, 0
 	for i := at + 1; i < len(m.sig); i++ {
 		switch {
 		case m.sig.op(i, "("):
@@ -213,18 +233,74 @@ func (m *pgMixed) caseBranches(at int) []pgOperand {
 			}
 		case m.sig.word(i, "when") || m.sig.word(i, "then") || m.sig.word(i, "else") || m.sig.word(i, "end"):
 			if start >= 0 {
-				out = append(out, m.operand(start, i))
+				results = append(results, m.operand(start, i))
 				start = -1
 			}
-			if m.sig.word(i, "then") || m.sig.word(i, "else") {
+			switch {
+			case m.sig.word(i, "when") && simple:
+				if when < 0 {
+					subject = m.operand(at+1, i)
+				}
+				when = i + 1
+			case m.sig.word(i, "then"):
+				if simple && when >= 0 {
+					values = append(values, m.operand(when, i))
+				}
 				start = i + 1
-			}
-			if m.sig.word(i, "end") {
-				return out
+			case m.sig.word(i, "else"):
+				start = i + 1
+			case m.sig.word(i, "end"):
+				return results, subject, values
 			}
 		}
 	}
+	return results, subject, values
+}
+
+// predicateLeft is the operand before the IN or BETWEEN at sig[at], or before
+// its NOT.
+func (m *pgMixed) predicateLeft(at int) pgOperand {
+	if m.sig.word(at-1, "not") {
+		at--
+	}
+	return m.left(at)
+}
+
+// inElements returns the elements of the list of the IN at sig[at]. A subquery
+// is one value of an unknown type: its commas separate no elements.
+func (m *pgMixed) inElements(at int) []pgOperand {
+	end := matchingParen(m.sig, at+1)
+	if end < 0 || m.sig.word(at+2, "select") {
+		return []pgOperand{{class: pgUnknown}}
+	}
+	var out []pgOperand
+	for _, r := range m.split(at+2, end) {
+		out = append(out, m.operand(r[0], r[1]))
+	}
 	return out
+}
+
+// betweenAnd returns the index of the AND that joins the bounds of the BETWEEN
+// at sig[at], or -1. The lower bound may be a CASE without parentheses
+// (MariaDB), whose AND is skipped.
+func (m *pgMixed) betweenAnd(at int) int {
+	parens, cases := 0, 0
+	for i := at + 1; i < len(m.sig) && parens >= 0; i++ {
+		switch {
+		case m.sig.op(i, "("):
+			parens++
+		case m.sig.op(i, ")"):
+			parens--
+		case parens > 0:
+		case m.sig.word(i, "case"):
+			cases++
+		case m.sig.word(i, "end"):
+			cases--
+		case cases == 0 && m.sig.word(i, "and"):
+			return i
+		}
+	}
+	return -1
 }
 
 // split returns the ranges of sig[lo:hi] between the commas of depth 0.
