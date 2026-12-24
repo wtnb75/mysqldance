@@ -91,6 +91,10 @@ func TestSQLiteViewTypeCautions(t *testing.T) {
 		{name: "decimal as the upper bound of between",
 			body:    "select `t`.`id` AS `id` from `t` where (`t`.`n` between 1 and `t`.`price`)",
 			caution: []string{numText}},
+		{name: "decimal as the upper bound of between after a CASE lower bound",
+			body: "select `t`.`id` AS `id` from `t` where (`t`.`n` between " +
+				"case when (`t`.`id` > 0) then 1 else 2 end and `t`.`price`)",
+			caution: []string{numText}},
 		{name: "a decimal after and that is not a bound of between",
 			body: "select `t`.`id` AS `id` from `t` where ((`t`.`n` between 1 and 2) and `t`.`price`)"},
 		{name: "table alias",
