@@ -2005,7 +2005,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - `ORDER BY` の主キーの免除は、`pgFromTables` で修飾子（別名）を表に解決して当てる。`SELECT` 句の免除は B-217 の時点では今のまま（別名のあるビューでは免除しない。B-276 で別名を解決するようにした）。
 - `UNION ALL` の 2 つ目以降の枝は、B-217 の時点ではどちらの検査もしなかった（B-276 で調べるようにした）。
 - 統合テストは `TestPostgresViewOrderByAndHaving`。PostgreSQL 14〜18 と CockroachDB v26.4.0 に復元して確かめた。MySQL 8.0 / 8.4、MariaDB 10.11 / 11.4、MySQL 5.7 / 5.6 / 5.5 の `SHOW CREATE VIEW` でも、拒否する形と出力する形は同じだった（PostgreSQL 17）。
-- 残る穴: `GROUP BY` のない `HAVING` が列を読むビュー（`select t.a from t having (t.a > 1)`）は出力し、PostgreSQL が拒否する。`ORDER BY` の式の中の別名（`order by (n + 1)`）も調べない。`GROUP BY` のない集約クエリが列で並べるビュー（`select count(0) from t order by t.b`）も出力し、PostgreSQL が拒否する。この `ORDER BY` が `SHOW CREATE VIEW` に残るのは MariaDB 10.11 / 11.4 と MySQL 5.6 / 5.5 で、MySQL 8.4 / 8.0 / 5.7 は消す（拒否は PostgreSQL 17 で確かめた）。
+- B-217 の時点の残る穴（`GROUP BY` のない `HAVING` と `ORDER BY`、`ORDER BY` の式の中の別名）は、B-281 で塞いだ。
 
 **B-276 の結果（2026-12-24）**: `GROUP BY`・`HAVING`・`ORDER BY` の検査を、`UNION` の全部の `SELECT` に当てるようにした。
 
@@ -2013,6 +2013,14 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - 列の解決と boolean の検査（B-218）の枝の切り出しは、変えていない。
 - `SELECT` 句の主キーの免除も、別名を `pgFromTables` で表に解決して当てる（a1、a2、a10）。今まで出力していた、別名つきテーブルの主キーで `GROUP BY` する `UNION ALL` の枝を、新しい検査が落とさないため。`GROUP BY` の列だけでできた式の拒否は変えていない（B-219）。
 - 統合テストは `TestPostgresViewOrderByAndHaving` の `u_*` と `r_union_*`。
+
+**B-281 の結果（2026-12-24）**: B-217 の時点で出力していて PostgreSQL が拒否する次の 3 つの形を、理由つきの警告にした。
+
+- `GROUP BY` のない `HAVING` が、集約とサブクエリの外で列を読む（主キーの免除はない）。
+- `GROUP BY` のない集約クエリ（`HAVING` があるか、サブクエリの外の `SELECT` 句か `ORDER BY` に集約がある）の `ORDER BY` が、集約とサブクエリの外で列を読む。
+- `ORDER BY` の式の中の、表の付かない名前（出力列の別名）。集約の引数の中も見る。項目全体が別名の場合（括弧で囲んだものを含む）は出力する。括弧つきの `UNION` の後ろの `ORDER BY` も調べる。
+- MySQL 8.4 / 8.0 / 5.7 は、集約クエリの `ORDER BY` を `SHOW CREATE VIEW` から消すので、そこでは 2 番目の形は `ORDER BY` なしで出力する。統合テストは `TestPostgresViewOrderByAndHaving` で、`SHOW CREATE VIEW` に `ORDER BY` が残るかで期待を分ける。
+- 残る穴: `GROUP BY` のない集約クエリの `SELECT` 句の列（`select t.a, count(0) from t`、`select t.a from t having (count(0) > 0)`）は調べず、出力して PostgreSQL が拒否する。サブクエリの中も調べない（外側の列を読む相関参照を含む）。
 
 **B-218 の結果（2026-12-23）**: `CASE` の枝（c1、c2）、`UNION` の同じ位置（u1、u2、u4、u6）、比較の両辺（k1、k3〜k5）の検査を `postgresview_mixed.go` に足した。
 
