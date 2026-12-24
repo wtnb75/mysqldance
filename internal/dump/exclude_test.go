@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"mysqldance/internal/datafile"
 	"mysqldance/internal/naming"
+	"mysqldance/internal/writer"
 )
 
 func (e *env) dumpExcluding(t *testing.T, dir string, db string, exclude ...string) string {
@@ -107,5 +109,50 @@ func TestExcludeTableWarnsAboutReferrers(t *testing.T) {
 		case strings.Contains(line, "view `v_parent`") && strings.Contains(line, "table="):
 			t.Errorf("view warning has a table attribute: %s", line)
 		}
+	}
+}
+
+// The writers for SQLite and PostgreSQL leave out a foreign key to a left-out
+// table and say so; the warning that the output still refers to the table would
+// contradict that. The view warning is the same for every target.
+func TestExcludeTableForeignKeyWarningByTargetPostgresSQLite(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE parent (id INT PRIMARY KEY)",
+		"CREATE TABLE child (id INT PRIMARY KEY, pid INT, CONSTRAINT child_fk FOREIGN KEY (pid) REFERENCES parent (id))",
+		"CREATE VIEW v_parent AS SELECT id FROM parent",
+	)
+	const viewWarning = "view `v_parent` reads table `parent`, which is excluded; the output still refers to it"
+	for _, tt := range []struct {
+		target string
+		writer writer.Writer // nil is the MySQL writer
+		want   string
+	}{
+		{"mysql", nil, "which is excluded; the output still refers to it"},
+		{"sqlite", writer.NewSQLite(datafile.Options{}), "references table `parent`, which is not output"},
+		{"postgres", writer.NewPostgres(datafile.Options{}), "references table `parent`, which is not output"},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			var log bytes.Buffer
+			err := Run(context.Background(), Options{Source: e.cfg, DBs: []string{db}, OutDir: t.TempDir(),
+				Log: testLogger(&log), Writer: tt.writer, ExcludeTables: []string{db + ".parent"}})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			var fk []string
+			for line := range strings.SplitSeq(log.String(), "\n") {
+				if strings.Contains(line, "`child_fk`") {
+					fk = append(fk, line)
+				}
+			}
+			if len(fk) != 1 || !strings.Contains(fk[0], "level=WARN") || !strings.Contains(fk[0], tt.want) {
+				t.Errorf("foreign key warnings = %q, want one with %q", fk, tt.want)
+			}
+			if !strings.Contains(log.String(), viewWarning) {
+				t.Errorf("log lacks %q:\n%s", viewWarning, log.String())
+			}
+		})
 	}
 }

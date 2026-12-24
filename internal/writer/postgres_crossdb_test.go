@@ -191,3 +191,41 @@ func TestPostgresConstraintsOfOneDatabaseAreUnchangedByPeers(t *testing.T) {
 		t.Errorf("err = %v, text = %q", err, b.String())
 	}
 }
+
+// A parent that is not among the tables (left out with --exclude-table), of the
+// same database or of another dumped one, is reported: the reading side gives no
+// warning of its own for this target.
+func TestPostgresForeignKeyParentNotOutput(t *testing.T) {
+	without := func(s Schema) Schema {
+		s.Tables = slices.DeleteFunc(s.Tables, func(ti source.TableInfo) bool { return ti.Name == "t" })
+		delete(s.Defs, "t")
+		return s
+	}
+	for _, tt := range []struct {
+		name string
+		all  []Schema
+		want string
+	}{
+		{"same database", []Schema{without(crossDBSchema("a", "a"))},
+			"foreign key `fk_a_a` references table `t`, which is not output and is not output"},
+		{"another database", withPeers(crossDBSchema("a", "b"), without(crossDBSchema("b", ""))),
+			"foreign key `fk_a_b` references table `t` of database `b`, which is not output and is not output"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Both constraints files, as dump writes them.
+			var text strings.Builder
+			var warns []string
+			for _, s := range tt.all {
+				got, w := constraintsText(t, s)
+				text.WriteString(got)
+				warns = append(warns, w...)
+			}
+			if strings.Contains(text.String(), "FOREIGN KEY") {
+				t.Errorf("a foreign key to a table that is not output was written:\n%s", text.String())
+			}
+			if len(warns) != 1 || !strings.Contains(warns[0], tt.want) {
+				t.Errorf("warnings = %q, want one with %q", warns, tt.want)
+			}
+		})
+	}
+}

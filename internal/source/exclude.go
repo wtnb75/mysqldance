@@ -155,12 +155,14 @@ func (s *Snapshot) withoutData(table string) bool {
 }
 
 // ExcludedRefs returns a warning for each view of the current database that
-// reads a table left out of the dump, and for each foreign key of a table that
-// is dumped that references one. The output keeps both as they are, so a restore
-// may fail unless the table exists. A view is found by the server's own list of
-// what it reads (MySQL 8.0.13+) or else by a text search of its definition, and
-// a view of another database that reads a left-out table is not found.
-func (s *Snapshot) ExcludedRefs(ctx context.Context) (_ []Warning, err error) {
+// reads a table left out of the dump and, when keepsForeignKeys, for each foreign
+// key of a table that is dumped that references one. The warnings say that the
+// output still refers to the table, so a restore may fail unless it exists. An
+// output that leaves such a foreign key out passes false: its writer reports the
+// key. A view is found by the server's own list of what it reads (MySQL 8.0.13+)
+// or else by a text search of its definition, and a view of another database that
+// reads a left-out table is not found.
+func (s *Snapshot) ExcludedRefs(ctx context.Context, keepsForeignKeys bool) (_ []Warning, err error) {
 	defer func() { err = s.hint(err) }()
 	if len(s.excluded) == 0 {
 		return nil, nil
@@ -197,11 +199,13 @@ func (s *Snapshot) ExcludedRefs(ctx context.Context) (_ []Warning, err error) {
 			}
 		}
 	}
-	fks, err := s.excludedForeignKeys(ctx)
-	if err != nil {
-		return nil, err
+	if keepsForeignKeys {
+		fks, err := s.excludedForeignKeys(ctx)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, fks...)
 	}
-	warnings = append(warnings, fks...)
 	// Sorted by message, as the strings were before Warning, so the order is kept;
 	// the table makes the order total.
 	slices.SortFunc(warnings, func(a, b Warning) int {
