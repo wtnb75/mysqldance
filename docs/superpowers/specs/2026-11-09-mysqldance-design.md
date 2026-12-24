@@ -1991,7 +1991,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 **B-220 の結果（2026-12-23）**: `postgresview_scope.go` を作り、`pgViewEnv` に表ごとの列の属性 `Tables` を足した。ビューの出力列の属性は B-280 で足す。
 
-- `pgBranches` が `UNION` の枝ごとの「修飾子 → 表名」を返し、`resolvePGColumns` が `convert` の前に `修飾子.列` を解決する。
+- `pgSelects` が `UNION` の枝ごとの「修飾子 → 表名」を返し（括弧で囲まれた枝は、括弧を外して読む。B-282）、`resolvePGColumns` が `convert` の前に `修飾子.列` を解決する。
 - 解決するのは、修飾子が枝の一番外側の `FROM` / `JOIN` の表を指し、`Defs` のその表にその列があるときだけ。
 - **B-220 の時点では、ビューの列は解決しない**（`Defs` は表だけを持つ。boolean 列をそのまま出す列は B-280 で解決するようにした）。ビューを「表の boolean 列ではない」とみなすと、boolean 列をそのまま出すビューの列（`v_flag.flag = 1`）を出力し、PostgreSQL が拒否してリストアが止まる。
 - ほかに解決しないもの: 派生テーブル、`(select ...)` の中の列（外側の表を指す相関参照も）、`db`.`table` の表、同じ修飾子の重複、想定外の形の `FROM`。どれも列名だけで判定する（拒否する側）。
@@ -2022,17 +2022,23 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - MySQL 8.4 / 8.0 / 5.7 は、集約クエリの `ORDER BY` を `SHOW CREATE VIEW` から消すので、そこでは 2 番目の形は `ORDER BY` なしで出力する。統合テストは `TestPostgresViewOrderByAndHaving` で、`SHOW CREATE VIEW` に `ORDER BY` が残るかで期待を分ける。
 - 残る穴: `GROUP BY` のない集約クエリの `SELECT` 句の列（`select t.a, count(0) from t`、`select t.a from t having (count(0) > 0)`）は調べず、出力して PostgreSQL が拒否する。サブクエリの中も調べない（外側の列を読む相関参照を含む）。
 
+**B-282 の結果（2026-12-24）**: 括弧で囲まれた `UNION` の枝を、括弧のない枝と同じに検査するようにした。
+
+- B-276 の枝の切り出し（`pgSelects`）を、列の解決（`resolvePGColumns`）、`UNION` の同じ位置の比較、ビューの列の登録（`addView`）にも使う。枝ごとのテーブルは、括弧を外した範囲の `FROM` から読む。
+- その結果、括弧で囲まれた枝の中の比較や条件も、解決した列の型で判定する（整数列をそのまま条件にした枝は、警告ではなく出力しない）。
+- 統合テストは `TestPostgresViewMixedBoolean` の `p1`〜`p4`。MySQL は `LIMIT` のある枝の括弧を残す。
+
 **B-218 の結果（2026-12-23）**: `CASE` の枝（c1、c2）、`UNION` の同じ位置（u1、u2、u4、u6）、比較の両辺（k1、k3〜k5）の検査を `postgresview_mixed.go` に足した。
 
 - boolean 列は、表が解決できるものだけを数える。相手が数のリテラル（符号・括弧つきを含む）か、解決できた boolean でない列なら拒否する。相手が `NULL` / `TRUE` / `FALSE` なら何もしない。それ以外（式、関数、サブクエリ、文字列、解決できない列）は出力して、「PostgreSQL may refuse it」の警告を出す。
 - `IF()` は `CASE` になるので、2 番目と 3 番目の引数を枝として調べる。
-- `UNION` は一番外側の枝だけを比べる。派生テーブルやサブクエリの中の `UNION` は調べない。括弧で囲まれた枝の列は解決しないので、boolean 列がその枝にだけあると、拒否も警告もしない。
+- `UNION` は一番外側の枝だけを比べる。派生テーブルやサブクエリの中の `UNION` は調べない。括弧で囲まれた枝も、括弧を外して同じように比べる（B-282）。
 - 調べないもの: 別のビューを通して読む boolean 列（B-280 で調べるようにした）、条件に使う整数列（B-277 で調べるようにした）、単純な `CASE` の比較（`case t.flag when 1`）、入れ子の `CASE` の結果の型（`then (case ... then t.flag end) else 1` のように、boolean 列が内側だけにある形）。
 - 統合テストは `TestPostgresViewMixedBoolean`。拒否する形は、生のビューを PostgreSQL が拒否することも確かめる（`CASE` / `UNION` は SQLSTATE 42804、比較は 42883）。
 
 **B-280 の結果（2026-12-23）**: 別のビューを通して読む boolean 列（v1、v2、v4、v5）を、表の boolean 列と同じに検査するようにした。
 
-- `pgViewEnv` に、出力するビューの列の属性 `Views` を足した（`postgresview_viewcols.go`）。登録するのは、boolean 列をそのまま出す出力列だけ。`UNION` は、同じ位置のどれかの枝がそうなら boolean とする（PostgreSQL が受け付ける `UNION` なら、結果は boolean になる）。括弧で囲まれた枝の列は解決しないので、boolean 列がその枝にだけある列は登録しない。理由の文では、列を読むビューの名前も示す。
+- `pgViewEnv` に、出力するビューの列の属性 `Views` を足した（`postgresview_viewcols.go`）。登録するのは、boolean 列をそのまま出す出力列だけ。`UNION` は、同じ位置のどれかの枝がそうなら boolean とする（PostgreSQL が受け付ける `UNION` なら、結果は boolean になる）。括弧で囲まれた枝の列も解決し、同じに扱う（B-282）。理由の文では、列を読むビューの名前も示す。
 - 登録は、ビューを出力すると決めた後に行う。依存の順に変換するので、ビューを 2 段以上通しても伝わる。
 - 式の出力列は登録せず、今までと同じに扱う（名前が表の boolean 列・生成列と同じなら拒否し、boolean 列との比較は「PostgreSQL may refuse it」の警告）。
 - ビューの列の名前は、名前の集合 `BoolCols` に足さない（同じ名前の式の列まで拒否してしまうため）。
@@ -2044,7 +2050,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 - MySQL の `SHOW CREATE VIEW`（`n INT`）: `IF` / `CASE` の条件は、どの版も列のまま出力する。`WHERE` / `AND` / `ON` / `NOT` は、MySQL 5.5 / 5.6 / 5.7 が列のまま（`not(n)` も）、MySQL 8.0 / 8.4 と MariaDB 10.11 / 11.4 が `<> 0`（`NOT` は `= 0`）を足す。（`CASE` は MySQL 8.4 と MariaDB 11.4、ほかの版は `IF` で確かめた。）PostgreSQL 17 は、整数を条件にすると `42804` で拒否する。
 - 調べる位置: `IF` の第 1 引数、`CASE WHEN`（単純な `CASE x WHEN v` の `x` と `v` は対象外）、`WHERE`、`HAVING`、`ON`、`AND` / `OR` の項（`SELECT` 句の中も）、`NOT`。括弧で包んだ列も同じ。`BETWEEN` の `AND` は条件の `AND` ではない（MariaDB 11.4 は `BETWEEN` の下限の `CASE` を括弧なしで出力するので、`CASE ... END` は飛ばして判定する）。`HAVING` と `OR` の `<> 0` は、MySQL 8.4 と MariaDB 11.4 で確かめた。`XOR` は、前から変換の対象外で出力しない。
-- 列の型は、B-220 の部品で解決する。boolean になる列は今のまま出力し、boolean にならない列は出力しない。解決できない列（派生テーブル、サブクエリの中、boolean 列を素通ししないビューの列、括弧で囲まれた `UNION` の枝）は、「PostgreSQL may refuse it」の警告を付けて出力する。
+- 列の型は、B-220 の部品で解決する。boolean になる列は今のまま出力し、boolean にならない列は出力しない。解決できない列（派生テーブル、サブクエリの中、boolean 列を素通ししないビューの列）は、「PostgreSQL may refuse it」の警告を付けて出力する。
 - 却下: `<> 0` を足して出力する（条件の範囲の書き換えを誤ると、結果の違うビューになる）。`IF` / `CASE` だけを直す（MySQL 5.x の他の位置の見逃しが残る）。
 - 調べないもの: 式やリテラルを条件にする形（`n + 1`、`coalesce(...)`、`where 1`）。
 - 統合テストは `TestPostgresViewCondition`。`IF` / `CASE` の形で、復元と、生のビューを PostgreSQL が拒否することを確かめる。

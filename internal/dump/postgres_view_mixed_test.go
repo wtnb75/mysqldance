@@ -3,6 +3,7 @@ package dump
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -38,6 +39,11 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		"CREATE VIEW u5 AS SELECT a AS v FROM t UNION SELECT a FROM u",
 		"CREATE VIEW u6 AS SELECT flag AS v FROM t UNION SELECT flag FROM u",
 		"CREATE VIEW u7 AS SELECT (id + 1) AS id, flag AS v FROM t UNION SELECT id, a FROM u",
+		// MySQL keeps the parentheses of a branch that has a LIMIT.
+		"CREATE VIEW p1 AS SELECT flag AS v FROM t UNION (SELECT a FROM u ORDER BY a LIMIT 1)",
+		"CREATE VIEW p2 AS SELECT a AS v FROM u UNION (SELECT flag FROM t ORDER BY flag LIMIT 1)",
+		"CREATE VIEW p3 AS (SELECT flag AS v FROM t ORDER BY flag LIMIT 1) UNION SELECT a FROM u",
+		"CREATE VIEW p4 AS (SELECT flag AS v FROM t ORDER BY flag LIMIT 1) UNION ALL (SELECT ok FROM t ORDER BY ok LIMIT 1)",
 		"CREATE VIEW k1 AS SELECT t.id FROM t JOIN u ON t.flag = u.flag",
 		"CREATE VIEW k2 AS SELECT id FROM t WHERE flag = ok",
 		"CREATE VIEW k3 AS SELECT id FROM t WHERE flag = a",
@@ -50,7 +56,7 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 
 	dir := t.TempDir()
 	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
-	for _, name := range []string{"c1", "c2", "u1", "u2", "u4", "u6", "u7", "k1", "k3", "k4", "k5"} {
+	for _, name := range []string{"c1", "c2", "u1", "u2", "u4", "u6", "u7", "p1", "p2", "p3", "k1", "k3", "k4", "k5"} {
 		if want := "view `" + name + "` is not output: the boolean column `flag`"; !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
@@ -61,17 +67,25 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		}
 	}
 
+	// The views above must reach the converter with their parentheses.
+	for name, want := range map[string]int{"p1": 1, "p2": 1, "p3": 1, "p4": 2} {
+		create := fmt.Sprint(cells(t, adminQuery{e}, "SHOW CREATE VIEW `"+db+"`.`"+name+"`"))
+		if got := strings.Count(create, "(select "); got != want {
+			t.Errorf("view %s: %d branches in parentheses, want %d: %s", name, got, want, create)
+		}
+	}
+
 	pg.restore(t, dir)
 	conn := pg.connect(t)
 	my := adminQuery{e}
-	output := []string{`"c3"`, `"c4"`, `"e1"`, `"e2"`, `"k2"`, `"u3"`, `"u5"`}
+	output := []string{`"c3"`, `"c4"`, `"e1"`, `"e2"`, `"k2"`, `"p4"`, `"u3"`, `"u5"`}
 	if got := pgCells(t, conn, db, "SELECT table_name::text FROM information_schema.views WHERE table_schema = current_schema() ORDER BY 1"); !reflect.DeepEqual(got, output) {
 		t.Errorf("views = %q, want %q", got, output)
 	}
 	// A boolean is read as 0 or 1, as MySQL has it.
 	for _, c := range []struct{ view, columns, order string }{
 		{"c3", "id,v", "id"}, {"c4", "id,v", "id"}, {"e1", "id", "id"}, {"e2", "id,v", "id"}, {"k2", "id", "id"},
-		{"u3", "v", "u3.v"}, {"u5", "v", "u5.v"},
+		{"p4", "v", "p4.v"}, {"u3", "v", "u3.v"}, {"u5", "v", "u5.v"},
 	} {
 		columns := strings.Split(c.columns, ",")
 		text := slices.Clone(columns)
@@ -103,6 +117,8 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		{"u4", `select "u"."a" AS "v" from "u" union select "t"."flag" AS "flag" from "t"`, datatypeMismatch},
 		{"u6", `select "t"."flag" AS "v" from "t" union select "u"."flag" AS "flag" from "u"`, datatypeMismatch},
 		{"u7", `select ("t"."id" + 1) AS "id","t"."flag" AS "v" from "t" union select "u"."id" AS "id","u"."a" AS "a" from "u"`, datatypeMismatch},
+		{"p1", `select "t"."flag" AS "v" from "t" union (select "u"."a" AS "a" from "u" order by "u"."a" limit 1)`, datatypeMismatch},
+		{"p3", `(select "t"."flag" AS "v" from "t" order by "t"."flag" limit 1) union select "u"."a" AS "a" from "u"`, datatypeMismatch},
 		{"k1", `select "t"."id" AS "id" from ("t" join "u" on(("t"."flag" = "u"."flag")))`, undefinedOperator},
 		{"k3", `select "t"."id" AS "id" from "t" where ("t"."flag" = "t"."a")`, undefinedOperator},
 		{"k4", `select "t"."id" AS "id" from ("t" join "u" on(("t"."id" = "u"."id"))) where ("t"."flag" <> "u"."a")`, undefinedOperator},

@@ -164,17 +164,33 @@ func TestConvertPostgresViewResolvesColumns(t *testing.T) {
 	}
 }
 
-func TestPGBranches(t *testing.T) {
+func TestPGSelects(t *testing.T) {
 	toks, reason := lexView("select 1 from (`t` `x` join `u` on((`x`.`id` = `u`.`id`))) union select 1 from (select 1) `d`,`u`", "PostgreSQL")
 	if reason != "" {
 		t.Fatal(reason)
 	}
 	var got []map[string]string
-	for _, b := range pgBranches(sigOf(toks)) {
+	for _, b := range pgSelects(sigOf(toks)) {
 		got = append(got, b.Tables)
 	}
 	// The empty name is a qualifier that stands for no table (a derived table).
 	want := []map[string]string{{"x": "t", "u": "u"}, {"d": "", "u": "u"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("tables = %v, want %v", got, want)
+	}
+}
+
+// The parentheses around a branch are not part of it, so its tables are read.
+func TestPGSelectsInParentheses(t *testing.T) {
+	toks, reason := lexView("(select 1 from `t`) union all (select 1 from `u` `x` union (select 1 from `w`)) order by 1", "PostgreSQL")
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	var got []map[string]string
+	for _, b := range pgSelects(sigOf(toks)) {
+		got = append(got, b.Tables)
+	}
+	want := []map[string]string{{"t": "t"}, {"x": "u"}, {"w": "w"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("tables = %v, want %v", got, want)
 	}
