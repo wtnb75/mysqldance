@@ -550,6 +550,8 @@ func TestConvertPostgresViewGroupedExpression(t *testing.T) {
 			body: "select (`t`.`id` + `u`.`a`) AS `x` from (`t` join `u`) group by `t`.`id`,`u`.`a`"},
 		{name: "grouped column beside an expression in GROUP BY",
 			body: "select (`t`.`a` + 1) AS `x` from `t` group by `t`.`a`,upper(`t`.`name`)"},
+		{name: "primary key beside a derived UNION with branches in parentheses",
+			body: "select `t`.`a` AS `x` from (`t` join ((select `u`.`id` AS `id` from `u` limit 1) union (select `u`.`id` AS `id` from `u`)) `d`) group by `t`.`id`"},
 
 		{name: "e5 column that is not grouped", body: "select (`t`.`b` + 1) AS `x` from `t` group by `t`.`a`",
 			reason: "it selects `t`.`b` without grouping it"},
