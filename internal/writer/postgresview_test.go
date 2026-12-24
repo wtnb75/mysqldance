@@ -276,7 +276,7 @@ func TestConvertPostgresView(t *testing.T) {
 		{name: "boolean column in a list of numbers",
 			body:   "select `t`.`id` AS `id` from `t` where (`t`.`flag` in (0,1))",
 			reason: "boolean"},
-		{name: "an aliased table gets no primary key exemption",
+		{name: "an alias does not take the primary key of the table of its name",
 			body:   "select `t`.`id` AS `id`,`t`.`x` AS `x` from `u` `t` group by `t`.`id`",
 			reason: "`t`.`x`"},
 		{name: "a subquery in the select list is not checked",
@@ -402,6 +402,60 @@ func TestConvertPostgresViewOrderByAndHaving(t *testing.T) {
 		{name: "h4 HAVING reads an aggregate", body: from + "having (count(0) > 1)"},
 		{name: "identifiers in a subquery of HAVING",
 			body: from + "having `t`.`a` in (select `id` AS `id` from `u` where exists(select 1 from `u` where (`b` = 1)))"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, reason := convertPostgresView("v", viewHead+tc.body, env)
+			if tc.reason == "" {
+				if reason != "" || got == "" {
+					t.Fatalf("refused: %s", reason)
+				}
+				return
+			}
+			if !strings.Contains(reason, tc.reason) || got != "" {
+				t.Errorf("got %q, reason %q, want a refusal containing %q", got, reason, tc.reason)
+			}
+		})
+	}
+}
+
+// Every SELECT of a UNION is checked, also behind ALL and in parentheses.
+func TestConvertPostgresViewUnionBranches(t *testing.T) {
+	env := pgViewEnv{PKs: map[string][]string{"t": {"id"}}}
+	const notGrouped, byAlias = "without grouping it", "in HAVING"
+	const good = "select `t`.`a` AS `a` from `t`"
+	const bad = "select `t`.`b` AS `a` from `t` group by `t`.`a`"
+	const alias = "select `t`.`a` AS `z` from `t` group by `t`.`a` having (`z` > 1)"
+	const byID = "select `t`.`a` AS `a` from `t` group by `t`.`id`"
+	const aliasedByID = "select `x`.`a` AS `a` from `t` `x` group by `x`.`id`"
+	tests := []struct {
+		name   string
+		body   string
+		reason string // "" when the view is converted
+	}{
+		{name: "second branch of UNION ALL", body: good + " union all " + bad, reason: notGrouped},
+		{name: "third branch of UNION ALL", body: good + " union all " + good + " union all " + bad, reason: notGrouped},
+		{name: "HAVING alias after UNION ALL", body: good + " union all " + alias, reason: byAlias},
+		{name: "first branch in parentheses", body: "(" + bad + ") union " + good, reason: notGrouped},
+		{name: "later branch in parentheses", body: good + " union (" + bad + ")", reason: notGrouped},
+		{name: "later branch in parentheses after ALL", body: good + " union all (" + bad + " limit 1)", reason: notGrouped},
+		{name: "HAVING alias in the first branch in parentheses", body: "(" + alias + ") union all (" + good + ")", reason: byAlias},
+		{name: "HAVING alias in a later branch in parentheses", body: good + " union (" + alias + ")", reason: byAlias},
+		{name: "doubled parentheses", body: good + " union ((" + bad + "))", reason: notGrouped},
+		{name: "nested UNION in parentheses", body: "(" + good + " union all (" + bad + ")) union " + good, reason: notGrouped},
+		{name: "ORDER BY and LIMIT after a branch in parentheses",
+			body: "(" + good + ") union (" + bad + ") order by `a` limit 1", reason: notGrouped},
+		{name: "primary key in UNION", body: byID + " union " + byID},
+		{name: "primary key in UNION ALL", body: byID + " union all " + byID},
+		{name: "primary key in branches in parentheses", body: "(" + byID + ") union all (" + byID + " limit 1)"},
+		{name: "ORDER BY of a UNION ALL", body: byID + " union all " + byID + " order by `a`"},
+		{name: "ORDER BY behind UNION ALL", body: good + " union all " + good + " group by `t`.`a` order by `t`.`b`", reason: notGrouped},
+		{name: "ORDER BY in parentheses", body: good + " union (" + good + " group by `t`.`a` order by `t`.`b` limit 1)", reason: notGrouped},
+		{name: "primary key of an aliased table after UNION ALL", body: good + " union all " + aliasedByID},
+		{name: "primary key of an aliased table in parentheses", body: good + " union all (" + aliasedByID + " limit 1)"},
+		{name: "alias of another table's name", body: good + " union all select `u`.`a` AS `a` from `t` `u` group by `u`.`id`"},
+		{name: "aliased table grouped by another column",
+			body: good + " union all select `x`.`a` AS `a` from `t` `x` group by `x`.`b`", reason: notGrouped},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

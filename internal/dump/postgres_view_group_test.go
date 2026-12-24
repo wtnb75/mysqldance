@@ -40,15 +40,21 @@ func TestPostgresViewOrderByAndHaving(t *testing.T) {
 		"CREATE VIEW r_having AS SELECT a, COUNT(*) AS n FROM t GROUP BY a HAVING n > 1",
 		"CREATE VIEW r_having_as AS SELECT a AS z FROM t GROUP BY a HAVING z > 1",
 		"CREATE VIEW r_having_all AS SELECT COUNT(*) AS n FROM t HAVING n > 0",
+		"CREATE VIEW u_all AS SELECT id, a FROM t WHERE id < 2 GROUP BY id UNION ALL SELECT x.id, x.b FROM t x WHERE x.id > 1 GROUP BY x.id",
+		"CREATE VIEW u_paren AS SELECT id FROM t WHERE id < 2 GROUP BY id UNION ALL (SELECT id FROM t WHERE id > 1 GROUP BY id ORDER BY id LIMIT 1)",
+		"CREATE VIEW r_union_all AS SELECT a FROM t GROUP BY a UNION ALL SELECT b FROM t GROUP BY a",
+		"CREATE VIEW r_union_paren AS SELECT a FROM t UNION ALL (SELECT b FROM t GROUP BY a LIMIT 1)",
 	)
 	dir := t.TempDir()
 	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
 	for view, what := range map[string]string{
-		"r_order":      "it orders by `t`.`b` without grouping it",
-		"r_order_expr": "it orders by `t`.`b` without grouping it",
-		"r_having":     "it reads `n` in HAVING",
-		"r_having_as":  "it reads `z` in HAVING",
-		"r_having_all": "it reads `n` in HAVING",
+		"r_order":       "it orders by `t`.`b` without grouping it",
+		"r_order_expr":  "it orders by `t`.`b` without grouping it",
+		"r_having":      "it reads `n` in HAVING",
+		"r_having_as":   "it reads `z` in HAVING",
+		"r_having_all":  "it reads `n` in HAVING",
+		"r_union_all":   "it selects `t`.`b` without grouping it",
+		"r_union_paren": "it selects `t`.`b` without grouping it",
 	} {
 		if want := "view `" + view + "` is not output: " + what; !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
@@ -58,13 +64,14 @@ func TestPostgresViewOrderByAndHaving(t *testing.T) {
 	pg.restore(t, dir)
 	conn := pg.connect(t)
 	my := adminQuery{e}
-	output := []string{`"h2"`, `"h3"`, `"h4"`, `"o2"`, `"o3"`, `"o3_alias"`, `"o4"`, `"o5"`, `"o_expr"`}
+	output := []string{`"h2"`, `"h3"`, `"h4"`, `"o2"`, `"o3"`, `"o3_alias"`, `"o4"`, `"o5"`, `"o_expr"`, `"u_all"`, `"u_paren"`}
 	if got := pgCells(t, conn, db, "SELECT table_name::text FROM information_schema.views WHERE table_schema = current_schema() ORDER BY 1"); !reflect.DeepEqual(got, output) {
 		t.Errorf("views = %q, want %q", got, output)
 	}
 	// The first column is the key of the view.
 	columns := map[string]string{"h2": "a,n", "h3": "id,b", "h4": "a,n", "o2": "a,n", "o3": "id", "o3_alias": "id",
-		"o4": "a,n", "o5": "a,n", "o_expr": "a,n"}
+		"o4": "a,n", "o5": "a,n", "o_expr": "a,n",
+		"u_all": "id,a", "u_paren": "id"}
 	for _, v := range output {
 		v = strings.Trim(v, `"`)
 		names := strings.Split(columns[v], ",")
@@ -92,6 +99,8 @@ func TestPostgresViewOrderByAndHaving(t *testing.T) {
 		{"r_having", sel + `having ("n" > 1)`, "42703"},           // undefined_column
 		{"r_having_as", `select "t"."a" AS "z" from "t" group by "t"."a" having ("z" > 1)`, "42703"},
 		{"r_having_all", `select count(0) AS "n" from "t" having ("n" > 0)`, "42703"},
+		{"r_union_all", `select "t"."a" AS "a" from "t" group by "t"."a" union all select "t"."b" AS "b" from "t" group by "t"."a"`, "42803"},
+		{"r_union_paren", `select "t"."a" AS "a" from "t" union all (select "t"."b" AS "b" from "t" group by "t"."a" limit 1)`, "42803"},
 	} {
 		_, err := conn.Exec(context.Background(), "CREATE VIEW raw_"+c.name+" AS "+c.body)
 		var pgErr *pgconn.PgError
