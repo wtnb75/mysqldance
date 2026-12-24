@@ -23,10 +23,9 @@ import (
 // It uses no key, because the value it reads is already masked, so there is no
 // salt and no domain. It BreaksKeys and is UniqueChecked: lower, upper and trim
 // can give two rows one value, so a unique index on the column is compared after
-// the transform. It is refused on the primary key and the ordering key because the
-// acceptance condition of B-187 says so, not because it cannot work: the value is
-// made in the per-row transform, before the rows are sorted (B-171). Allowing it is
-// a separate item; see checkDerive.
+// the transform. It can be used on the primary key and the ordering key (B-231):
+// the value is made in the per-row transform, before the rows are compared and
+// sorted (B-171). It is refused on the columns of a foreign key; see checkDerive.
 var deriveTransform = Transform{
 	Name: "derive",
 	Args: []ArgDef{
@@ -243,17 +242,12 @@ func buildDerive(c BuildContext) (Func, error) {
 // checkDerive checks what a derive rule needs of the table, which Build cannot
 // see: the column it reads has a rule of its own (keep is one: otherwise
 // the column would be derived from a value nobody decided about), is not a
-// derived column (no chain), and the derived column is not a key the rows are
-// sorted or compared by.
+// derived column (no chain), and the derived column is not a column of a foreign
+// key, on either side. What a key needs beyond that is checked by checkKeys.
 func (c Catalog) checkDerive(db string, tbl CatalogTable, col CatalogColumn, rule Rule, reg *Registry, byColumn map[string]Rule) error {
 	from, _ := rule.Args["from"].(string)
 	if strings.EqualFold(from, col.Name) {
 		return fmt.Errorf("column %q cannot be made from itself", col.Name)
-	}
-	if containsFold(tbl.OrderBy, col.Name) || slices.ContainsFunc(tbl.Indexes, func(ix CatalogIndex) bool {
-		return ix.Name == "PRIMARY" && containsFold(ix.Columns, col.Name)
-	}) {
-		return fmt.Errorf("transform %q cannot be used on column %q of table %q: it is part of the primary key or of the key the rows are ordered by", rule.Use, col.Name, tbl.Name)
 	}
 	// Two derive rules with the same arguments read different columns of their own
 	// tables, so "the same rule on both sides" (checkKeys) does not keep a key whole.

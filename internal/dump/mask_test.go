@@ -1012,6 +1012,99 @@ func TestMaskDumpHashKeepShapeUnique(t *testing.T) {
 	}
 }
 
+// derive on columns of the primary key (B-231): the rows are written in the order
+// of the derived values, the same for any --jobs, the files restore, and derived
+// keys that collide stop the dump.
+func TestMaskDumpDeriveOnTheKey(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	// The original keys are in the reverse of the order of the sources, so the
+	// order of the files tells which one was used. In pairs the derived column is
+	// made from the other column of the key.
+	e.exec(t,
+		"CREATE TABLE single (code VARCHAR(20) NOT NULL PRIMARY KEY, src VARCHAR(20) NOT NULL)",
+		"INSERT INTO single VALUES ('k1','Charlie'),('k2','Bravo'),('k3','alpha')",
+		"CREATE TABLE pairs (code VARCHAR(20) NOT NULL, src VARCHAR(20) NOT NULL, PRIMARY KEY (code, src))",
+		"INSERT INTO pairs VALUES ('k1','Charlie'),('k2','Bravo'),('k3','alpha')",
+		"CREATE TABLE collide (code VARCHAR(20) NOT NULL PRIMARY KEY, src VARCHAR(20) COLLATE utf8mb4_bin NOT NULL)",
+		"INSERT INTO collide VALUES ('k1','Same-RAW'),('k2','same-raw')",
+	)
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// run dumps the database with derive on the code of the tables.
+	run := func(jobs int, skip []string, tables ...string) (string, error) {
+		t.Helper()
+		var src strings.Builder
+		src.WriteString("version: 1\nrules:\n")
+		for _, tbl := range tables {
+			fmt.Fprintf(&src, "  %[1]s.%[2]s.src:\n    use: keep\n  %[1]s.%[2]s.code:\n    use: derive\n    from: src\n    via: [lower]\n", db, tbl)
+		}
+		rules, err := mask.Parse([]byte(src.String()), mask.DefaultRegistry())
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		cfg := e.cfg
+		cfg.Jobs = jobs
+		opt := Options{Source: cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(io.Discard), Mask: rules, MaskSalt: &salt}
+		for _, tbl := range skip {
+			opt.ExcludeTables = append(opt.ExcludeTables, db+"."+tbl)
+		}
+		return dir, Run(context.Background(), opt)
+	}
+
+	dir, err := run(1, []string{"collide"}, "single", "pairs")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	first := readFiles(t, dir)
+	two, err := run(2, []string{"collide"}, "single", "pairs")
+	if err != nil {
+		t.Fatalf("Run with --jobs 2: %v", err)
+	}
+	if !reflect.DeepEqual(readFiles(t, two), first) {
+		t.Error("--jobs 2 differs from --jobs 1")
+	}
+	ordered := 0
+	for name, text := range first {
+		a, b, c := strings.Index(text, "'alpha','alpha'"), strings.Index(text, "'bravo','Bravo'"), strings.Index(text, "'charlie','Charlie'")
+		if a < 0 && b < 0 && c < 0 {
+			continue
+		}
+		ordered++
+		if a < 0 || b < a || c < b {
+			t.Errorf("%s: the rows are not in the order of the derived key: %d %d %d", name, a, b, c)
+		}
+	}
+	if ordered != 2 {
+		t.Errorf("%d files hold the rows, want 2", ordered)
+	}
+	e.restore(t, dir)
+	for _, tbl := range []string{"single", "pairs"} {
+		if got := queryRows(t, e, "SELECT COUNT(*) FROM "+tbl+" WHERE BINARY code = BINARY LOWER(src)"); !reflect.DeepEqual(got, []string{"3"}) {
+			t.Errorf("%s: derived keys after the restore = %v", tbl, got)
+		}
+	}
+
+	for _, jobs := range []int{1, 2} {
+		_, err := run(jobs, []string{"single", "pairs"}, "collide")
+		if err == nil {
+			t.Fatalf("jobs %d: a collision did not stop the dump", jobs)
+		}
+		for _, want := range []string{db, "collide", `unique index "PRIMARY"`, "`code`"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("jobs %d: the error lacks %q:\n%v", jobs, want, err)
+			}
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "same") {
+			t.Errorf("jobs %d: the error holds a value:\n%v", jobs, err)
+		}
+	}
+}
+
 // A child column and the UNIQUE parent column it references, given one domain,
 // are masked to the same value, so the files restore with the foreign key intact
 // (B-170). Without the domain on both sides the dump is refused up front.
