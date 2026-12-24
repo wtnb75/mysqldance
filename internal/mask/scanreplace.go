@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"mysqldance/internal/scan"
@@ -133,6 +134,22 @@ func configKey(path string) (string, error) {
 	return filepath.EvalSymlinks(path)
 }
 
+// joinRuleDir joins a file named by a rule to the directory of the rule file
+// (Rules.Dir) without cleaning the path, as the system opens it: a ".." after a
+// link is the parent of the directory the link points at, not of the link
+// (B-294). Windows folds ".." before it follows a link, so filepath.Join is
+// right there.
+func joinRuleDir(dir, name string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(dir, name)
+	}
+	sep := string(filepath.Separator)
+	if dir == "" || strings.HasSuffix(dir, sep) {
+		return dir + name
+	}
+	return dir + sep + name
+}
+
 // scanConfigOf reads the rules of a scan_replace rule: the file config, relative
 // to the directory of the rule file, or the rule sets of builtin. Exactly one of
 // the two must be given.
@@ -153,7 +170,7 @@ func scanConfigOf(c BuildContext) (*scan.Config, error) {
 	}
 	path := file
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(c.Dir, path)
+		path = joinRuleDir(c.Dir, path)
 	}
 	cfg, err := c.scans.file(path)
 	if err != nil {
