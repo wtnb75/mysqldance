@@ -234,7 +234,7 @@ func TestUsageShowsLatin1AsUTF8(t *testing.T) {
 }
 
 func TestParseArgsCaseSafeNames(t *testing.T) {
-	for _, target := range []string{"mysql", "sqlite", "postgres"} {
+	for _, target := range []string{"mysql", "sqlite", "postgres", "cockroachdb"} {
 		got, err := parseArgs([]string{"--target", target, "--case-safe-names", "-o", "out", "db1"}, noEnv)
 		if err != nil {
 			t.Fatalf("--target %s: parseArgs: %v", target, err)
@@ -264,6 +264,7 @@ func TestParseArgsDefiner(t *testing.T) {
 		// No views, triggers, routines or events are written for these targets.
 		{[]string{"--target", "sqlite", "--definer=keep"}, false},
 		{[]string{"--target", "postgres", "--definer=keep"}, false},
+		{[]string{"--target", "cockroachdb", "--definer=keep"}, false},
 	} {
 		got, err := parseArgs(append(tt.args, "-o", "out", "db1"), noEnv)
 		if err != nil {
@@ -300,6 +301,7 @@ func TestParseArgsSQLSecurity(t *testing.T) {
 		// No routines are written, and the views lose SQL SECURITY, for these targets.
 		{[]string{"--target", "sqlite", "--sql-security=invoker"}, false},
 		{[]string{"--target", "postgres", "--sql-security=invoker"}, false},
+		{[]string{"--target", "cockroachdb", "--sql-security=invoker"}, false},
 	} {
 		got, err := parseArgs(append(tt.args, "-o", "out", "db1"), noEnv)
 		if err != nil {
@@ -331,16 +333,18 @@ func TestParseArgsSQLSecurityUsageError(t *testing.T) {
 }
 
 func TestParseArgsPGSchema(t *testing.T) {
-	got, err := parseArgs([]string{"--target", "postgres", "--pg-schema", "pg_a=app", "--pg-schema", "pg_b=bee", "-o", "out", "pg_a", "pg_b", "c"}, noEnv)
-	if err != nil {
-		t.Fatalf("parseArgs: %v", err)
-	}
-	var b strings.Builder
-	if err := got.Writer.WriteSchema(&b, writer.Schema{DB: "pg_a"}); err != nil {
-		t.Fatalf("WriteSchema: %v", err)
-	}
-	if !strings.Contains(b.String(), `CREATE SCHEMA IF NOT EXISTS "app";`) {
-		t.Errorf("the schema name was not applied:\n%s", b.String())
+	for _, target := range []string{"postgres", "cockroachdb"} {
+		got, err := parseArgs([]string{"--target", target, "--pg-schema", "pg_a=app", "--pg-schema", "pg_b=bee", "-o", "out", "pg_a", "pg_b", "c"}, noEnv)
+		if err != nil {
+			t.Fatalf("--target %s: parseArgs: %v", target, err)
+		}
+		var b strings.Builder
+		if err := got.Writer.WriteSchema(&b, writer.Schema{DB: "pg_a"}); err != nil {
+			t.Fatalf("--target %s: WriteSchema: %v", target, err)
+		}
+		if !strings.Contains(b.String(), `CREATE SCHEMA IF NOT EXISTS "app";`) {
+			t.Errorf("--target %s: the schema name was not applied:\n%s", target, b.String())
+		}
 	}
 }
 
@@ -502,6 +506,20 @@ func TestParseArgsTargetSQLite(t *testing.T) {
 
 func TestParseArgsTargetPostgres(t *testing.T) {
 	got, err := parseArgs([]string{"--target", "postgres", "--rows-per-insert", "7", "-o", "out", "d"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if _, ok := got.Writer.(*writer.Postgres); !ok {
+		t.Fatalf("Writer = %T, want *writer.Postgres", got.Writer)
+	}
+	if got.Data != (datafile.Options{}) {
+		t.Errorf("Data = %+v, want it empty next to a Writer", got.Data)
+	}
+}
+
+// --target cockroachdb is the PostgreSQL writer with the differences of B-296.
+func TestParseArgsTargetCockroachDB(t *testing.T) {
+	got, err := parseArgs([]string{"--target", "cockroachdb", "--rows-per-insert", "7", "-o", "out", "d"}, noEnv)
 	if err != nil {
 		t.Fatalf("parseArgs: %v", err)
 	}

@@ -32,6 +32,7 @@ func TestZeroDateFindingSeverityFollowsTheTarget(t *testing.T) {
 		{TargetMySQL, finding.Info},
 		{TargetSQLite, finding.Info},
 		{TargetPostgres, finding.Error},
+		{TargetCockroachDB, finding.Error},
 	} {
 		f := zeroDateFinding("t", "d", 3, InspectOptions{Target: tt.target})
 		if f.ID != "C09" || f.Severity != tt.want || f.Scope != finding.Column || f.Object != "t.d" || !strings.Contains(f.Message, "3 value(s)") {
@@ -72,7 +73,7 @@ func TestNoScanFindingIsOneInfo(t *testing.T) {
 	}
 	// C11 reads the rows with --target postgres only, so only there does
 	// --no-scan leave something of it out.
-	for target, want := range map[string]bool{"": false, TargetSQLite: false, TargetPostgres: true} {
+	for target, want := range map[string]bool{"": false, TargetSQLite: false, TargetPostgres: true, TargetCockroachDB: true} {
 		m := noScanFinding(InspectOptions{Target: target, NoScan: true}).Message
 		if strings.Contains(m, "C11") != want {
 			t.Errorf("target %q: %s", target, m)

@@ -58,7 +58,7 @@ func TestParseCheckTargetAndNoScan(t *testing.T) {
 	if got.Target != targetMySQL || got.NoScan {
 		t.Errorf("defaults: target %q, no-scan %v; want mysql and false", got.Target, got.NoScan)
 	}
-	for _, target := range []string{targetMySQL, targetSQLite, targetPostgres} {
+	for _, target := range []string{targetMySQL, targetSQLite, targetPostgres, targetCockroachDB} {
 		got, err := parseCheck([]string{"--target", target, "--no-scan", "shop"}, noEnv, io.Discard)
 		if err != nil {
 			t.Fatalf("--target %s: %v", target, err)
@@ -123,7 +123,7 @@ func TestParseCheckBadTargetIsTheUsageErrorOfTheDump(t *testing.T) {
 	if _, err := parseArgs([]string{"--target", "oracle", "-o", "out", "shop"}, noEnv); err == nil {
 		t.Fatal("the dump must fail too")
 	}
-	want := `--target must be mysql, sqlite or postgres, not "oracle"`
+	want := `--target must be mysql, sqlite, postgres or cockroachdb, not "oracle"`
 	if !strings.Contains(checkErr.String(), "mysqldance check: "+want) || !strings.Contains(checkErr.String(), "usage: mysqldance check") {
 		t.Errorf("check wrote:\n%s", checkErr.String())
 	}

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"mysqldance/internal/source"
 )
 
 // PostgreSQL does not mix boolean and integer in the branches of a CASE, at one
@@ -28,8 +30,62 @@ const (
 	pgUnknown                       // an expression, or a column of an unknown table
 )
 
+// pgTypeClass is the coarse type of an operand, for CockroachDB's refusal of
+// mixed IN lists (B-296). Unknown means it cannot be told from the view text.
+type pgTypeClass int
+
+const (
+	pgTypeUnknown pgTypeClass = iota
+	pgTypeAny                 // NULL
+	pgTypeBoolean
+	pgTypeNumber
+	pgTypeText
+	pgTypeBinary
+	pgTypeTime
+)
+
+func (k pgTypeClass) phrase() string {
+	switch k {
+	case pgTypeBoolean:
+		return "a boolean"
+	case pgTypeNumber:
+		return "a number"
+	case pgTypeText:
+		return "a string"
+	case pgTypeBinary:
+		return "binary data"
+	case pgTypeTime:
+		return "a date or time"
+	}
+	return "a value"
+}
+
+// pgColumnKind classifies a table column by the PostgreSQL type that
+// pgColumnType gives it, as CockroachDB sees it.
+func pgColumnKind(c source.ColumnDef) pgTypeClass {
+	if isPGBoolean(c) {
+		return pgTypeBoolean
+	}
+	typ, _, err := pgColumnType(c)
+	if err != nil {
+		return pgTypeUnknown
+	}
+	switch name, _, _ := strings.Cut(typ, "("); name {
+	case "smallint", "integer", "bigint", "numeric", "real", "double precision":
+		return pgTypeNumber
+	case "varchar", "text", "json":
+		return pgTypeText
+	case "bytea":
+		return pgTypeBinary
+	case "date", "timestamp", "timestamptz", "interval":
+		return pgTypeTime
+	}
+	return pgTypeUnknown
+}
+
 type pgOperand struct {
 	class pgOperandClass
+	kind  pgTypeClass
 	name  string // how a warning names a boolean column or a number
 	// column is true for a column whose table or view is known and that is not
 	// generated: it tells a column that is not boolean from a number literal.
@@ -125,9 +181,11 @@ func (m *pgMixed) operand(lo, hi int) pgOperand {
 	t := m.sig[lo]
 	switch {
 	case hi-lo == 1 && t.kind == tokNumber:
-		return pgOperand{class: pgNumber, name: "a number"}
-	case hi-lo == 1 && (isWord(t, "null") || isWord(t, "true") || isWord(t, "false")):
-		return pgOperand{class: pgAnyType}
+		return pgOperand{class: pgNumber, name: "a number", kind: pgTypeNumber}
+	case hi-lo == 1 && isWord(t, "null"):
+		return pgOperand{class: pgAnyType, kind: pgTypeAny}
+	case hi-lo == 1 && (isWord(t, "true") || isWord(t, "false")):
+		return pgOperand{class: pgAnyType, kind: pgTypeBoolean}
 	case m.sig.op(lo, "-", "+"):
 		// A signed number; a negated expression is not judged.
 		if o := m.operand(lo+1, hi); o.class == pgNumber && o.name == "a number" {
@@ -140,9 +198,9 @@ func (m *pgMixed) operand(lo, hi int) pgOperand {
 		}
 		name := columnName(unquoteIdent(m.sig[hi-1].text), col.View)
 		if col.Boolean {
-			return pgOperand{class: pgBoolean, name: name, column: true}
+			return pgOperand{class: pgBoolean, name: name, column: true, kind: pgTypeBoolean}
 		}
-		return pgOperand{class: pgNumber, name: "the column " + name + ", which is not boolean", column: true}
+		return pgOperand{class: pgNumber, name: "the column " + name + ", which is not boolean", column: true, kind: col.Kind}
 	}
 	return unknown
 }
@@ -386,4 +444,41 @@ func openingParen(sig sigToks, closing int) int {
 		}
 	}
 	return -1
+}
+
+// checkCockroachDBInList refuses an IN list whose elements have different
+// types, and a list whose type does not match its left side. CockroachDB
+// requires one type for the whole IN, which PostgreSQL does not always do (for
+// example NULL IN (flag, 1)); see B-296.
+func checkCockroachDBInList(toks []viewTok, resolved map[*viewTok]pgColumn) string {
+	m := newPGMixed(toks, resolved)
+	for i := range m.sig {
+		if !m.sig.word(i, "in") || !m.sig.op(i+1, "(") {
+			continue
+		}
+		list := pgTypeUnknown
+		for _, o := range m.inElements(i) {
+			if o.kind == pgTypeUnknown || o.kind == pgTypeAny {
+				continue
+			}
+			if list == pgTypeUnknown {
+				list = o.kind
+				continue
+			}
+			if list != o.kind {
+				return fmt.Sprintf("the IN list mixes %s and %s, which CockroachDB does not allow", list.phrase(), o.kind.phrase())
+			}
+		}
+		if list == pgTypeUnknown {
+			continue
+		}
+		left := m.predicateLeft(i)
+		if left.kind == pgTypeUnknown || left.kind == pgTypeAny {
+			continue
+		}
+		if left.kind != list {
+			return fmt.Sprintf("the IN list compares %s with %s, which CockroachDB does not allow", left.kind.phrase(), list.phrase())
+		}
+	}
+	return ""
 }

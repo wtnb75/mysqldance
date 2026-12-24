@@ -182,8 +182,10 @@ func TestUnassignedFindingSeverityFollowsTargetAndFlag(t *testing.T) {
 		{TargetMySQL, true, finding.Info, nil, "keeping the original bytes"},
 		{TargetSQLite, false, finding.Error, []string{"--target mysql", "--replace-unmappable"}, "--target sqlite stops"},
 		{TargetPostgres, false, finding.Error, []string{"--target mysql", "--replace-unmappable"}, "--target postgres stops"},
+		{TargetCockroachDB, false, finding.Error, []string{"--target mysql", "--replace-unmappable"}, "--target cockroachdb stops"},
 		{TargetSQLite, true, finding.Warn, nil, `written as "?"`},
 		{TargetPostgres, true, finding.Warn, nil, `written as "?"`},
+		{TargetCockroachDB, true, finding.Warn, nil, `written as "?"`},
 	} {
 		f := unassignedFinding("t", col, 3, 0, InspectOptions{Target: tt.target, ReplaceUnmappable: tt.replace})
 		if f.ID != "C17" || f.Severity != tt.sev || f.Scope != finding.Column || f.Object != "t.v" ||

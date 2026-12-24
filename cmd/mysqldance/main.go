@@ -76,20 +76,21 @@ const (
 
 // The values of --target: the DBMS the output is written for.
 const (
-	targetMySQL    = "mysql"
-	targetSQLite   = "sqlite"
-	targetPostgres = "postgres"
+	targetMySQL       = "mysql"
+	targetSQLite      = "sqlite"
+	targetPostgres    = "postgres"
+	targetCockroachDB = "cockroachdb"
 )
 
 // validTarget tells whether target is a value of --target.
 func validTarget(target string) bool {
-	return target == targetMySQL || target == targetSQLite || target == targetPostgres
+	return target == targetMySQL || target == targetSQLite || target == targetPostgres || target == targetCockroachDB
 }
 
 // targetUsage is the message for a wrong --target, the same for the dump and for
 // check.
 func targetUsage(target string) string {
-	return fmt.Sprintf("--target must be %s, %s or %s, not %q", targetMySQL, targetSQLite, targetPostgres, target)
+	return fmt.Sprintf("--target must be %s, %s, %s or %s, not %q", targetMySQL, targetSQLite, targetPostgres, targetCockroachDB, target)
 }
 
 // The values of --progress.
@@ -357,36 +358,38 @@ rule of a column). They count only as the first argument.
                              README). Only with a mode that uses TLS
   -o, --output DIR           output directory (required). With --archive tar, the
                              path of the archive file
-      --target DBMS          mysql, sqlite or postgres: the DBMS the files are
-                             written for (default mysql). sqlite and postgres
-                             write tables, indexes and data, not views; see the
-                             README
+      --target DBMS          mysql, sqlite, postgres or cockroachdb: the DBMS
+                             the files are written for (default mysql). sqlite,
+                             postgres and cockroachdb write tables, indexes and
+                             data, not views; see the README
       --no-transaction       with --target mysql, do not put START TRANSACTION
                              and COMMIT around the INSERT statements of a data
                              file. By default each file restores as one
-                             transaction. An error with --target sqlite or
-                             postgres
+                             transaction. An error with --target sqlite,
+                             postgres or cockroachdb
       --definer MODE         strip (default) or keep. strip removes the DEFINER
                              clause of views, triggers, routines and events, so
                              they belong to the user who restores; keep writes
                              it as the server returned it, and the restore
                              fails (error 1449) unless that user exists. No
-                             effect with --target sqlite or postgres
+                             effect with --target sqlite, postgres or
+                             cockroachdb
       --sql-security MODE    keep (default) or invoker. keep writes SQL SECURITY
                              of views and routines as the server returned it;
                              invoker makes them SQL SECURITY INVOKER, so they
                              run with the privileges of the caller, not of the
                              definer. It changes what a view shows and what a
-                             routine may do. No effect with --target sqlite or
-                             postgres
-      --pg-schema DB=SCHEMA  with --target postgres, name the schema a database
-                             becomes (default: the database's own name). For a
-                             database whose name starts with pg_, which
-                             PostgreSQL reserves. Repeatable; SCHEMA is at most
-                             63 bytes and does not start with pg_. File names
-                             keep the database name
-      --replace-unmappable   with --target sqlite or postgres, write a value that
-                             has bytes its character set has no character for
+                             routine may do. No effect with --target sqlite,
+                             postgres or cockroachdb
+      --pg-schema DB=SCHEMA  with --target postgres or cockroachdb, name the
+                             schema a database becomes (default: the database's
+                             own name). For a database whose name starts with
+                             pg_, which PostgreSQL reserves. Repeatable; SCHEMA
+                             is at most 63 bytes and does not start with pg_.
+                             File names keep the database name
+      --replace-unmappable   with --target sqlite, postgres or cockroachdb, write
+                             a value that has bytes its character set has no
+                             character for
                              (cp932, sjis, ujis, gbk, big5 and others) as the "?"
                              the server returns, with a warning per column,
                              instead of stopping. No effect with --target mysql,
@@ -725,8 +728,8 @@ rule of a column). They count only as the first argument.
 		return usage("--summary-format needs --summary")
 	case summaryFormatGiven && summaryFormat != summaryTable && summaryFormat != summaryJSON:
 		return usage("--summary-format must be %s or %s, not %q", summaryTable, summaryJSON, summaryFormat)
-	case len(pgSchemas) > 0 && target != targetPostgres:
-		return usage("--pg-schema applies to --target %s only", targetPostgres)
+	case len(pgSchemas) > 0 && target != targetPostgres && target != targetCockroachDB:
+		return usage("--pg-schema applies to --target %s or %s only", targetPostgres, targetCockroachDB)
 	case noTransaction && target != targetMySQL:
 		return usage("--no-transaction applies to --target %s only", targetMySQL)
 	case rowsPerInsert == 0 || rowsPerInsert > math.MaxUint32:
@@ -880,6 +883,8 @@ rule of a column). They count only as the first argument.
 		opt.Writer = writer.NewSQLite(data).WithReplaceUnmappable(replaceUnmappable)
 	case targetPostgres:
 		opt.Writer = writer.NewPostgres(data).WithSchemaNames(schemaNames).WithReplaceUnmappable(replaceUnmappable)
+	case targetCockroachDB:
+		opt.Writer = writer.NewCockroachDB(data).WithSchemaNames(schemaNames).WithReplaceUnmappable(replaceUnmappable)
 	default:
 		opt.Data = data
 		opt.NoTransaction = noTransaction

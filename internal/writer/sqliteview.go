@@ -39,6 +39,7 @@ type viewDialect struct {
 	// note ends the warning about a view whose result may differ.
 	note       string
 	postgresql bool
+	cockroach  bool // --target cockroachdb (B-296)
 }
 
 var sqliteDialect = &viewDialect{
@@ -224,6 +225,11 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 	if d.postgresql {
 		if reason, mayRefuse = checkPGMixed(toks, c.resolved); reason != "" {
 			return "", nil, reason
+		}
+		if d.cockroach {
+			if reason := checkCockroachDBInList(toks, c.resolved); reason != "" {
+				return "", nil, reason
+			}
 		}
 		// Only now is the view sure to be output, so that others can read it.
 		env.addView(name, toks, c.resolved)

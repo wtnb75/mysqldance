@@ -13,9 +13,10 @@ import (
 // The values of InspectOptions.Target: the DBMS the dump that check asks about
 // writes for. They are the values of --target.
 const (
-	TargetMySQL    = "mysql"
-	TargetSQLite   = "sqlite"
-	TargetPostgres = "postgres"
+	TargetMySQL       = "mysql"
+	TargetSQLite      = "sqlite"
+	TargetPostgres    = "postgres"
+	TargetCockroachDB = "cockroachdb"
 )
 
 // InspectOptions is what the checks of Inspect depend on besides the
@@ -23,8 +24,8 @@ const (
 type InspectOptions struct {
 	// Target is the --target the dump would run with. Empty means TargetMySQL.
 	// It decides the severity of C09: a value or a default that the target
-	// cannot hold is an error (or a warning) for TargetPostgres only. It also
-	// decides the severity of C17.
+	// cannot hold is an error (or a warning) for TargetPostgres and
+	// TargetCockroachDB only. It also decides the severity of C17.
 	Target string
 	// ReplaceUnmappable is the --replace-unmappable of the dump: C17 is then a
 	// warning, not an error, for the targets other than MySQL.
@@ -43,7 +44,9 @@ type InspectOptions struct {
 	atEnd func(ctx context.Context, conn *sql.Conn)
 }
 
-func (o InspectOptions) postgres() bool { return o.Target == TargetPostgres }
+func (o InspectOptions) postgres() bool {
+	return o.Target == TargetPostgres || o.Target == TargetCockroachDB
+}
 
 // zeroDatePredicate is true for a value of the column col that the dump of
 // --target postgres refuses as a date (sqlvalue.PostgresLiteral): a year before
@@ -236,7 +239,7 @@ func zeroDateSettings(ctx context.Context, conn *sql.Conn) (finding.Finding, boo
 // absence of a result is not taken for "checked, nothing found".
 func noScanFinding(opt InspectOptions) finding.Finding {
 	left := "the zero dates in C09, the latin1 columns in C12, the codes without a character in C17"
-	// C11 reads the rows with --target postgres only.
+	// C11 reads the rows with --target postgres or cockroachdb only.
 	if opt.postgres() {
 		left += ", the values --target cannot hold in C11"
 	}

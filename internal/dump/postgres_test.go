@@ -17,6 +17,7 @@ import (
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/naming"
+	"mysqldance/internal/source"
 	"mysqldance/internal/writer"
 )
 
@@ -190,11 +191,24 @@ func pgCells(t *testing.T, conn *pgx.Conn, schema, query string) []string {
 	return out
 }
 
+// pgTarget is the --target the PostgreSQL tests dump with: postgres by default,
+// or cockroachdb in task test:integration:cockroach (MYSQLDANCE_TEST_PG_TARGET).
+func pgTarget() string {
+	if target := os.Getenv("MYSQLDANCE_TEST_PG_TARGET"); target != "" {
+		return target
+	}
+	return source.TargetPostgres
+}
+
 func (e *env) dumpPostgres(t *testing.T, dir string, data datafile.Options, dbs ...string) string {
 	t.Helper()
+	var w writer.Writer = writer.NewPostgres(data)
+	if pgTarget() == source.TargetCockroachDB {
+		w = writer.NewCockroachDB(data)
+	}
 	var log bytes.Buffer
 	err := Run(context.Background(), Options{
-		Source: e.cfg, DBs: dbs, OutDir: dir, Log: testLogger(&log), Writer: writer.NewPostgres(data),
+		Source: e.cfg, DBs: dbs, OutDir: dir, Log: testLogger(&log), Writer: w,
 	})
 	if err != nil {
 		t.Fatalf("Run(%v): %v", dbs, err)

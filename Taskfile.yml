@@ -359,12 +359,13 @@ tasks:
           TESTFLAGS: "{{.TESTFLAGS}}"
 
   # CockroachDB is not part of test:integration: run it when the PostgreSQL
-  # writer changes. It is the restore target of --target postgres (MySQL 8.4
+  # writer changes. It is the restore target of --target cockroachdb (MySQL 8.4
   # is the source), single node and insecure, as in compat:up NAME=cockroach.
-  # Only the tests of --target postgres run; the ones that check what is
-  # PostgreSQL's own read the difference through isCockroach (B-150).
+  # The tests of --target postgres run with --target cockroachdb
+  # (MYSQLDANCE_TEST_PG_TARGET); the ones that check what is PostgreSQL's own
+  # read the difference through isCockroach (B-150, B-296).
   test:integration:cockroach:
-    desc: Run the --target postgres tests restoring into CockroachDB (MySQL 8.4 as the source) started via Docker
+    desc: Run the --target cockroachdb tests restoring into CockroachDB (MySQL 8.4 as the source) started via Docker
     vars:
       TESTFLAGS: '{{.TESTFLAGS | default "-run Postgres"}}'
     cmds:
@@ -625,6 +626,7 @@ tasks:
       # HOST first: a variable that names another must come after it.
       HOST: '{{.HOST | default .MYSQLDANCE_TEST_HOST | default "127.0.0.1"}}'
       PG_DSN: '{{if .PG_COCKROACH}}postgres://root@{{.HOST}}:{{.PG_PORT}}/defaultdb?sslmode=disable{{else}}postgres://postgres:pg@{{.HOST}}:{{.PG_PORT}}/postgres?sslmode=disable{{end}}'
+      PG_TARGET: '{{if .PG_COCKROACH}}cockroachdb{{else}}postgres{{end}}'
       NAME: '{{.NAME | default "mysqldance-test"}}'
       TIMEOUT: '{{.TIMEOUT | default "180"}}'
       # The container whose mysql client restores a dump (TestMySQLRestoreWithClient).
@@ -703,4 +705,4 @@ tasks:
         fi
         # -p 1: packages share one server, and FLUSH TABLES WITH READ LOCK in one
         # package stalls the writers of another.
-        env MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.TLS_MIN_VERSION}}' MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS='{{.TLS_LEGACY_CIPHERS}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_GZIP_CONTAINER='{{.GZIP_CONTAINER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...
+        env MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.TLS_MIN_VERSION}}' MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS='{{.TLS_LEGACY_CIPHERS}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_GZIP_CONTAINER='{{.GZIP_CONTAINER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' MYSQLDANCE_TEST_PG_TARGET='{{.PG_TARGET}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...

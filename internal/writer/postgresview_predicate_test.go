@@ -1,6 +1,9 @@
 package writer
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The left side of a simple CASE, IN or BETWEEN is judged with each WHEN value,
 // element or bound, one pair at a time (B-283).
@@ -53,4 +56,50 @@ func TestConvertPostgresViewPredicateBoolean(t *testing.T) {
 		{"true between function and flag", sel("(true between abs(`t`.`a`) and `t`.`flag`)"), viewOutput},
 		{"subquery on the left of a list with a boolean", sel("((select `u`.`a` from `u`) in (`t`.`flag`))"), viewCautioned},
 	})
+}
+
+// CockroachDB refuses an IN list whose elements have different types, such as
+// NULL IN (flag, 1) (B-296). PostgreSQL accepts some of those, so the refusal
+// belongs to --target cockroachdb only.
+func TestConvertCockroachDBViewMixedINList(t *testing.T) {
+	env := pgMixedEnv()
+	const from = " from `t`"
+	sel := func(expr string) string { return "select " + expr + " AS `v`" + from }
+	for _, tt := range []struct {
+		name          string
+		body          string
+		refused       bool
+		wantReason    string
+		wantCockroach bool
+	}{
+		{"NULL in flag and 1", sel("(NULL in (`t`.`flag`,1))"), true, "the IN list mixes", true},
+		{"TRUE in flag and 1", sel("(true in (`t`.`flag`,1))"), true, "the IN list mixes", true},
+		{"NULL in TRUE and 1", sel("(NULL in (true,1))"), true, "the IN list mixes", true},
+		{"a in flag and 1", sel("(`t`.`a` in (`t`.`flag`,1))"), true, "boolean column", false},
+		{"a in text and 1", sel("(`t`.`a` in (`t`.`name`,1))"), true, "the IN list mixes", true},
+		{"text column in numbers", sel("(`t`.`name` in (1,2))"), true, "the IN list compares", true},
+		{"a in numbers", sel("(`t`.`a` in (1,2))"), false, "", false},
+		{"true in flag and false", sel("(true in (`t`.`flag`,false))"), false, "", false},
+		{"a in NULL and numbers", sel("(`t`.`a` in (NULL,1,2))"), false, "", false},
+		{"a in string literals", sel("(`t`.`a` in ('1','2'))"), false, "", false},
+		{"a in subquery", "select `t`.`id` AS `v`" + from + " where `t`.`a` in (select `t`.`flag` from `t`)", false, "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stmt, _, reason := convertCockroachDBView("v", "CREATE VIEW `v` AS "+tt.body, env)
+			if !tt.refused {
+				if reason != "" || stmt == "" {
+					t.Errorf("not output: %s", reason)
+				}
+				return
+			}
+			if stmt != "" || !strings.Contains(reason, tt.wantReason) || tt.wantCockroach && !strings.Contains(reason, "CockroachDB") {
+				t.Errorf("stmt = %q, reason = %q, want a CockroachDB refusal with %q", stmt, reason, tt.wantReason)
+			}
+		})
+	}
+
+	// The PostgreSQL target still outputs NULL IN (flag, 1).
+	if stmt, _, reason := convertPostgresView("v", "CREATE VIEW `v` AS "+sel("(NULL in (`t`.`flag`,1))"), env); stmt == "" || reason != "" {
+		t.Errorf("PostgreSQL target: stmt = %q, reason = %q", stmt, reason)
+	}
 }

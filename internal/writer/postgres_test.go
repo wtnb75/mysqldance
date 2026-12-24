@@ -43,10 +43,15 @@ func pgSchema() Schema {
 
 func writeSchemaText(t *testing.T, s Schema) (string, []string) {
 	t.Helper()
+	return writeSchemaTextWith(t, NewPostgres(datafile.Options{}), s)
+}
+
+func writeSchemaTextWith(t *testing.T, w Writer, s Schema) (string, []string) {
+	t.Helper()
 	var warns []string
 	s.Warn = func(w Warning) { warns = append(warns, w.Message) }
 	var b bytes.Buffer
-	if err := NewPostgres(datafile.Options{}).WriteSchema(&b, s); err != nil {
+	if err := w.WriteSchema(&b, s); err != nil {
 		t.Fatal(err)
 	}
 	return b.String(), warns
