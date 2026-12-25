@@ -10,11 +10,11 @@ import (
 
 func TestPlanGzipAddsExtensionToEveryFile(t *testing.T) {
 	p := NewPlanWith("db", []string{"t"}, PlanOptions{Gzip: true})
-	got := []string{p.SchemaFile(), p.DataFile("t"), p.RoutinesFile(), p.ViewsFile(), p.TriggersFile(), p.EventsFile(), p.ConstraintsFile()}
+	got := []string{p.SchemaFile(), p.DataFile("t"), p.RoutinesFile(), p.ViewsFile(), p.TriggersFile(), p.EventsFile(), p.ConstraintsFile(), p.D1File()}
 	got = append(got, p.DataFileParts("t", 2)...)
 	want := []string{
 		"db.00-schema.sql.gz", "db.10-data.t.sql.gz", "db.15-routines.sql.gz", "db.17-views.sql.gz",
-		"db.20-triggers.sql.gz", "db.25-events.sql.gz", "db.90-constraints.sql.gz",
+		"db.20-triggers.sql.gz", "db.25-events.sql.gz", "db.90-constraints.sql.gz", "db.d1.sql.gz",
 		"db.10-data.t.0001.sql.gz", "db.10-data.t.0002.sql.gz",
 	}
 	if !slices.Equal(got, want) {
@@ -56,7 +56,7 @@ func TestIsOwnedCoversGzipNames(t *testing.T) {
 		for _, name := range []string{
 			"db.00-schema.sql", "db.00-schema.sql.gz", "db.10-data.t.sql.gz", "db.10-data.t.0001.sql.gz",
 			"db.15-routines.sql.gz", "db.17-views.sql.gz", "db.20-triggers.sql.gz", "db.25-events.sql.gz",
-			"db.90-constraints.sql.gz",
+			"db.90-constraints.sql.gz", "db.d1.sql", "db.d1.sql.gz",
 		} {
 			if !p.IsOwned(name) {
 				t.Errorf("IsOwned(%q) = false", name)

@@ -41,7 +41,8 @@ var unitRank = map[naming.Kind]int{
 	naming.KindTriggers:    4,
 	naming.KindEvents:      5,
 	naming.KindConstraints: 6,
-	kindUnparsed:           7,
+	naming.KindD1:          7,
+	kindUnparsed:           8,
 }
 
 // ownedUnits sorts the files of an earlier dump of the database of plan in dir

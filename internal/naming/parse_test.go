@@ -27,6 +27,7 @@ func TestParseFile(t *testing.T) {
 		{"triggers", "shop.20-triggers.sql", ParsedFile{DB: "shop", Kind: KindTriggers}, true},
 		{"events", "shop.25-events.sql", ParsedFile{DB: "shop", Kind: KindEvents}, true},
 		{"constraints", "shop.90-constraints.sql", ParsedFile{DB: "shop", Kind: KindConstraints}, true},
+		{"d1", "shop.d1.sql", ParsedFile{DB: "shop", Kind: KindD1}, true},
 		{"long table", "shop.10-data." + long + ".sql", ParsedFile{DB: "shop", Kind: KindData, Table: long}, true},
 		{"part too narrow", "shop.10-data.orders.12.sql", ParsedFile{}, false},
 		{"part not a number", "shop.10-data.orders.abcd.sql", ParsedFile{}, false},
@@ -70,6 +71,7 @@ func TestParseFileInvertsPlanNames(t *testing.T) {
 	check(plan.TriggersFile(), ParsedFile{DB: db, Kind: KindTriggers})
 	check(plan.EventsFile(), ParsedFile{DB: db, Kind: KindEvents})
 	check(plan.ConstraintsFile(), ParsedFile{DB: db, Kind: KindConstraints})
+	check(plan.D1File(), ParsedFile{DB: db, Kind: KindD1})
 	check(plan.DataFile("orders"), ParsedFile{DB: db, Kind: KindData, Table: "orders"})
 	for i, f := range plan.DataFileParts(longTable, 12000) {
 		if i%4000 != 0 {

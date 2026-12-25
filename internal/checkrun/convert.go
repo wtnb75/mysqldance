@@ -62,6 +62,8 @@ func conversionFindings(ctx context.Context, cfg source.Config, opt Options, fs 
 		c.w = writer.NewCockroachDB(datafile.Options{})
 	case source.TargetSQLite:
 		c.w = writer.NewSQLite(datafile.Options{})
+	case source.TargetD1:
+		c.w = writer.NewD1(datafile.Options{})
 	default:
 		return nil, nil
 	}

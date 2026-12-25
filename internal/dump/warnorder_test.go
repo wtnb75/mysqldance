@@ -117,7 +117,7 @@ func runWarnTables(t *testing.T, w writer.Writer, rows gatedRows) (string, error
 	st := &stage{dir: dir}
 	tables := warnTables()
 	var tot dbTotals
-	err := writeTables(context.Background(), opt, []rowSource{rows, rows}, "d", tables, naming.NewPlan("d", []string{"a", "b"}), map[string]string{}, st, &tot)
+	_, err := writeTables(context.Background(), opt, []rowSource{rows, rows}, "d", tables, naming.NewPlan("d", []string{"a", "b"}), map[string]string{}, st, &tot)
 	return log.String(), err
 }
 
@@ -161,7 +161,7 @@ func TestWriteTablesNameClashLogsNoWriteWarnings(t *testing.T) {
 	// Table b is split into two files; the name of the first one is taken.
 	seen := map[string]string{plan.DataFileParts("b", 2)[0]: "something else"}
 	var tot dbTotals
-	err := writeTables(context.Background(), opt, []rowSource{routedRows{}}, "d", warnTables(), plan, seen, &stage{dir: dir}, &tot)
+	_, err := writeTables(context.Background(), opt, []rowSource{routedRows{}}, "d", warnTables(), plan, seen, &stage{dir: dir}, &tot)
 	if err == nil {
 		t.Fatal("want an error for the name that is taken")
 	}

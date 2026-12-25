@@ -1,6 +1,7 @@
 package writer
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -48,6 +49,12 @@ func (s *SQLite) NeedsDefs() bool { return true }
 const (
 	sqlitePragma     = "PRAGMA foreign_keys=OFF;\n"
 	sqliteDataFooter = "COMMIT;\n"
+	// d1Pragma starts the one file of --target d1: foreign key checks are
+	// deferred to the end of the transaction (design 24.2).
+	d1Pragma = "PRAGMA defer_foreign_keys=on;\n"
+	// d1MaxInsertBytes is Cloudflare D1's limit on one SQL statement; a
+	// statement must be under it (design 24.1).
+	d1MaxInsertBytes = 100000
 )
 
 // SetMarker implements Marked.
@@ -62,9 +69,15 @@ func (s *SQLite) dataHeader() string {
 // followed by its indexes; foreign keys are part of the table, which SQLite
 // accepts before the referenced table exists.
 func (s *SQLite) WriteSchema(w io.Writer, sc Schema) error {
+	return writeSQLiteSchema(w, s.mark, sqlitePragma, sc)
+}
+
+// writeSQLiteSchema writes the SQLite schema of sc after header, with mark as
+// the masked-output line. D1 writes the same schema with its own header.
+func writeSQLiteSchema(w io.Writer, mark, header string, sc Schema) error {
 	var out strings.Builder
-	out.WriteString(sqlitePragma)
-	out.WriteString(datafile.MarkLine(s.mark))
+	out.WriteString(header)
+	out.WriteString(datafile.MarkLine(mark))
 	// Reported only once the schema is written, so a failed run says nothing
 	// about a file that was not produced.
 	var warnings warnList
@@ -74,7 +87,15 @@ func (s *SQLite) WriteSchema(w io.Writer, sc Schema) error {
 	// collide in case (R-053).
 	taken := make(map[string]string, len(sc.Tables))
 	for _, t := range sc.Tables {
-		taken[strings.ToLower(t.Name)] = "table " + sqlvalue.QuoteIdent(t.Name)
+		key := strings.ToLower(t.Name)
+		if prev, dup := taken[key]; dup {
+			// SQLite tells ASCII table names apart without regard to case. For
+			// SQLite the dump rejects such tables as file names that collide
+			// (R-053); D1 has one file and no such file name, so it is refused
+			// here.
+			return fmt.Errorf("table %s collides with %s: SQLite names are not case-sensitive", sqlvalue.QuoteIdent(t.Name), prev)
+		}
+		taken[key] = "table " + sqlvalue.QuoteIdent(t.Name)
 	}
 	for _, t := range sc.Tables {
 		def, ok := sc.Defs[t.Name]
@@ -395,8 +416,15 @@ func quoteList(names []string) string {
 // datafile.Write). Each file runs in one transaction, so
 // restoring a large table is not one commit per statement.
 func (s *SQLite) NewRowWriter(db string, t source.TableInfo, open OpenFile) (RowWriter, error) {
+	return newSQLiteRowWriter("sqlite", s.dataHeader(), sqliteDataFooter, s.data, 0, db, t, open, s.replace)
+}
+
+// newSQLiteRowWriter builds the row writer of SQLite and of D1. target is the
+// name of the target in errors; limit > 0 is the exclusive INSERT limit of D1
+// (CutBeforeRow), 0 for SQLite.
+func newSQLiteRowWriter(target, header, footer string, opt datafile.Options, limit int, db string, t source.TableInfo, open OpenFile, replace bool) (*sqliteRowWriter, error) {
 	rw := &sqliteRowWriter{table: t.Name, columns: t.Columns, negZero: make([]int, len(t.Columns)),
-		guard: newUnmappableGuard("sqlite", db, t, s.replace)}
+		guard: newUnmappableGuard(target, db, t, replace), insertLimit: limit}
 	// The type of a column does not change, so only the FLOAT / DOUBLE columns
 	// are looked at for each row.
 	var floatCols []int
@@ -405,7 +433,7 @@ func (s *SQLite) NewRowWriter(db string, t source.TableInfo, open OpenFile) (Row
 			floatCols = append(floatCols, i)
 		}
 	}
-	rw.RowWriter = newStreamWriter(t, open, s.dataHeader(), sqliteDataFooter, sqlvalue.QuoteIdent, s.data,
+	rw.RowWriter = newStreamWriter(t, open, header, footer, sqlvalue.QuoteIdent, opt,
 		func(row []sqlvalue.Value) ([]string, error) {
 			if err := rw.guard.check(row); err != nil {
 				return nil, err
@@ -423,12 +451,29 @@ func (s *SQLite) NewRowWriter(db string, t source.TableInfo, open OpenFile) (Row
 // sqliteRowWriter counts the -0 of each FLOAT / DOUBLE column. SQLite stores a
 // whole-number value of a REAL column as an integer, which drops the sign, so
 // no spelling of the literal brings -0 back (B-093); it is reported instead.
+// For D1 (insertLimit > 0) it also words the error of a row that cannot fit in
+// one INSERT statement, with the key of the row and never its values.
 type sqliteRowWriter struct {
 	RowWriter
-	table   string
-	columns []sqlvalue.Column
-	negZero []int // per column
-	guard   *unmappableGuard
+	table       string
+	columns     []sqlvalue.Column
+	negZero     []int // per column
+	guard       *unmappableGuard
+	insertLimit int
+}
+
+// Write implements RowWriter. A row that is too large for one D1 INSERT
+// statement is reported with the table, the row key and the limit; the values
+// are not shown (design 24.2).
+func (w *sqliteRowWriter) Write(row []sqlvalue.Value) error {
+	err := w.RowWriter.Write(row)
+	var too datafile.RowTooLargeError
+	if err != nil && w.insertLimit > 0 && errors.As(err, &too) {
+		return fmt.Errorf("table %q, %s: one row makes an INSERT statement of %d bytes, which does not fit under the %d-byte limit of --target d1; "+
+			"leave the table out of the data (--exclude-table or --no-data-table) or mask the column",
+			w.guard.db+"."+w.guard.table, w.guard.rowName(row), too.Bytes, too.Limit)
+	}
+	return err
 }
 
 // Warnings implements Warner: one warning per column that held a -0, in column

@@ -123,7 +123,7 @@ func TestParseCheckBadTargetIsTheUsageErrorOfTheDump(t *testing.T) {
 	if _, err := parseArgs([]string{"--target", "oracle", "-o", "out", "shop"}, noEnv); err == nil {
 		t.Fatal("the dump must fail too")
 	}
-	want := `--target must be mysql, sqlite, postgres or cockroachdb, not "oracle"`
+	want := `--target must be mysql, sqlite, postgres, cockroachdb or d1, not "oracle"`
 	if !strings.Contains(checkErr.String(), "mysqldance check: "+want) || !strings.Contains(checkErr.String(), "usage: mysqldance check") {
 		t.Errorf("check wrote:\n%s", checkErr.String())
 	}

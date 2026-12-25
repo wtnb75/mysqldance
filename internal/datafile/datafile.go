@@ -22,6 +22,13 @@ type Options struct {
 	// RowsPerFile is the average number of rows per data file when a table is
 	// split into several files (see Split). 0 writes every table to one file.
 	RowsPerFile uint32
+	// CutBeforeRow makes MaxInsertBytes an exclusive limit that is enforced
+	// before a row: a row that would make the open statement reach
+	// MaxInsertBytes starts a new statement instead, and a row that cannot fit
+	// in a statement of its own is an error (RowTooLargeError). Without it the
+	// statement is cut after the row that reaches MaxInsertBytes, as before.
+	// --target d1 sets it (B-258).
+	CutBeforeRow bool
 }
 
 // Header returns the fixed preamble of every dump file for the given database:

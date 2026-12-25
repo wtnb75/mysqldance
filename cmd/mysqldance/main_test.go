@@ -46,6 +46,7 @@ func TestRunUsageErrors(t *testing.T) {
 		{"missing password file", []string{"--password-file", filepath.Join(t.TempDir(), "none"), "-o", t.TempDir(), "db1"}},
 		{"unknown target", []string{"--target", "oracle", "-o", t.TempDir(), "db1"}},
 		{"empty target", []string{"--target", "", "-o", t.TempDir(), "db1"}},
+		{"rows per file with d1", []string{"--target", "d1", "--rows-per-file", "5", "-o", t.TempDir(), "db1"}},
 		{"zero jobs", []string{"--jobs", "0", "-o", t.TempDir(), "db1"}},
 		{"negative jobs", []string{"-j", "-2", "-o", t.TempDir(), "db1"}},
 		{"too many jobs", []string{"--jobs", "65", "-o", t.TempDir(), "db1"}},
@@ -233,8 +234,19 @@ func TestUsageShowsLatin1AsUTF8(t *testing.T) {
 	}
 }
 
+// --target d1 builds the D1 writer.
+func TestParseArgsTargetD1(t *testing.T) {
+	got, err := parseArgs([]string{"--target", "d1", "-o", "out", "db1"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if _, ok := got.Writer.(*writer.D1); !ok {
+		t.Errorf("Writer = %T, want *writer.D1", got.Writer)
+	}
+}
+
 func TestParseArgsCaseSafeNames(t *testing.T) {
-	for _, target := range []string{"mysql", "sqlite", "postgres", "cockroachdb"} {
+	for _, target := range []string{"mysql", "sqlite", "postgres", "cockroachdb", "d1"} {
 		got, err := parseArgs([]string{"--target", target, "--case-safe-names", "-o", "out", "db1"}, noEnv)
 		if err != nil {
 			t.Fatalf("--target %s: parseArgs: %v", target, err)
@@ -265,6 +277,7 @@ func TestParseArgsDefiner(t *testing.T) {
 		{[]string{"--target", "sqlite", "--definer=keep"}, false},
 		{[]string{"--target", "postgres", "--definer=keep"}, false},
 		{[]string{"--target", "cockroachdb", "--definer=keep"}, false},
+		{[]string{"--target", "d1", "--definer=keep"}, false},
 	} {
 		got, err := parseArgs(append(tt.args, "-o", "out", "db1"), noEnv)
 		if err != nil {
@@ -302,6 +315,7 @@ func TestParseArgsSQLSecurity(t *testing.T) {
 		{[]string{"--target", "sqlite", "--sql-security=invoker"}, false},
 		{[]string{"--target", "postgres", "--sql-security=invoker"}, false},
 		{[]string{"--target", "cockroachdb", "--sql-security=invoker"}, false},
+		{[]string{"--target", "d1", "--sql-security=invoker"}, false},
 	} {
 		got, err := parseArgs(append(tt.args, "-o", "out", "db1"), noEnv)
 		if err != nil {
@@ -378,6 +392,10 @@ func TestParseArgsReplaceUnmappable(t *testing.T) {
 	}
 	if _, err := parseArgs([]string{"--replace-unmappable", "-o", "out", "db1"}, noEnv); err != nil {
 		t.Errorf("--replace-unmappable with --target mysql: %v", err)
+	}
+	// --target d1 takes it too, and --rows-per-file 0 is accepted as the default.
+	if _, err := parseArgs([]string{"--target", "d1", "--replace-unmappable", "--rows-per-file", "0", "-o", "out", "db1"}, noEnv); err != nil {
+		t.Errorf("--target d1 with --replace-unmappable: %v", err)
 	}
 }
 

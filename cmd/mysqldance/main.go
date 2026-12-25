@@ -80,17 +80,18 @@ const (
 	targetSQLite      = "sqlite"
 	targetPostgres    = "postgres"
 	targetCockroachDB = "cockroachdb"
+	targetD1          = "d1"
 )
 
 // validTarget tells whether target is a value of --target.
 func validTarget(target string) bool {
-	return target == targetMySQL || target == targetSQLite || target == targetPostgres || target == targetCockroachDB
+	return target == targetMySQL || target == targetSQLite || target == targetPostgres || target == targetCockroachDB || target == targetD1
 }
 
 // targetUsage is the message for a wrong --target, the same for the dump and for
 // check.
 func targetUsage(target string) string {
-	return fmt.Sprintf("--target must be %s, %s, %s or %s, not %q", targetMySQL, targetSQLite, targetPostgres, targetCockroachDB, target)
+	return fmt.Sprintf("--target must be %s, %s, %s, %s or %s, not %q", targetMySQL, targetSQLite, targetPostgres, targetCockroachDB, targetD1, target)
 }
 
 // The values of --progress.
@@ -358,38 +359,40 @@ rule of a column). They count only as the first argument.
                              README). Only with a mode that uses TLS
   -o, --output DIR           output directory (required). With --archive tar, the
                              path of the archive file
-      --target DBMS          mysql, sqlite, postgres or cockroachdb: the DBMS
-                             the files are written for (default mysql). sqlite,
-                             postgres and cockroachdb write tables, indexes,
-                             data and the views that convert; see the README
+      --target DBMS          mysql, sqlite, postgres, cockroachdb or d1: the
+                             DBMS the files are written for (default mysql).
+                             sqlite, postgres and cockroachdb write tables,
+                             indexes, data and the views that convert; d1
+                             writes one <db>.d1.sql for Cloudflare D1; see the
+                             README
       --no-transaction       with --target mysql, do not put START TRANSACTION
                              and COMMIT around the INSERT statements of a data
                              file. By default each file restores as one
                              transaction. An error with --target sqlite,
-                             postgres or cockroachdb
+                             postgres, cockroachdb or d1
       --definer MODE         strip (default) or keep. strip removes the DEFINER
                              clause of views, triggers, routines and events, so
                              they belong to the user who restores; keep writes
                              it as the server returned it, and the restore
                              fails (error 1449) unless that user exists. No
-                             effect with --target sqlite, postgres or
-                             cockroachdb
+                             effect with --target sqlite, postgres, cockroachdb
+                             or d1
       --sql-security MODE    keep (default) or invoker. keep writes SQL SECURITY
                              of views and routines as the server returned it;
                              invoker makes them SQL SECURITY INVOKER, so they
                              run with the privileges of the caller, not of the
                              definer. It changes what a view shows and what a
                              routine may do. No effect with --target sqlite,
-                             postgres or cockroachdb
+                             postgres, cockroachdb or d1
       --pg-schema DB=SCHEMA  with --target postgres or cockroachdb, name the
                              schema a database becomes (default: the database's
                              own name). For a database whose name starts with
                              pg_, which PostgreSQL reserves. Repeatable; SCHEMA
                              is at most 63 bytes and does not start with pg_.
                              File names keep the database name
-      --replace-unmappable   with --target sqlite, postgres or cockroachdb, write
-                             a value that has bytes its character set has no
-                             character for
+      --replace-unmappable   with --target sqlite, postgres, cockroachdb or d1,
+                             write a value that has bytes its character set has
+                             no character for
                              (cp932, sjis, ujis, gbk, big5 and others) as the "?"
                              the server returns, with a warning per column,
                              instead of stopping. No effect with --target mysql,
@@ -409,9 +412,13 @@ rule of a column). They count only as the first argument.
                              collide. Changes the file names that have an
                              upper-case letter in them
       --rows-per-insert N    average rows per INSERT statement (default 1000)
-      --max-insert-bytes N   size cap of one INSERT statement (default 1048576)
+      --max-insert-bytes N   size cap of one INSERT statement (default 1048576).
+                             With --target d1 the statement is cut before the
+                             row that would reach the limit, and the limit is
+                             the smaller of N and D1's 100,000 bytes
       --rows-per-file N      split a table into files of N rows on average,
-                             named TABLE.0001.sql, ... (default 0 = no split)
+                             named TABLE.0001.sql, ... (default 0 = no split;
+                             an error with --target d1)
       --compress METHOD      none (default) or gzip: write every file as
                              FILE.sql.gz. Cannot be combined with --git-commit
                              or --summary; see the README
@@ -747,6 +754,8 @@ rule of a column). They count only as the first argument.
 		return usage("--rows-per-insert must be between 1 and %d", uint64(math.MaxUint32))
 	case rowsPerFile > math.MaxUint32:
 		return usage("--rows-per-file must be between 0 and %d", uint64(math.MaxUint32))
+	case target == targetD1 && rowsPerFile != 0:
+		return usage("--rows-per-file cannot be used with --target %s", targetD1)
 	case maxInsertBytes <= 0:
 		return usage("--max-insert-bytes must be positive")
 	case port <= 0 || port > 65535:
@@ -892,6 +901,8 @@ rule of a column). They count only as the first argument.
 	switch target {
 	case targetSQLite:
 		opt.Writer = writer.NewSQLite(data).WithReplaceUnmappable(replaceUnmappable)
+	case targetD1:
+		opt.Writer = writer.NewD1(data).WithReplaceUnmappable(replaceUnmappable)
 	case targetPostgres:
 		opt.Writer = writer.NewPostgres(data).WithSchemaNames(schemaNames).WithReplaceUnmappable(replaceUnmappable)
 	case targetCockroachDB:

@@ -24,7 +24,7 @@ type Options struct {
 	DBs    []string
 	Log    *slog.Logger
 	// Target is the --target of the dump that check asks about (mysql, sqlite,
-	// postgres or cockroachdb; empty means mysql). NoScan leaves out the checks that read rows.
+	// postgres, cockroachdb or d1; empty means mysql). NoScan leaves out the checks that read rows.
 	// ReplaceUnmappable is the --replace-unmappable of that dump, and
 	// CaseSafeNames its --case-safe-names.
 	Target            string
