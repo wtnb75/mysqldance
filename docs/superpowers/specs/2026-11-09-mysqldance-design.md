@@ -685,8 +685,9 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
     - CockroachDB v26.4.0 は、`NULL IN (flag, 1)` のほか、左辺が `NULL` でない型の混ざるリスト（`a IN (flag, 1)`、`TRUE IN (flag, 1)`、`a IN (name, 1)` など）も拒否し、型の合わない `name IN (1, 2)` も拒否することを実測した（`a IN ('1', '2')` と `NULL IN (flag, TRUE)` は通る）。`--target cockroachdb` では、IN リストの要素の型が混ざる形と、左辺とリストの型が合わない形を警告して出力しない。`--target postgres` では従来どおり（`NULL IN (flag, 1)` は出力する）。`check --target cockroachdb` は `postgres` と同じ値の検査（C09 / C11 / C17）を行う。`--pg-schema` も `cockroachdb` で使える。
     - 追加の実測（確認日: 2026-12-25。CockroachDB v26.4.0 の `CREATE VIEW`）と、それに合わせた判定。前の項の「型の混ざる形」だけでは、拒否される形が出力されていた。
       - 系統（boolean、数、文字列、JSON、バイナリ、日付時刻、interval、bit）が違うオペランドは拒否される（`s IN (json列)`、`s IN (1)`、`d IN (1)`、`bit列 IN (0, 1)`、`d IN (interval列)`）。
-      - 数は整数 < decimal < 浮動小数、日付時刻は date < timestamp < timestamptz の順があり、リストの型は先頭の列で決まる。後ろにそれより下の列がある形（`NULL IN (decimal列, int列)`）と、左辺が上の形（`decimal列 IN (int列)`）は拒否される。`int列 IN (decimal列)` と `int列 IN (bigint列)` は通る。
-      - 整数の列と小数のリテラル（`int列 IN (1, 2.5)`、`2.5 IN (int列)`）は拒否される。`2.0` と `1e3` は通る。リテラルだけのリスト `NULL IN (1, 2.5)` は通る。
+      - 数は整数 < decimal < 浮動小数、日付時刻は date < timestamp < timestamptz の順がある。長さ 3 までの全リスト（数 930 通り、日付時刻 156 通り）で、次の規則が実測と一致した。列は左から順に型を決め、前の列より下の列があると拒否される（`NULL IN (decimal列, int列)`、`NULL IN (int列, double列, decimal列)`）。左辺の列は先頭の列より上だと拒否される（`decimal列 IN (int列)`）。左辺のリテラルは、リストの最も上の列より上だと拒否される（`2.5 IN (int列)` は拒否、`2.5 IN (int列, decimal列)` は通る）。
+      - 小数のリテラルは、列が整数だけのリスト（`int列 IN (1, 2.5)`）と、整数の列を左辺にしたリテラルだけのリストで拒否される。`int列 IN (int列, decimal列, 2.5)`、`2.0`、`1e3`、`NULL IN (1, 2.5)` は通る。
+      - `BIT` のリテラルは `SHOW CREATE VIEW` が `0x01` の形で書き、変換器が元から拒否するので、追加の判定はない。
       - 文字列リテラルは相手の型として解釈される（`d IN ('2020-01-01', d)` は通る）。解釈できない値（`NULL IN (flag, 'x')`）と式（`NULL IN (flag, a + 1)`）は拒否されるが、型を推論しないので、boolean と並ぶ形だけを警告つきで出力する。式が先頭の列より前にあるリストは、列の順を判定しない。
       - ビューを通して読む列は、すべての枝の型が同じなら型を引き継ぐ。
       - `CHECK` 制約の IN リストも拒否されるが（`CHECK (a IN (flag, 2))`）、判定せず、`README.md` に書いた。

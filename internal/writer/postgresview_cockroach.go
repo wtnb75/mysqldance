@@ -145,11 +145,12 @@ func checkCockroachDBInList(toks []viewTok, resolved map[*viewTok]pgColumn) (rea
 	return "", cautions
 }
 
-// cockroachINRefusal tells why CockroachDB cannot type "left IN (list)". The
-// first column of the list sets the type of the list (measured on v26.4.0):
-// the other operands must be of its family, a later column must not be
-// narrower, the left side must not be wider, and an integer list takes no
-// fraction. Literals otherwise adapt.
+// cockroachINRefusal tells why CockroachDB cannot type "left IN (list)".
+// Measured on v26.4.0 with all lists of up to three operands: the columns type
+// the list from left to right, so a column must not be narrower than one before
+// it; a column on the left must not be wider than the first one, and a literal
+// on the left not wider than the widest one; and a list that stays an integer
+// list takes no fraction. All operands must be of one family.
 func cockroachINRefusal(left pgOperand, list []pgOperand) string {
 	known := func(o pgOperand) bool { return o.kind != pgTypeUnknown && o.kind != pgTypeAny }
 	anchor := slices.IndexFunc(list, func(o pgOperand) bool { return o.column && known(o) })
@@ -169,31 +170,39 @@ func cockroachINRefusal(left pgOperand, list []pgOperand) string {
 	if known(left) && left.kind.family() != typ.family() {
 		return fmt.Sprintf("compares %s with %s", left.kind.phrase(), typ.phrase())
 	}
-	// An expression before the first column may set the type instead.
-	before := list
-	if anchor >= 0 {
-		before = list[:anchor]
-	}
-	if slices.ContainsFunc(before, func(o pgOperand) bool { return o.kind == pgTypeUnknown && !o.str }) {
-		return ""
-	}
+	// An expression may widen the type, and one before the first column may
+	// set it.
+	opaque := func(o pgOperand) bool { return o.kind == pgTypeUnknown && !o.str }
 	fraction := slices.ContainsFunc(list, func(o pgOperand) bool { return !o.column && o.kind == pgTypeDecimal })
 	if anchor < 0 {
-		if fraction && left.column && left.kind == pgTypeInteger {
+		if fraction && left.column && left.kind == pgTypeInteger && !slices.ContainsFunc(list, opaque) {
 			return "compares an integer with a fraction"
 		}
 		return ""
 	}
+	if slices.ContainsFunc(list[:anchor], opaque) {
+		return ""
+	}
+	widest := typ
 	for _, o := range list[anchor+1:] {
-		if o.column && known(o) && o.kind < typ {
-			return fmt.Sprintf("has %s after %s", o.kind.phrase(), typ.phrase())
+		if o.column && known(o) {
+			if o.kind < widest {
+				return fmt.Sprintf("has %s after %s", o.kind.phrase(), widest.phrase())
+			}
+			widest = o.kind
 		}
 	}
-	if fraction && typ == pgTypeInteger {
-		return "mixes an integer and a fraction"
-	}
-	if known(left) && left.kind > typ {
+	if known(left) && left.column && left.kind > typ {
 		return fmt.Sprintf("compares %s with %s", left.kind.phrase(), typ.phrase())
+	}
+	if slices.ContainsFunc(list, opaque) {
+		return ""
+	}
+	if known(left) && !left.column && left.kind > widest {
+		return fmt.Sprintf("compares %s with %s", left.kind.phrase(), widest.phrase())
+	}
+	if fraction && widest == pgTypeInteger {
+		return "mixes an integer and a fraction"
 	}
 	return ""
 }

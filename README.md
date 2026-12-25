@@ -476,9 +476,9 @@ The foreign keys are in the last file because the data files run in table-name o
 - A non-unique prefix index (`KEY (col(10))`) is an ordinary index on the whole column or columns, with `DESC` kept. It is never `USING hash` (which CockroachDB rejects) and is never an expression index. UNIQUE indexes and primary keys are written as for `--target postgres` (a UNIQUE prefix index is still an expression index; the primary key is on the whole column with its warning).
 - A view with an `IN` list that CockroachDB cannot type is not output; it gets a warning that names the `IN` list. CockroachDB gives the whole list one type, while PostgreSQL accepts some of these lists. The shapes, measured on v26.4.0, are:
   - operands of different kinds (boolean, number, string, JSON, binary, date and time, interval, bit), such as `NULL IN (flag, 1)`, `s IN (json_column)` or `bit_column IN (0, 1)`;
-  - a list whose first column is wider than a later one (integer < decimal < floating point, date < datetime < timestamp), such as `NULL IN (decimal_column, int_column)`;
-  - a left side wider than that first column, such as `decimal_column IN (int_column)`;
-  - a fraction in an integer list or against an integer column, such as `int_column IN (1, 2.5)`.
+  - a list with a column narrower than one before it (integer < decimal < floating point, date < datetime < timestamp), such as `NULL IN (decimal_column, int_column)` or `NULL IN (int_column, double_column, decimal_column)`;
+  - a column on the left wider than the first column of the list, such as `decimal_column IN (int_column)`, or a fraction on the left of a list of integers, such as `2.5 IN (int_column)`;
+  - a fraction with integers only, such as `int_column IN (1, 2.5)` (`int_column IN (decimal_column, 2.5)` is output).
 
   A column read through another view keeps its type. A list with a boolean and a value of unknown type after `NULL` is output with a warning. The type of an expression is not inferred, and lists in subqueries and derived tables are not all judged, so CockroachDB can still refuse a view at restore time.
 - `CHECK` constraints are not judged this way: one with such an `IN` list, such as `CHECK (a IN (flag, 2))`, is output and the constraints file fails to restore.

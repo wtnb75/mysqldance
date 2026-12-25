@@ -38,6 +38,15 @@ func unmappableTargets() []unmappableTarget {
 			},
 		},
 		{
+			name:   "cockroachdb",
+			writer: func(r bool) Writer { return NewCockroachDB(datafile.Options{}).WithReplaceUnmappable(r) },
+			table:  func() source.TableInfo { return pgInfo },
+			row: func(id string, s sqlvalue.Value) []sqlvalue.Value {
+				cell := func(typ, v string) sqlvalue.Value { return sqlvalue.NewValue(typ, []byte(v), false) }
+				return []sqlvalue.Value{cell("INT", id), cell("TINYINT", "1"), cell("BIT", "\x01"), s, cell("TIMESTAMP", "2024-01-02 03:04:05")}
+			},
+		},
+		{
 			name:   "postgres",
 			writer: func(r bool) Writer { return NewPostgres(datafile.Options{}).WithReplaceUnmappable(r) },
 			table:  func() source.TableInfo { return pgInfo },

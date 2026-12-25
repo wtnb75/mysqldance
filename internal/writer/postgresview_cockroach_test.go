@@ -61,6 +61,13 @@ func TestConvertCockroachDBViewINTypes(t *testing.T) {
 		{"`s` in (1)", true},
 		{"`d` in (1)", true},
 		{"`bt` in (0,1)", true},
+		// A list of up to three columns is typed from left to right.
+		{"NULL in (`i`,`dbl`,`dec`)", true},
+		{"NULL in (`i`,`dec`,`dbl`)", false},
+		{"NULL in (`i`,`dec`,2.5)", false},
+		{"`i` in (`i`,`dec`,2.5)", false},
+		{"2.5 in (`i`,`dec`)", false},
+		{"2.5 in (`i`,1)", true},
 		{"NULL in (`bt`,1)", true},
 		{"NULL in (`bt`,`bt`)", false},
 		// An expression may set the type of the list, so the order of the
