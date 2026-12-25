@@ -43,9 +43,10 @@ type Postgres struct {
 	data datafile.Options
 	// schemas maps a MySQL database name to the schema it becomes, for the
 	// databases named by --pg-schema; any other database keeps its own name.
-	schemas map[string]string
-	replace bool   // --replace-unmappable
-	mark    string // the masked-output line (B-175), or ""
+	schemas   map[string]string
+	replace   bool   // --replace-unmappable
+	mark      string // the masked-output line (B-175), or ""
+	cockroach bool   // --target cockroachdb (B-296)
 }
 
 // SetMarker implements Marked.
@@ -62,6 +63,12 @@ func (p *Postgres) WithReplaceUnmappable(replace bool) *Postgres {
 // NewPostgres returns a PostgreSQL writer. opt controls the INSERT statements
 // and the splitting of large tables.
 func NewPostgres(opt datafile.Options) *Postgres { return &Postgres{data: opt} }
+
+// NewCockroachDB returns a writer for CockroachDB: the PostgreSQL writer with
+// the two differences of B-296 (non-unique prefix indexes on the whole columns,
+// and mixed-type IN lists left out). opt controls the INSERT statements and
+// the splitting of large tables.
+func NewCockroachDB(opt datafile.Options) *Postgres { return &Postgres{data: opt, cockroach: true} }
 
 // WithSchemaNames sets the schema names given by --pg-schema (see
 // ParsePGSchemas) and returns p.
@@ -221,12 +228,16 @@ func (p *Postgres) WriteSchema(w io.Writer, s Schema) error {
 		if !ok {
 			return fmt.Errorf("table %s: no table definition was read", sqlvalue.QuoteIdent(t.Name))
 		}
-		if err := writePostgresTable(&out, t, def, taken, warnings.add); err != nil {
+		if err := writePostgresTable(&out, t, def, taken, warnings.add, p.cockroach); err != nil {
 			return fmt.Errorf("table %s: %w", sqlvalue.QuoteIdent(t.Name), err)
 		}
 	}
 	env := newPGViewEnv(s.Defs)
-	writeViews(&out, s, pgDialect, &env, taken, warnings.noTable)
+	dialect := pgDialect
+	if p.cockroach {
+		dialect = cockroachDialect
+	}
+	writeViews(&out, s, dialect, &env, taken, warnings.noTable)
 	if _, err := io.WriteString(w, out.String()); err != nil {
 		return err
 	}
@@ -235,7 +246,7 @@ func (p *Postgres) WriteSchema(w io.Writer, s Schema) error {
 }
 
 func writePostgresTable(out *strings.Builder, t source.TableInfo, def source.TableDef, taken map[string]string,
-	warnf func(table, format string, a ...any)) error {
+	warnf func(table, format string, a ...any), cockroach bool) error {
 	table := sqlvalue.QuotePGIdent(pgShortName(t.Name))
 	myTable := sqlvalue.QuoteIdent(t.Name)
 	// warn prefixes the table; the name is an argument, never part of the format.
@@ -303,7 +314,7 @@ func writePostgresTable(out *strings.Builder, t source.TableInfo, def source.Tab
 			if isPrimary {
 				warn("index %s covers a column prefix; the whole column is indexed", myName)
 			} else {
-				converted, err := postgresPrefixIndex(ix, byName)
+				converted, err := postgresPrefixIndex(ix, byName, cockroach)
 				if err != nil {
 					lost := ""
 					if ix.Unique {
@@ -553,7 +564,11 @@ func (p *Postgres) NewRowWriter(db string, t source.TableInfo, open OpenFile) (R
 		return fail(err)
 	}
 
-	guard := newUnmappableGuard("postgres", db, t, p.replace)
+	target := "postgres"
+	if p.cockroach {
+		target = "cockroachdb"
+	}
+	guard := newUnmappableGuard(target, db, t, p.replace)
 	literal := func(row []sqlvalue.Value) ([]string, error) {
 		if len(row) != len(kinds) {
 			return nil, wrap(fmt.Errorf("a row has %d values for %d columns", len(row), len(kinds)))

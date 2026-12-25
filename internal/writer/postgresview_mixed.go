@@ -30,10 +30,12 @@ const (
 
 type pgOperand struct {
 	class pgOperandClass
+	kind  pgTypeClass
 	name  string // how a warning names a boolean column or a number
 	// column is true for a column whose table or view is known and that is not
 	// generated: it tells a column that is not boolean from a number literal.
 	column bool
+	str    bool // a string literal: its type is unknown, but it adapts
 }
 
 type pgMixed struct {
@@ -125,9 +127,13 @@ func (m *pgMixed) operand(lo, hi int) pgOperand {
 	t := m.sig[lo]
 	switch {
 	case hi-lo == 1 && t.kind == tokNumber:
-		return pgOperand{class: pgNumber, name: "a number"}
-	case hi-lo == 1 && (isWord(t, "null") || isWord(t, "true") || isWord(t, "false")):
-		return pgOperand{class: pgAnyType}
+		return pgOperand{class: pgNumber, name: "a number", kind: pgNumberKind(t.text)}
+	case hi-lo == 1 && t.kind == tokString:
+		return pgOperand{class: pgUnknown, str: true}
+	case hi-lo == 1 && isWord(t, "null"):
+		return pgOperand{class: pgAnyType, kind: pgTypeAny}
+	case hi-lo == 1 && (isWord(t, "true") || isWord(t, "false")):
+		return pgOperand{class: pgAnyType, kind: pgTypeBoolean}
 	case m.sig.op(lo, "-", "+"):
 		// A signed number; a negated expression is not judged.
 		if o := m.operand(lo+1, hi); o.class == pgNumber && o.name == "a number" {
@@ -140,9 +146,9 @@ func (m *pgMixed) operand(lo, hi int) pgOperand {
 		}
 		name := columnName(unquoteIdent(m.sig[hi-1].text), col.View)
 		if col.Boolean {
-			return pgOperand{class: pgBoolean, name: name, column: true}
+			return pgOperand{class: pgBoolean, name: name, column: true, kind: pgTypeBoolean}
 		}
-		return pgOperand{class: pgNumber, name: "the column " + name + ", which is not boolean", column: true}
+		return pgOperand{class: pgNumber, name: "the column " + name + ", which is not boolean", column: true, kind: col.Kind}
 	}
 	return unknown
 }

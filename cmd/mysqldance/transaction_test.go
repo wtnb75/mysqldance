@@ -29,7 +29,7 @@ func TestNoTransactionFlag(t *testing.T) {
 // SQLite and PostgreSQL data files always run in one transaction, so the flag
 // is refused for them instead of being ignored.
 func TestNoTransactionNeedsMySQL(t *testing.T) {
-	for _, target := range []string{"sqlite", "postgres"} {
+	for _, target := range []string{"sqlite", "postgres", "cockroachdb"} {
 		var stderr bytes.Buffer
 		_, err := parseArgsTo([]string{"--target", target, "--no-transaction", "-o", "out", "db1"}, noEnv, &stderr)
 		if !errors.Is(err, errUsage) {

@@ -58,6 +58,8 @@ func conversionFindings(ctx context.Context, cfg source.Config, opt Options, fs 
 	switch opt.Target {
 	case source.TargetPostgres:
 		c.w = writer.NewPostgres(datafile.Options{})
+	case source.TargetCockroachDB:
+		c.w = writer.NewCockroachDB(datafile.Options{})
 	case source.TargetSQLite:
 		c.w = writer.NewSQLite(datafile.Options{})
 	default:
@@ -157,7 +159,7 @@ func (c *conversion) database(ctx context.Context, db string, r databaseReader) 
 	if err != nil {
 		return c.unreadable(ctx, finding.Database, db, "the table definitions", err)
 	}
-	if c.target == source.TargetPostgres {
+	if c.target == source.TargetPostgres || c.target == source.TargetCockroachDB {
 		dropZeroDefaults(defs)
 	}
 	for i := range tables {

@@ -31,10 +31,16 @@ type pgPrefixIndex struct {
 // non-unique index keeps the whole columns only if their rows are certain to
 // fit. Otherwise a single non-unique column becomes a hash index, and any other
 // index one over expressions of the prefixes, if its rows are certain to fit.
-// The error says why the index cannot be output. cols holds every column of ix
-// by name.
-func postgresPrefixIndex(ix source.IndexDef, cols map[string]source.ColumnDef) (pgPrefixIndex, error) {
+// With cockroach, a non-unique index is always an ordinary index on the whole
+// columns, since CockroachDB has no such btree size limit and rejects hash
+// indexes (B-296). The error says why the index cannot be output. cols holds
+// every column of ix by name.
+func postgresPrefixIndex(ix source.IndexDef, cols map[string]source.ColumnDef, cockroach bool) (pgPrefixIndex, error) {
 	if !ix.Unique {
+		if cockroach {
+			list := pgWholeColumnKeys(ix.Parts)
+			return pgPrefixIndex{keys: list, became: "it is a btree on the whole of " + list + ", which CockroachDB accepts"}, nil
+		}
 		// Cloned: the parts are shared with the table definition.
 		whole := slices.Clone(ix.Parts)
 		for i := range whole {
@@ -59,6 +65,19 @@ func postgresPrefixIndex(ix source.IndexDef, cols map[string]source.ColumnDef) (
 		return pgPrefixIndex{}, err
 	}
 	return pgPrefixIndex{keys: list, became: "it is created on " + list + ", which a query on the whole of a prefixed column cannot use for that column"}, nil
+}
+
+// pgWholeColumnKeys renders the whole columns of parts, with DESC, for an index
+// whose prefixes were dropped.
+func pgWholeColumnKeys(parts []source.IndexPart) string {
+	keys := make([]string, len(parts))
+	for i, p := range parts {
+		keys[i] = pgQuote(p.Column)
+		if p.Desc {
+			keys[i] += " DESC"
+		}
+	}
+	return strings.Join(keys, ", ")
 }
 
 // pgBtreeKeys returns the key list of a btree index over parts, with an

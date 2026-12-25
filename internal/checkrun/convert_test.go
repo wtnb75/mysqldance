@@ -223,3 +223,41 @@ func TestABrokenConnectionStopsTheCheck(t *testing.T) {
 		}
 	}
 }
+
+// C11 under --target cockroachdb uses the CockroachDB writer: values it cannot
+// hold are found as for --target postgres, and indexes are written as for
+// CockroachDB.
+func TestCockroachDBTargetInCheck(t *testing.T) {
+	f := &fakeReader{}
+	f.add("t", []source.ColumnDef{
+		column("s", "varchar", "varchar(10)"),
+		column("b", "tinyint", "tinyint(1)"),
+		{Name: "body", DataType: "longtext", Type: "longtext"},
+	}, []string{"a\x00b", "2", "x"})
+	d := f.defs["t"]
+	d.Indexes = []source.IndexDef{{Name: "k", Parts: []source.IndexPart{{Column: "body", Prefix: true, PrefixLen: 10}}}}
+	f.defs["t"] = d
+	c := &conversion{w: writer.NewCockroachDB(datafile.Options{}), target: source.TargetCockroachDB}
+	if err := c.database(context.Background(), "d", f); err != nil {
+		t.Fatal(err)
+	}
+	Sort(c.out)
+	var got, warns []string
+	for _, g := range c.out {
+		if g.ID != "C11" {
+			t.Errorf("unexpected finding %+v", g)
+		}
+		switch g.Severity {
+		case finding.Error:
+			got = append(got, g.Object)
+		case finding.Warn:
+			warns = append(warns, g.Message)
+		}
+	}
+	if len(got) != 2 {
+		t.Errorf("C11 errors = %q, want values of s and b", got)
+	}
+	if len(warns) == 0 || !strings.Contains(strings.Join(warns, "\n"), "btree on the whole") {
+		t.Errorf("C11 warnings = %q, want the CockroachDB index warning", warns)
+	}
+}

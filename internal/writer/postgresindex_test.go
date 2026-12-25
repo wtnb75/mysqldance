@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"mysqldance/internal/datafile"
 	"mysqldance/internal/source"
 	"mysqldance/internal/sqlvalue"
 )
@@ -267,5 +268,77 @@ func TestPostgresPrefixWholeColumnIndex(t *testing.T) {
 				t.Errorf("warnings = %q, want one with %q", warns, tc.warn)
 			}
 		})
+	}
+}
+
+// --target cockroachdb never uses hash or expression indexes for a non-unique
+// prefix index: it is an ordinary index over the whole columns. Unique and
+// primary keys are written as for --target postgres.
+func TestCockroachDBPrefixIndex(t *testing.T) {
+	body := textCol("body", "longtext", "utf8mb4")
+	raw := textCol("raw", "longblob", "")
+	a := textCol("a", "text", "ascii")
+	b := textCol("b", "text", "ascii")
+	long := textCol("v", "varchar(674)", "utf8mb4")
+	id := source.ColumnDef{Name: "id", Type: "int", DataType: "int"}
+	part := func(col string) source.IndexPart { return source.IndexPart{Column: col} }
+	desc := func(p source.IndexPart) source.IndexPart { p.Desc = true; return p }
+	const whole = "btree on the whole"
+
+	for _, tc := range []struct {
+		name   string
+		unique bool
+		cols   []source.ColumnDef
+		parts  []source.IndexPart
+		want   string
+		warn   string
+	}{
+		{name: "single text", cols: []source.ColumnDef{body}, parts: []source.IndexPart{prefixPart("body", 100)},
+			want: `CREATE INDEX "t__k" ON "t" ("body");`, warn: whole},
+		{name: "single blob", cols: []source.ColumnDef{raw}, parts: []source.IndexPart{prefixPart("raw", 100)},
+			want: `CREATE INDEX "t__k" ON "t" ("raw");`, warn: whole},
+		{name: "descending", cols: []source.ColumnDef{body}, parts: []source.IndexPart{desc(prefixPart("body", 100))},
+			want: `CREATE INDEX "t__k" ON "t" ("body" DESC);`, warn: whole},
+		{name: "long varchar", cols: []source.ColumnDef{long}, parts: []source.IndexPart{prefixPart("v", 10)},
+			want: `CREATE INDEX "t__k" ON "t" ("v");`, warn: whole},
+		{name: "several columns", cols: []source.ColumnDef{a, b, id},
+			parts: []source.IndexPart{prefixPart("a", 10), desc(prefixPart("b", 10)), part("id")},
+			want:  `CREATE INDEX "t__k" ON "t" ("a", "b" DESC, "id");`, warn: whole},
+		{name: "unique text", unique: true, cols: []source.ColumnDef{body},
+			parts: []source.IndexPart{prefixPart("body", 673)},
+			want:  `CREATE UNIQUE INDEX "t__k" ON "t" (left("body", 673));`, warn: "left"},
+		{name: "unique text over the limit", unique: true, cols: []source.ColumnDef{body},
+			parts: []source.IndexPart{prefixPart("body", 674)}, warn: "is not output"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warns := writeSchemaTextWith(t, NewCockroachDB(datafile.Options{}), prefixSchema(tc.unique, tc.cols, tc.parts...))
+			if tc.want != "" && !strings.Contains(got, tc.want+"\n") {
+				t.Errorf("no %q in:\n%s", tc.want, got)
+			}
+			if tc.want == "" && strings.Contains(got, "INDEX") {
+				t.Errorf("the index is output:\n%s", got)
+			}
+			if strings.Contains(got, "hash") || strings.Contains(got, "left(") && !tc.unique {
+				t.Errorf("non-unique index uses hash or an expression:\n%s", got)
+			}
+			if !containsAny(warns, tc.warn) {
+				t.Errorf("warnings = %q, want one with %q", warns, tc.warn)
+			}
+		})
+	}
+
+	// The primary key is the same as --target postgres: the whole column,
+	// with the prefix warning it already has.
+	s := prefixSchema(false, []source.ColumnDef{body}, source.IndexPart{Column: "body"})
+	d := s.Defs["t"]
+	d.Indexes = append([]source.IndexDef{{Name: "PRIMARY", Unique: true, Kind: "BTREE",
+		Parts: []source.IndexPart{prefixPart("body", 100)}}}, d.Indexes...)
+	s.Defs["t"] = d
+	got, warns := writeSchemaTextWith(t, NewCockroachDB(datafile.Options{}), s)
+	if !strings.Contains(got, `CONSTRAINT "t__PRIMARY" PRIMARY KEY ("body")`) {
+		t.Errorf("primary key is not on the whole column:\n%s", got)
+	}
+	if !containsAny(warns, "index `PRIMARY` covers a column prefix; the whole column is indexed") {
+		t.Errorf("warnings = %q", warns)
 	}
 }

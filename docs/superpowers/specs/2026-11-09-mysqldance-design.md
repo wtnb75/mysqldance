@@ -680,6 +680,18 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
     - 統合テスト（`TestPostgresPrefixHashIndex`、`TestPostgresPrefixExpressionIndexes`）で、圧縮の効かない 10,000 文字の値が復元できること、上の境界の大きさの行が式のインデックスのまま入ることを確かめる。
   - 対応（B-287。確認日: 2026-12-24）: 非 UNIQUE の接頭辞インデックスは、単一列でも複数列でも、**列全体の値が必ず btree に収まるなら、列全体の btree** にする（`DESC` は残す。範囲検索と `ORDER BY` に使え、CockroachDB にも復元できる）。収まるかは、上と同じ計算を接頭辞なしの列で行う（`NULL` のときのヘッダーを含む）。`TEXT` / `TINYTEXT` / `BLOB` / `TINYBLOB` は上限なしと扱う。収まると言えないときは B-251 のまま（単一列は `hash`、複数列は式の btree か警告）。UNIQUE は変えない。B-251 の「単一列の非 UNIQUE は `hash`」はこの条件で上書きする。
     - 統合テスト（`TestPostgresPrefixWholeColumnRestore`）で、`utf8mb4` の `VARCHAR(673)` に 4 バイト文字 673 個（圧縮が効かない値）を入れた行が、PostgreSQL と CockroachDB v26.4.0 の列全体の btree に復元できることを確かめる。
+  - 対応（B-296。確認日: 2026-12-24）: `--target cockroachdb` を `postgres` の writer の派生として足した。`--target postgres` の出力は変えていない。
+    - 2026-12-24 の実測: CockroachDB v26.4.0（単一ノード）では、圧縮の効かない 3,000 / 16,000 / 100,000 / 1,000,000 / 4,000,000 バイトの値が、普通のインデックス、UNIQUE、主キーのどれにも入った。4 MB を超える大きさと複数ノードは未確認。そのため非 UNIQUE の接頭辞インデックスは、単一列でも複数列でも、列全体の普通のインデックス（`DESC` は残す）にし、`hash` も式も使わない。UNIQUE と主キーは `postgres` と同じ出し方（UNIQUE の接頭辞は式のまま）にした。
+    - CockroachDB v26.4.0 は、`NULL IN (flag, 1)` のほか、左辺が `NULL` でない型の混ざるリスト（`a IN (flag, 1)`、`TRUE IN (flag, 1)`、`a IN (name, 1)` など）も拒否し、型の合わない `name IN (1, 2)` も拒否することを実測した（`a IN ('1', '2')` と `NULL IN (flag, TRUE)` は通る）。`--target cockroachdb` では、IN リストの要素の型が混ざる形と、左辺とリストの型が合わない形を警告して出力しない。`--target postgres` では従来どおり（`NULL IN (flag, 1)` は出力する）。`check --target cockroachdb` は `postgres` と同じ値の検査（C09 / C11 / C17）を行う。`--pg-schema` も `cockroachdb` で使える。
+    - 追加の実測（確認日: 2026-12-25。CockroachDB v26.4.0 の `CREATE VIEW`）と、それに合わせた判定。前の項の「型の混ざる形」だけでは、拒否される形が出力されていた。
+      - 系統（boolean、数、文字列、JSON、バイナリ、日付時刻、interval、bit）が違うオペランドは拒否される（`s IN (json列)`、`s IN (1)`、`d IN (1)`、`bit列 IN (0, 1)`、`d IN (interval列)`）。
+      - 数は整数 < decimal < 浮動小数、日付時刻は date < timestamp < timestamptz の順がある。長さ 3 までの全リスト（数 930 通り、日付時刻 156 通り）で、次の規則が実測と一致した。列は左から順に型を決め、前の列より下の列があると拒否される（`NULL IN (decimal列, int列)`、`NULL IN (int列, double列, decimal列)`）。左辺の列は先頭の列より上だと拒否される（`decimal列 IN (int列)`）。左辺のリテラルは、リストの最も上の列より上だと拒否される（`2.5 IN (int列)` は拒否、`2.5 IN (int列, decimal列)` は通る）。
+      - 小数のリテラルは、列が整数だけのリスト（`int列 IN (1, 2.5)`）と、整数の列を左辺にしたリテラルだけのリストで拒否される。`int列 IN (int列, decimal列, 2.5)`、`2.0`、`1e3`、`NULL IN (1, 2.5)` は通る。
+      - `BIT` のリテラルは `SHOW CREATE VIEW` が `0x01` の形で書き、変換器が元から拒否するので、追加の判定はない。
+      - 文字列リテラルは相手の型として解釈される（`d IN ('2020-01-01', d)` は通る）。解釈できない値（`NULL IN (flag, 'x')`）と式（`NULL IN (flag, a + 1)`）は拒否されるが、型を推論しないので、boolean と並ぶ形だけを警告つきで出力する。式が先頭の列より前にあるリストは、列の順を判定しない。
+      - ビューを通して読む列は、すべての枝の型が同じなら型を引き継ぐ。
+      - `CHECK` 制約の IN リストも拒否されるが（`CHECK (a IN (flag, 2))`）、判定せず、`README.md` に書いた。
+    - `task test:integration:cockroach` は `MYSQLDANCE_TEST_PG_TARGET=cockroachdb` で `--target cockroachdb` の出力を復元する。`TestPostgresPrefixCockroachDB` で 2,704 バイトを超える圧縮の効かない値を持つ接頭辞インデックスの表を復元し、`TestPostgresViewMixed` で `NULL IN (flag, 1)` と `TRUE IN (flag, 1)` などが出力されないことを確かめる。
 - 【確認済み・案あり】PostgreSQL 向けの、接頭辞のない列のインデックスと接頭辞つきの主キー（B-252。確認日: 2026-12-24。コードは変えていない）。**どちらも、圧縮の効かない大きい値で復元が止まる**。
   - 確かめ方: Docker の `mysql:8.4`（8.4.13）と `postgres:17`（17.12、aarch64）。MySQL の DB `b252` に表ごとに 1〜2 行を入れ、このブランチをビルドした `mysqldance --target postgres` で出力した。空の DB に、`psql`（`ON_ERROR_STOP` なし）でファイルをバイト順に 1 つずつ流し、表ごとの行数を見た。同じ出力を `postgres:17` の `/docker-entrypoint-initdb.d` にも置いて起動した。値は乱数で、文字列は CJK 拡張 B（U+20000〜U+2A6DF。UTF-8 で 4 バイト）または英数字、バイナリは任意のバイト。測定のスクリプトはリポジトリに入れない。再現に要る形は次のとおり（値はクライアント側で作り、リテラルで入れる）。
 

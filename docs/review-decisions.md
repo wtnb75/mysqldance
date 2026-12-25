@@ -2206,3 +2206,18 @@
 - 却下の理由: B-219 の決定は、式の中の列がグループ化されているかだけで判定する。型は推論しない（設計書 21.4）。`GROUP BY` のないビューは同じ形を今も出力する。残る穴として設計書 21.6 に書いた。
 - 初出: B-219
 - 再出: 0
+
+## R-B296-1 `--target cockroachdb` でも、CHECK 制約の IN リストは型を判定しない
+- 対象: internal/writer/postgres.go の writePostgresChecks
+- 指摘: `CHECK (a IN (flag, 2))` などは CockroachDB が拒否し、`ADD CONSTRAINT` で復元が止まる。
+- 却下の理由: B-296 の確定した仕様は、`postgres` との違いをインデックスとビューの 2 つだけにする。`README.md` の「CockroachDB output」に書いた。
+- 初出: B-296
+- 再出: 0
+
+## R-B296-2 `--target cockroachdb` の IN リストで、型の分からない要素があっても一律には警告しない
+- 対象: internal/writer/postgresview_cockroach.go の checkCockroachDBInList
+- 指摘: 式や文字列リテラルと型の分かる列が混ざるリスト、サブクエリ・派生テーブルの中のリストは、CockroachDB が拒否しうるのに警告なしで出力する。
+- 却下の理由: 型を推論しない方針（R-B283-1、R-B283-2）。一律に警告すると `d IN ('2020-01-01', e)` のような通る形にも出る。警告は boolean と並ぶ形だけにし、残る穴は `README.md` の「CockroachDB output」に書いた。
+- 初出: B-296
+- 再出: 0
+

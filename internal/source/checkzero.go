@@ -13,9 +13,10 @@ import (
 // The values of InspectOptions.Target: the DBMS the dump that check asks about
 // writes for. They are the values of --target.
 const (
-	TargetMySQL    = "mysql"
-	TargetSQLite   = "sqlite"
-	TargetPostgres = "postgres"
+	TargetMySQL       = "mysql"
+	TargetSQLite      = "sqlite"
+	TargetPostgres    = "postgres"
+	TargetCockroachDB = "cockroachdb"
 )
 
 // InspectOptions is what the checks of Inspect depend on besides the
@@ -23,8 +24,8 @@ const (
 type InspectOptions struct {
 	// Target is the --target the dump would run with. Empty means TargetMySQL.
 	// It decides the severity of C09: a value or a default that the target
-	// cannot hold is an error (or a warning) for TargetPostgres only. It also
-	// decides the severity of C17.
+	// cannot hold is an error (or a warning) for TargetPostgres and
+	// TargetCockroachDB only. It also decides the severity of C17.
 	Target string
 	// ReplaceUnmappable is the --replace-unmappable of the dump: C17 is then a
 	// warning, not an error, for the targets other than MySQL.
@@ -43,7 +44,9 @@ type InspectOptions struct {
 	atEnd func(ctx context.Context, conn *sql.Conn)
 }
 
-func (o InspectOptions) postgres() bool { return o.Target == TargetPostgres }
+func (o InspectOptions) postgres() bool {
+	return o.Target == TargetPostgres || o.Target == TargetCockroachDB
+}
 
 // zeroDatePredicate is true for a value of the column col that the dump of
 // --target postgres refuses as a date (sqlvalue.PostgresLiteral): a year before
@@ -138,7 +141,7 @@ func zeroDateFinding(table, col string, n int64, opt InspectOptions) finding.Fin
 	what := fmt.Sprintf("%d value(s) of column %s are a zero or partial date (a year of 0, or a month or a day of 0)", n, sqlvalue.QuoteIdent(col))
 	if opt.postgres() {
 		f.Severity = finding.Error
-		f.Message = what + ", which is not a date PostgreSQL accepts: a dump with --target postgres stops on the first"
+		f.Message = what + ", which is not a date PostgreSQL accepts: a dump with --target " + opt.Target + " stops on the first"
 		f.Recommend = []string{"--target mysql", "--target sqlite"}
 		return f
 	}
@@ -177,8 +180,8 @@ func (s *Snapshot) zeroDefaultFindings(ctx context.Context, tables []string, opt
 		f := finding.Finding{ID: "C09", Scope: finding.Column, Object: table + "." + col}
 		if opt.postgres() {
 			f.Severity = finding.Warn
-			f.Message = fmt.Sprintf("column %s has the DEFAULT %s, which is not a date PostgreSQL accepts: a dump with --target postgres leaves the default out",
-				sqlvalue.QuoteIdent(col), strings.Trim(def, "'"))
+			f.Message = fmt.Sprintf("column %s has the DEFAULT %s, which is not a date PostgreSQL accepts: a dump with --target %s leaves the default out",
+				sqlvalue.QuoteIdent(col), strings.Trim(def, "'"), opt.Target)
 		} else {
 			f.Severity = finding.Info
 			f.Message = fmt.Sprintf("column %s has the DEFAULT %s, a zero date; the restore takes it through the SET SQL_MODE of the header",
@@ -201,7 +204,7 @@ func zeroDateSettingFinding(explicitDefaults, sqlMode string, ok bool) (finding.
 	}
 	return finding.Finding{ID: "C09", Severity: finding.Info, Scope: finding.Server,
 		Message: "explicit_defaults_for_timestamp is OFF and the sql_mode has no NO_ZERO_DATE: a TIMESTAMP column without a DEFAULT gets" +
-			" the DEFAULT '0000-00-00 00:00:00', which --target postgres leaves out with a warning"}, true
+			" the DEFAULT '0000-00-00 00:00:00', which --target postgres and cockroachdb leave out with a warning"}, true
 }
 
 // zeroDateSettings reads the two variables of zeroDateSettingFinding from the
@@ -236,7 +239,7 @@ func zeroDateSettings(ctx context.Context, conn *sql.Conn) (finding.Finding, boo
 // absence of a result is not taken for "checked, nothing found".
 func noScanFinding(opt InspectOptions) finding.Finding {
 	left := "the zero dates in C09, the latin1 columns in C12, the codes without a character in C17"
-	// C11 reads the rows with --target postgres only.
+	// C11 reads the rows with --target postgres or cockroachdb only.
 	if opt.postgres() {
 		left += ", the values --target cannot hold in C11"
 	}

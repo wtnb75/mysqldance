@@ -11,6 +11,7 @@ import (
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/naming"
+	"mysqldance/internal/source"
 )
 
 // pgIncompressible returns n characters out of alphabet that PostgreSQL cannot
@@ -33,6 +34,9 @@ var (
 // A non-unique index on one column prefix is restored as a hash index, so a
 // long value does not stop the restore. CockroachDB has no such syntax.
 func TestPostgresPrefixHashIndex(t *testing.T) {
+	if pgTarget() == source.TargetCockroachDB {
+		t.Skip("--target postgres uses hash; --target cockroachdb is checked by TestPostgresPrefixCockroachDB")
+	}
 	e := newEnv(t)
 	e.skipBeforeMySQL57(t, "index prefixes over 767 bytes")
 	pg := newPGEnv(t)
@@ -144,6 +148,61 @@ func TestPostgresPrefixWholeColumnRestore(t *testing.T) {
 	for _, def := range defs {
 		if strings.Contains(def, "hash") || strings.Contains(def, "left(") {
 			t.Errorf("index %q is not a btree on the whole column", def)
+		}
+	}
+}
+
+// --target cockroachdb writes a non-unique prefix index as an ordinary index on
+// the whole columns, even when the value is longer than a PostgreSQL btree row
+// (2,704 bytes). CockroachDB restores it (B-296).
+func TestPostgresPrefixCockroachDB(t *testing.T) {
+	if pgTarget() != source.TargetCockroachDB {
+		t.Skip("only with --target cockroachdb (task test:integration:cockroach)")
+	}
+	e := newEnv(t)
+	e.skipBeforeMySQL57(t, "index prefixes over 767 bytes")
+	pg := newPGEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	body := pgIncompressible(10000, prefixASCII)
+	raw := pgIncompressible(10001, prefixASCII)
+	extra := pgIncompressible(10002, prefixASCII)
+	e.exec(t,
+		"CREATE TABLE t (id INT PRIMARY KEY, body LONGTEXT, raw LONGBLOB, extra LONGTEXT,"+
+			" KEY kb (body(100)), KEY kr (raw(100)), KEY kbx (body(10), extra(10)))",
+		"INSERT INTO t VALUES (1, '"+body+"', '"+raw+"', '"+extra+"')",
+	)
+	dir := t.TempDir()
+	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
+	if strings.Contains(log, "hash index") || strings.Contains(log, "USING hash") {
+		t.Errorf("cockroachdb target reported a hash index:\n%s", log)
+	}
+	if !strings.Contains(log, "btree on the whole") {
+		t.Errorf("no warning about an index on the whole columns:\n%s", log)
+	}
+	schema, err := os.ReadFile(filepath.Join(dir, naming.SchemaFile(db)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(schema), "USING hash") || strings.Contains(string(schema), "left(") ||
+		strings.Contains(string(schema), "substring(") {
+		t.Errorf("schema has hash or expression indexes:\n%s", schema)
+	}
+
+	pg.restore(t, dir)
+	conn := pg.connect(t)
+	got := pgCells(t, conn, db, "SELECT length(body)::text, octet_length(raw)::text, length(extra)::text FROM t")
+	want := strconv.Quote("10000") + "," + strconv.Quote("10001") + "," + strconv.Quote("10002")
+	if strings.Join(got, ",") != want {
+		t.Errorf("restored lengths = %q, want %q", got, want)
+	}
+	defs := pgCells(t, conn, db, "SELECT indexdef::text FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ('t__kb', 't__kr', 't__kbx') ORDER BY indexname")
+	if len(defs) != 3 {
+		t.Fatalf("indexes = %q, want three", defs)
+	}
+	for _, def := range defs {
+		if strings.Contains(def, "hash") || strings.Contains(def, "left(") || strings.Contains(def, "substring(") {
+			t.Errorf("index %q is not on the whole columns", def)
 		}
 	}
 }

@@ -39,6 +39,7 @@ type viewDialect struct {
 	// note ends the warning about a view whose result may differ.
 	note       string
 	postgresql bool
+	cockroach  bool // --target cockroachdb (B-296)
 }
 
 var sqliteDialect = &viewDialect{
@@ -155,7 +156,11 @@ func writeViews(out *strings.Builder, sc Schema, d *viewDialect, env *pgViewEnv,
 			}
 		}
 		if len(refusable) > 0 {
-			warnf("view %s is output, but PostgreSQL may refuse it: %s", name, strings.Join(refusable, "; "))
+			server := "PostgreSQL"
+			if d.cockroach {
+				server = "CockroachDB"
+			}
+			warnf("view %s is output, but %s may refuse it: %s", name, server, strings.Join(refusable, "; "))
 		}
 		if len(differs) > 0 {
 			warnf("view %s is output, but its result may differ from MySQL: %s (%s)",
@@ -224,6 +229,13 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 	if d.postgresql {
 		if reason, mayRefuse = checkPGMixed(toks, c.resolved); reason != "" {
 			return "", nil, reason
+		}
+		if d.cockroach {
+			reason, more := checkCockroachDBInList(toks, c.resolved)
+			if reason != "" {
+				return "", nil, reason
+			}
+			mayRefuse = append(mayRefuse, more...)
 		}
 		// Only now is the view sure to be output, so that others can read it.
 		env.addView(name, toks, c.resolved)

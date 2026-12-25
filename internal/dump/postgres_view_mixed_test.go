@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"mysqldance/internal/datafile"
+	"mysqldance/internal/source"
 )
 
 // Views that mix a boolean column (TINYINT(1)) and an integer in a CASE, a
@@ -72,9 +73,19 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		"CREATE VIEW q3 AS SELECT id, (a > 15) BETWEEN flag AND ok AS v FROM t",
 	)
 	// PostgreSQL compares flag and 1 with NULL one by one. CockroachDB wants one
-	// type for the whole list and refuses the view, so it is not made there.
-	if !pg.cockroach {
+	// type for the whole list and refuses the view: --target cockroachdb leaves it
+	// out, while --target postgres against a CockroachDB server would fail to
+	// restore it, so it is not made for that combination.
+	cockroachTarget := pgTarget() == source.TargetCockroachDB
+	if !pg.cockroach || cockroachTarget {
 		e.exec(t, "CREATE VIEW o3 AS SELECT id, NULL IN (flag, 1) AS v FROM t")
+	}
+	if cockroachTarget {
+		// Other mixed-type lists whose left side is not NULL are refused too.
+		e.exec(t,
+			"CREATE VIEW o5 AS SELECT id, TRUE IN (flag, 1) AS v FROM t",
+			"CREATE VIEW o6 AS SELECT id, NULL IN (TRUE, 1) AS v FROM t",
+		)
 	}
 	// MySQL 5.5 and 5.6 do not create a view whose first branch is in parentheses.
 	firstInParens := !e.isMySQLBefore57(t)
@@ -90,8 +101,12 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
 	}
+	server := "PostgreSQL"
+	if cockroachTarget {
+		server = "CockroachDB"
+	}
 	for _, name := range []string{"e1", "e2", "q1", "q2", "q3"} {
-		if want := "view `" + name + "` is output, but PostgreSQL may refuse it: the boolean column `flag`"; !strings.Contains(log, want) {
+		if want := "view `" + name + "` is output, but " + server + " may refuse it: the boolean column `flag`"; !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
 	}
@@ -123,10 +138,17 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		}
 	}
 
-	if !pg.cockroach {
+	if !pg.cockroach || cockroachTarget {
 		create := fmt.Sprint(cells(t, adminQuery{e}, "SHOW CREATE VIEW `"+db+"`.o3"))
 		if !strings.Contains(create, " in (") {
 			t.Errorf("view o3 lacks %q: %s", " in (", create)
+		}
+	}
+	if cockroachTarget {
+		for _, name := range []string{"o3", "o5", "o6"} {
+			if want := "view `" + name + "` is not output: the IN list mixes"; !strings.Contains(log, want) {
+				t.Errorf("log lacks %q:\n%s", want, log)
+			}
 		}
 	}
 
@@ -153,7 +175,7 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 		{"o1", "id,v", "id"}, {"o2", "id,v", "id"}, {"o4", "id,v", "id"},
 		{"q1", "id,v", "id"}, {"q2", "id,v", "id"}, {"q3", "id,v", "id"},
 	}
-	if !pg.cockroach {
+	if !pg.cockroach && !cockroachTarget {
 		output = slices.Insert(output, slices.Index(output, `"o4"`), `"o3"`)
 		compared = append(compared, struct{ view, columns, order string }{"o3", "id,v", "id"})
 	}

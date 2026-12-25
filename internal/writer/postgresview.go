@@ -45,8 +45,9 @@ type pgViewEnv struct {
 
 // pgColumn is what the checks need to know about one column of a table.
 type pgColumn struct {
-	Boolean   bool // becomes boolean
-	Generated bool // is not output
+	Boolean   bool        // becomes boolean
+	Generated bool        // is not output
+	Kind      pgTypeClass // the broad type of the column, when known
 	// View is the view the column is read from; empty for a column of a table.
 	View string
 }
@@ -66,7 +67,7 @@ func newPGViewEnv(defs map[string]source.TableDef) pgViewEnv {
 	for table, def := range defs {
 		env.Tables[table] = make(map[string]pgColumn, len(def.Columns))
 		for _, c := range def.Columns {
-			env.Tables[table][c.Name] = pgColumn{Boolean: isPGBoolean(c), Generated: c.Generated}
+			env.Tables[table][c.Name] = pgColumn{Boolean: isPGBoolean(c), Generated: c.Generated, Kind: pgColumnKind(c)}
 			if c.Generated {
 				env.NotOut[c.Name] = true
 			}
@@ -117,9 +118,22 @@ var pgDialect = &viewDialect{
 	postgresql: true,
 }
 
+// cockroachDialect is the PostgreSQL dialect with CockroachDB's extra refusals
+// (B-296).
+var cockroachDialect = func() *viewDialect {
+	d := *pgDialect
+	d.cockroach = true
+	return &d
+}()
+
 // convertPostgresView converts a view for PostgreSQL; see convertView.
 func convertPostgresView(name, create string, env pgViewEnv) (stmt string, caution []string, reason string) {
 	return convertView(pgDialect, &env, nil, name, create)
+}
+
+// convertCockroachDBView converts a view for CockroachDB; see convertView.
+func convertCockroachDBView(name, create string, env pgViewEnv) (stmt string, caution []string, reason string) {
+	return convertView(cockroachDialect, &env, nil, name, create)
 }
 
 // boolCallRefused are the functions whose arguments cannot be boolean in
