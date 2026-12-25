@@ -982,16 +982,19 @@ func logWarning(log *slog.Logger, db string, w writer.Warning) {
 // name that is already taken is an error before anything is written. A table
 // that is split is claimed again under its part names later (see writeTables).
 func planFiles(opt Options, db string, schema writer.Schema, seen map[string]string) (*naming.Plan, error) {
-	tableNames := make([]string, len(schema.Tables))
-	for i, t := range schema.Tables {
-		tableNames[i] = t.Name
+	suffix := singleFileSuffix(opt.Writer)
+	var tableNames []string
+	if suffix == "" {
+		tableNames = make([]string, len(schema.Tables))
+		for i, t := range schema.Tables {
+			tableNames[i] = t.Name
+		}
 	}
 	plan := naming.NewPlanWith(db, tableNames, naming.PlanOptions{CaseSafe: opt.CaseSafeNames, Gzip: opt.Gzip})
 	if plan.DBShortened() {
 		opt.Log.Warn("the database part of the output file names is over the length limit and is shortened",
 			"database", db, "original", plan.EscapedDB(), "shortened", plan.DBComponent())
 	}
-	suffix := singleFileSuffix(opt.Writer)
 	if suffix != "" {
 		if err := claim(seen, plan.SingleFile(suffix), fmt.Sprintf("the dump of database %q", db)); err != nil {
 			return nil, err

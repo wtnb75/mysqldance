@@ -74,6 +74,33 @@ func TestD1SingleFileFormatAndRows(t *testing.T) {
 	compareSQLiteRows(t, e, db, lite)
 }
 
+// TestD1PlanFilesIgnoresTableNames: a single-file writer has no per-table file
+// name, so a long table name must not shorten the database part or log the
+// shortening warning. The only file of the database still fits in 255 bytes.
+func TestD1PlanFilesIgnoresTableNames(t *testing.T) {
+	db := strings.Repeat("日", 20)    // 180 escaped bytes
+	table := strings.Repeat("本", 10) // 90 escaped bytes; with db over the limit for a data file
+	var log bytes.Buffer
+	opt := Options{OutDir: t.TempDir(), Log: testLogger(&log), Writer: writer.NewD1(datafile.Options{})}
+	sc := d1Schema(table)
+	sc.DB = db
+	plan, err := planFiles(opt, db, sc, map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.DBShortened() {
+		t.Errorf("the database part was shortened although the only file is %d bytes", len(plan.SingleFile(".d1.sql")))
+	}
+	if got, want := plan.SingleFile(".d1.sql"), naming.EscapeName(db)+".d1.sql"; got != want {
+		t.Errorf("single file = %q, want %q", got, want)
+	} else if len(got) > naming.MaxFileNameBytes {
+		t.Errorf("%d bytes, want at most %d", len(got), naming.MaxFileNameBytes)
+	}
+	if log.Len() != 0 {
+		t.Errorf("unexpected log: %s", log.String())
+	}
+}
+
 // TestD1DeterministicAcrossJobs: the one file is byte-for-byte the same with
 // --jobs 1 and --jobs 4, and for two runs of the same data.
 func TestD1DeterministicAcrossJobs(t *testing.T) {

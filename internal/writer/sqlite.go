@@ -65,6 +65,18 @@ func (s *SQLite) dataHeader() string {
 	return sqlitePragma + datafile.MarkLine(s.mark) + "BEGIN;\n"
 }
 
+// foldSQLiteASCII folds only ASCII A-Z to a-z: SQLite compares identifiers
+// without regard to ASCII case and tells non-ASCII characters apart.
+func foldSQLiteASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
 // WriteSchema implements Writer. Tables come in the order of s.Tables, each
 // followed by its indexes; foreign keys are part of the table, which SQLite
 // accepts before the referenced table exists.
@@ -87,7 +99,7 @@ func writeSQLiteSchema(w io.Writer, mark, header string, sc Schema) error {
 	// collide in case (R-053).
 	taken := make(map[string]string, len(sc.Tables))
 	for _, t := range sc.Tables {
-		key := strings.ToLower(t.Name)
+		key := foldSQLiteASCII(t.Name)
 		if prev, dup := taken[key]; dup {
 			// SQLite tells ASCII table names apart without regard to case. For
 			// SQLite the dump rejects such tables as file names that collide
@@ -169,10 +181,11 @@ func writeSQLiteTable(out *strings.Builder, db string, t source.TableInfo, def s
 			warn("index %s covers a column prefix; the whole column is indexed", name)
 		}
 		full := t.Name + "__" + ix.Name
-		if prev, dup := taken[strings.ToLower(full)]; dup {
+		key := foldSQLiteASCII(full)
+		if prev, dup := taken[key]; dup {
 			return fmt.Errorf("the SQLite name %s of index %s is already used by %s", sqlvalue.QuoteIdent(full), name, prev)
 		}
-		taken[strings.ToLower(full)] = "index " + name + " of table " + table
+		taken[key] = "index " + name + " of table " + table
 		create := "CREATE INDEX "
 		if ix.Unique {
 			create = "CREATE UNIQUE INDEX "

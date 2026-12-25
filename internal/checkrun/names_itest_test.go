@@ -105,7 +105,7 @@ func TestCheckRunsWithMarksInNames(t *testing.T) {
 		}
 	}
 
-	for _, target := range []string{source.TargetMySQL, source.TargetPostgres, source.TargetSQLite} {
+	for _, target := range []string{source.TargetMySQL, source.TargetPostgres, source.TargetSQLite, source.TargetD1} {
 		fs, err := Run(ctx, Options{Source: cfg, DBs: []string{db}, Target: target})
 		if err != nil {
 			t.Fatalf("--target %s: %v", target, err)

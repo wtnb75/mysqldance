@@ -201,6 +201,41 @@ func TestSQLiteSchemaDuplicateCheckName(t *testing.T) {
 	}
 }
 
+// TestSQLiteSchemaNonASCIICaseNames: SQLite compares table names ignoring
+// ASCII case only, so Ä and ä are two tables (MySQL allows both with
+// lower_case_table_names=0). The duplicate check must not fold non-ASCII case.
+func TestSQLiteSchemaNonASCIICaseNames(t *testing.T) {
+	cols := []sqlvalue.Column{{Name: "id", TypeName: "INT"}}
+	def := source.TableDef{Columns: []source.ColumnDef{{Name: "id", Type: "int", DataType: "int"}}}
+	sc := Schema{
+		DB: "d",
+		Tables: []source.TableInfo{
+			{Name: "Ä", Columns: cols},
+			{Name: "ä", Columns: cols},
+		},
+		Defs: map[string]source.TableDef{"Ä": def, "ä": def},
+	}
+	for _, w := range []struct {
+		name string
+		w    Writer
+	}{
+		{"sqlite", NewSQLite(datafile.Options{})},
+		{"d1", NewD1(datafile.Options{})},
+	} {
+		var b bytes.Buffer
+		if err := w.w.WriteSchema(&b, sc); err != nil {
+			t.Errorf("%s: WriteSchema = %v, want both tables", w.name, err)
+			continue
+		}
+		if !strings.Contains(b.String(), "CREATE TABLE `Ä`") || !strings.Contains(b.String(), "CREATE TABLE `ä`") {
+			t.Errorf("%s: schema lacks a table:\n%s", w.name, b.String())
+		}
+		if w.name == "sqlite" {
+			sqliteExec(t, memDB(t), b.String())
+		}
+	}
+}
+
 func TestSQLiteSchemaDeterministic(t *testing.T) {
 	render := func() string {
 		var b bytes.Buffer
