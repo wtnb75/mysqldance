@@ -3,6 +3,7 @@ package dump
 import (
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -50,8 +51,8 @@ type UnitSummary struct {
 	// summary.Compare: the counts are then an overstatement (design 15.4). It is
 	// also false for an Unread unit.
 	Exact bool
-	// Unread marks a compressed file of an earlier dump: it is not read, so both
-	// counts are 0 and say nothing.
+	// Unread marks a compressed file that cannot be decompressed: it is not
+	// read, so both counts are 0 and say nothing.
 	Unread bool
 	// FilesBefore and FilesAfter are the numbers of files of the unit in the
 	// earlier dump and in this one.
@@ -109,6 +110,37 @@ type unitKey struct {
 
 func keyOf(u fileUnit) unitKey { return unitKey{u.DB, u.Kind, u.Table} }
 
+// sideKind says which side of the comparison a file is on.
+type sideKind int
+
+const (
+	sideBefore sideKind = iota
+	sideAfter
+)
+
+// fileRef is a file of a unit and the path it is read from.
+type fileRef struct {
+	name string
+	path string
+	side sideKind
+}
+
+func beforeRefs(names []string, dir string) []fileRef {
+	out := make([]fileRef, len(names))
+	for i, n := range names {
+		out[i] = fileRef{name: n, path: filepath.Join(dir, n), side: sideBefore}
+	}
+	return out
+}
+
+func afterRefs(names []string, tmpOf map[string]string) []fileRef {
+	out := make([]fileRef, len(names))
+	for i, n := range names {
+		out[i] = fileRef{name: n, path: tmpOf[n], side: sideAfter}
+	}
+	return out
+}
+
 func summarizeDB(ctx context.Context, dir, db string, before, after []fileUnit, tmpOf map[string]string) ([]UnitSummary, error) {
 	type pair struct{ before, after *fileUnit }
 	pairs := map[unitKey]*pair{}
@@ -139,65 +171,139 @@ func summarizeDB(ctx context.Context, dir, db string, before, after []fileUnit, 
 		return cmp.Or(cmp.Compare(unitRank[a.kind], unitRank[b.kind]), cmp.Compare(first(pa), first(pb)))
 	})
 
-	out := make([]UnitSummary, 0, len(keys))
+	// A .gz that cannot be decompressed does not fail the comparison: the file
+	// is taken out of its unit and reported as unparsed, as it was before
+	// compressed files were read (B-263).
+	type unparsedFile struct{ before, after bool }
+	unreadFiles := map[string]*unparsedFile{}
+	markUnread := func(name string, side sideKind) {
+		u := unreadFiles[name]
+		if u == nil {
+			u = &unparsedFile{}
+			unreadFiles[name] = u
+		}
+		if side == sideBefore {
+			u.before = true
+		} else {
+			u.after = true
+		}
+	}
+
+	var out []UnitSummary
 	for _, k := range keys {
 		p := pairs[k]
-		u := UnitSummary{DB: db, Kind: k.kind, Table: k.table}
-		var beforePaths, afterPaths []string
+		var beforeNames, afterNames []string
 		if p.before != nil {
-			beforePaths = unitPaths(p.before.Files, func(f string) string { return filepath.Join(dir, f) })
+			beforeNames = slices.Clone(p.before.Files)
 		}
 		if p.after != nil {
-			afterPaths = unitPaths(p.after.Files, func(f string) string { return tmpOf[f] })
+			afterNames = slices.Clone(p.after.Files)
 		}
-		u.FilesBefore, u.FilesAfter = len(beforePaths), len(afterPaths)
+		for len(beforeNames) > 0 || len(afterNames) > 0 {
+			u, err := summarizeUnit(ctx, db, k, beforeRefs(beforeNames, dir), afterRefs(afterNames, tmpOf))
+			if err != nil {
+				var ge *gzipError
+				if !errors.As(err, &ge) {
+					return nil, err
+				}
+				var ok bool
+				if ge.side == sideBefore {
+					beforeNames, ok = removeName(beforeNames, ge.name)
+				} else {
+					afterNames, ok = removeName(afterNames, ge.name)
+				}
+				if !ok {
+					return nil, err
+				}
+				markUnread(ge.name, ge.side)
+				continue
+			}
+			out = append(out, u)
+			break
+		}
+	}
+	if len(unreadFiles) == 0 {
+		return out, nil
+	}
+	names := make([]string, 0, len(unreadFiles))
+	for n := range unreadFiles {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	tail := len(out)
+	for i, u := range out {
+		if u.Kind == kindUnparsed {
+			tail = i
+			break
+		}
+	}
+	for _, n := range names {
+		f := unreadFiles[n]
+		u := UnitSummary{DB: db, Kind: kindUnparsed, Table: n, Unread: true}
+		if f.before {
+			u.FilesBefore = 1
+		}
+		if f.after {
+			u.FilesAfter = 1
+		}
 		switch {
-		case p.before == nil:
-			u.Status = StatusAdded
-		case p.after == nil:
+		case f.before && f.after:
+			u.Status = StatusChanged
+		case f.before:
 			u.Status = StatusRemoved
 		default:
-			same, err := sameFiles(ctx, beforePaths, afterPaths)
-			if err != nil {
-				return nil, err
-			}
-			u.Status = StatusChanged
-			if same {
-				u.Status = StatusUnchanged
-			}
-		}
-		switch {
-		case u.Status == StatusUnchanged:
-			u.Exact = true
-		case p.after == nil && slices.ContainsFunc(beforePaths, naming.IsCompressed):
-			// Left by a --compress gzip run. Counting the lines of the compressed
-			// bytes would say nothing about the rows, so nothing is counted.
-			u.Unread = true
-		default:
-			res, err := compareFiles(ctx, beforePaths, afterPaths, k.kind)
-			if err != nil {
-				return nil, err
-			}
-			u.Added, u.Removed, u.Exact = res.Added, res.Removed, res.Exact
+			u.Status = StatusAdded
 		}
 		out = append(out, u)
 	}
+	slices.SortStableFunc(out[tail:], func(a, b UnitSummary) int {
+		return cmp.Compare(a.Table, b.Table)
+	})
 	return out, nil
 }
 
-// unitPaths maps the file names of a unit to the paths they are read from.
-func unitPaths(files []string, path func(string) string) []string {
-	out := make([]string, len(files))
-	for i, f := range files {
-		out[i] = path(f)
+func removeName(names []string, want string) ([]string, bool) {
+	i := slices.Index(names, want)
+	if i < 0 {
+		return names, false
 	}
-	return out
+	return slices.Delete(names, i, i+1), true
+}
+
+func summarizeUnit(ctx context.Context, db string, k unitKey, before, after []fileRef) (UnitSummary, error) {
+	u := UnitSummary{DB: db, Kind: k.kind, Table: k.table}
+	u.FilesBefore, u.FilesAfter = len(before), len(after)
+	switch {
+	case len(before) == 0:
+		u.Status = StatusAdded
+	case len(after) == 0:
+		u.Status = StatusRemoved
+	default:
+		same, err := sameFiles(ctx, before, after)
+		if err != nil {
+			return UnitSummary{}, err
+		}
+		u.Status = StatusChanged
+		if same {
+			u.Status = StatusUnchanged
+		}
+	}
+	if u.Status == StatusUnchanged {
+		u.Exact = true
+		return u, nil
+	}
+	res, err := compareFiles(ctx, before, after, k.kind)
+	if err != nil {
+		return UnitSummary{}, err
+	}
+	u.Added, u.Removed, u.Exact = res.Added, res.Removed, res.Exact
+	return u, nil
 }
 
 // compareFiles counts the lines of the files of a unit added and removed, the
 // files of each side read in order as one stream. No path is an empty stream.
-func compareFiles(ctx context.Context, before, after []string, kind naming.Kind) (summary.Result, error) {
-	br, ar := &chainReader{ctx: ctx, paths: before}, &chainReader{ctx: ctx, paths: after}
+func compareFiles(ctx context.Context, before, after []fileRef, kind naming.Kind) (summary.Result, error) {
+	br, ar := &chainReader{ctx: ctx, files: before}, &chainReader{ctx: ctx, files: after}
 	mode := summary.Lines
 	if kind == naming.KindData {
 		mode = summary.Rows
@@ -209,9 +315,67 @@ func compareFiles(ctx context.Context, before, after []string, kind naming.Kind)
 	return res, nil
 }
 
+// gzipError is a compressed file that cannot be decompressed. The summary does
+// not fail the run for it: it reports the file as unparsed.
+type gzipError struct {
+	name string
+	side sideKind
+	err  error
+}
+
+func (e *gzipError) Error() string { return fmt.Sprintf("%s: %v", e.name, e.err) }
+func (e *gzipError) Unwrap() error { return e.err }
+
+// isIOError says whether err is a failure to read the file itself rather than
+// gzip data that cannot be decoded.
+func isIOError(err error) bool {
+	var pe *os.PathError
+	return errors.As(err, &pe) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// gzipFile reads a compressed dump file and turns a decompression error into a
+// gzipError naming the file.
+type gzipFile struct {
+	ref fileRef
+	zr  *gzip.Reader
+	f   *os.File
+}
+
+func (g *gzipFile) Read(p []byte) (int, error) {
+	n, err := g.zr.Read(p)
+	if err != nil && err != io.EOF && !isIOError(err) {
+		return n, &gzipError{name: g.ref.name, side: g.ref.side, err: err}
+	}
+	return n, err
+}
+
+func (g *gzipFile) Close() error { return errors.Join(g.zr.Close(), g.f.Close()) }
+
+// openDump opens a dump file; a ".gz" name is read through gzip, as
+// internal/dumpread does.
+func openDump(ref fileRef) (io.ReadCloser, error) {
+	f, err := os.Open(ref.path)
+	if err != nil {
+		return nil, err
+	}
+	if !naming.IsCompressed(ref.name) {
+		return f, nil
+	}
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		_ = f.Close()
+		if isIOError(err) {
+			return nil, err
+		}
+		return nil, &gzipError{name: ref.name, side: ref.side, err: fmt.Errorf("not a gzip file: %w", err)}
+	}
+	return &gzipFile{ref: ref, zr: zr, f: f}, nil
+}
+
 // sameFiles reports whether the files are the same in number, size and bytes,
-// pair by pair (design 15.4, the fast path).
-func sameFiles(ctx context.Context, a, b []string) (bool, error) {
+// pair by pair (design 15.4, the fast path). Compressed files are compared by
+// their decompressed bytes, not by their compressed bytes (B-263).
+func sameFiles(ctx context.Context, a, b []fileRef) (bool, error) {
 	if len(a) != len(b) {
 		return false, nil
 	}
@@ -224,27 +388,29 @@ func sameFiles(ctx context.Context, a, b []string) (bool, error) {
 	return true, nil
 }
 
-func sameFile(ctx context.Context, a, b string) (same bool, err error) {
-	fa, err := os.Open(a)
+func sameFile(ctx context.Context, a, b fileRef) (same bool, err error) {
+	fa, err := openDump(a)
 	if err != nil {
 		return false, err
 	}
 	defer func() { err = errors.Join(err, fa.Close()) }()
-	fb, err := os.Open(b)
+	fb, err := openDump(b)
 	if err != nil {
 		return false, err
 	}
 	defer func() { err = errors.Join(err, fb.Close()) }()
-	ia, err := fa.Stat()
-	if err != nil {
-		return false, err
-	}
-	ib, err := fb.Stat()
-	if err != nil {
-		return false, err
-	}
-	if ia.Size() != ib.Size() {
-		return false, nil
+	if !naming.IsCompressed(a.name) && !naming.IsCompressed(b.name) {
+		ia, err := os.Stat(a.path)
+		if err != nil {
+			return false, err
+		}
+		ib, err := os.Stat(b.path)
+		if err != nil {
+			return false, err
+		}
+		if ia.Size() != ib.Size() {
+			return false, nil
+		}
 	}
 	ra, rb := &ctxReader{ctx, fa}, &ctxReader{ctx, fb}
 	bufA, bufB := make([]byte, 64<<10), make([]byte, 64<<10)
@@ -273,8 +439,8 @@ func sameFile(ctx context.Context, a, b string) (same bool, err error) {
 // leaves a file open.
 type chainReader struct {
 	ctx   context.Context
-	paths []string
-	cur   *os.File
+	files []fileRef
+	cur   io.ReadCloser
 }
 
 func (c *chainReader) Read(p []byte) (int, error) {
@@ -283,14 +449,14 @@ func (c *chainReader) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		if c.cur == nil {
-			if len(c.paths) == 0 {
+			if len(c.files) == 0 {
 				return 0, io.EOF
 			}
-			f, err := os.Open(c.paths[0])
+			f, err := openDump(c.files[0])
 			if err != nil {
 				return 0, err
 			}
-			c.cur, c.paths = f, c.paths[1:]
+			c.cur, c.files = f, c.files[1:]
 		}
 		n, err := c.cur.Read(p)
 		if err != io.EOF {

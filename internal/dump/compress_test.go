@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -193,28 +194,234 @@ func TestStageGzipKeepsTheWriteError(t *testing.T) {
 	}
 }
 
-// The combinations that do not work are refused before anything is read: there
-// is no server here, and the output directory is not made.
-func TestRunGzipRefusesGitAndSummary(t *testing.T) {
-	for want, set := range map[string]func(*Options){
-		"Git":     func(o *Options) { o.Git = &gitgen.Options{} },
-		"Summary": func(o *Options) { o.Summary = func(Summary) {} },
-	} {
-		out := filepath.Join(t.TempDir(), "out")
-		opt := Options{Source: source.Config{Host: "127.0.0.1", Port: 1}, DBs: []string{"d"}, OutDir: out, Gzip: true}
-		set(&opt)
-		err := Run(context.Background(), opt)
-		if err == nil || !strings.Contains(err.Error(), "Gzip") || !strings.Contains(err.Error(), want) {
-			t.Errorf("Run = %v, want an error about Gzip and %s", err, want)
-		}
-		if exists(t, out) {
-			t.Errorf("%s: the output directory was made", want)
-		}
+// Gzip cannot be combined with Git: git cannot delta compressed files.
+func TestRunGzipRefusesGit(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	opt := Options{Source: source.Config{Host: "127.0.0.1", Port: 1}, DBs: []string{"d"}, OutDir: out, Gzip: true, Git: &gitgen.Options{}}
+	err := Run(context.Background(), opt)
+	if err == nil || !strings.Contains(err.Error(), "Gzip") || !strings.Contains(err.Error(), "Git") {
+		t.Errorf("Run = %v, want an error about Gzip and Git", err)
+	}
+	if exists(t, out) {
+		t.Error("the output directory was made")
 	}
 }
 
-// A compressed file of an earlier dump is not read by the summary, so it must not
-// report line counts of compressed bytes as exact.
+// gzipText compresses body with the given level.
+func gzipText(t *testing.T, body string, level int) string {
+	t.Helper()
+	var b bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&b, level)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(zw, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// stageAllGzip stages the files under temporary names as a gzip run does.
+func stageAllGzip(t *testing.T, dir string, files map[string]string) *stage {
+	t.Helper()
+	st := &stage{dir: dir, gzip: true}
+	t.Cleanup(func() { _ = st.discard() })
+	for name, body := range files {
+		if err := st.create(filepath.Join(dir, name), writeString(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st
+}
+
+// The summary of a gzip run compares the decompressed contents, so the counts
+// of each table are those of a run without compression (B-263).
+func TestSummarizeGzipMatchesUncompressed(t *testing.T) {
+	plain := naming.NewPlan("shop", []string{"orders", "users"})
+	gz := naming.NewPlanWith("shop", []string{"orders", "users"}, naming.PlanOptions{Gzip: true})
+	before := map[string]string{
+		plain.SchemaFile():       "CREATE TABLE x;\n",
+		plain.DataFile("orders"): rowsFile("(1)", "(2)", "(3)"),
+		plain.DataFile("users"):  rowsFile("(1)"),
+	}
+	after := map[string]string{
+		plain.SchemaFile():       "CREATE TABLE x;\n",
+		plain.DataFile("orders"): rowsFile("(1)", "(3)", "(4)", "(5)"),
+		plain.DataFile("users"):  rowsFile("(1)"),
+	}
+	run := func(plan *naming.Plan, compressed bool) []unitWant {
+		dir := t.TempDir()
+		beforeFiles := map[string]string{}
+		afterFiles := map[string]string{}
+		for name, body := range before {
+			if compressed {
+				beforeFiles[name+".gz"] = gzipText(t, body, gzip.DefaultCompression)
+			} else {
+				beforeFiles[name] = body
+			}
+		}
+		for name, body := range after {
+			if compressed {
+				afterFiles[name+".gz"] = body
+			} else {
+				afterFiles[name] = body
+			}
+		}
+		writeAll(t, dir, beforeFiles)
+		var st *stage
+		if compressed {
+			st = stageAllGzip(t, dir, afterFiles)
+		} else {
+			st = stageAll(t, dir, afterFiles)
+		}
+		sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": plan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range sum.Units {
+			if !u.Exact {
+				t.Errorf("%s/%s is not exact", u.Kind, u.Table)
+			}
+		}
+		return gotUnits(sum)
+	}
+	want := []unitWant{
+		{"shop", naming.KindSchema, "", StatusUnchanged, 0, 0, 1, 1},
+		{"shop", naming.KindData, "orders", StatusChanged, 2, 1, 1, 1},
+		{"shop", naming.KindData, "users", StatusUnchanged, 0, 0, 1, 1},
+	}
+	if got := run(plain, false); !reflect.DeepEqual(got, want) {
+		t.Errorf("plain units:\n got %+v\nwant %+v", got, want)
+	}
+	if got := run(gz, true); !reflect.DeepEqual(got, want) {
+		t.Errorf("gzip units:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// Switching --compress in either direction compares the earlier file with the
+// new file as one unit, by their decompressed contents (B-263).
+func TestSummarizeAcrossCompressionSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		beforeGzip, afterGzip bool
+	}{
+		{"none to gzip", false, true},
+		{"gzip to none", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := naming.NewPlan("shop", []string{"orders"})
+			gz := naming.NewPlanWith("shop", []string{"orders"}, naming.PlanOptions{Gzip: true})
+			beforePlan, afterPlan := plain, plain
+			if tc.beforeGzip {
+				beforePlan = gz
+			}
+			if tc.afterGzip {
+				afterPlan = gz
+			}
+			dir := t.TempDir()
+			beforeBody := rowsFile("(1)", "(2)")
+			if tc.beforeGzip {
+				writeAll(t, dir, map[string]string{beforePlan.DataFile("orders"): gzipText(t, beforeBody, gzip.DefaultCompression)})
+			} else {
+				writeAll(t, dir, map[string]string{beforePlan.DataFile("orders"): beforeBody})
+			}
+			afterFiles := map[string]string{afterPlan.DataFile("orders"): rowsFile("(1)", "(2)", "(3)")}
+			var st *stage
+			if tc.afterGzip {
+				st = stageAllGzip(t, dir, afterFiles)
+			} else {
+				st = stageAll(t, dir, afterFiles)
+			}
+			sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": afterPlan}, st.files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []unitWant{{"shop", naming.KindData, "orders", StatusChanged, 1, 0, 1, 1}}
+			if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+				t.Errorf("units: got %+v, want %+v", got, want)
+			}
+			if !sum.Units[0].Exact {
+				t.Error("the unit is not exact")
+			}
+		})
+	}
+}
+
+// The compressed bytes depend on the compressor, so equal contents in different
+// gzip streams are unchanged (B-263).
+func TestSummarizeComparesDecompressedBytes(t *testing.T) {
+	plan := naming.NewPlanWith("shop", []string{"orders"}, naming.PlanOptions{Gzip: true})
+	body := rowsFile("(1)", "(2)")
+	dir := t.TempDir()
+	writeAll(t, dir, map[string]string{
+		plan.DataFile("orders"): gzipText(t, body, gzip.BestCompression),
+	})
+	st := stageAllGzip(t, dir, map[string]string{plan.DataFile("orders"): body})
+	sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": plan}, st.files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []unitWant{{"shop", naming.KindData, "orders", StatusUnchanged, 0, 0, 1, 1}}
+	if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+		t.Errorf("units: got %+v, want %+v", got, want)
+	}
+}
+
+// A .gz that cannot be decompressed is reported as unparsed with inexact
+// counts, and the comparison does not fail (B-263). A new uncompressed file of
+// the same table is then compared on its own.
+func TestSummarizeReportsUndecompressibleGzip(t *testing.T) {
+	t.Run("earlier", func(t *testing.T) {
+		dir := t.TempDir()
+		plan := naming.NewPlan("shop", []string{"orders"})
+		writeAll(t, dir, map[string]string{plan.DataFile("orders") + ".gz": "not a gzip stream\n"})
+		st := stageAllGzip(t, dir, map[string]string{plan.DataFile("orders") + ".gz": rowsFile("(1)")})
+		sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": plan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unparsed []UnitSummary
+		for _, u := range sum.Units {
+			if u.Unread {
+				unparsed = append(unparsed, u)
+			}
+		}
+		if len(unparsed) != 1 || unparsed[0].Kind != kindUnparsed || unparsed[0].Table != plan.DataFile("orders")+".gz" ||
+			unparsed[0].Status != StatusRemoved || unparsed[0].Exact || unparsed[0].Added != 0 || unparsed[0].Removed != 0 {
+			t.Errorf("unread units = %+v, want one removed unparsed unit without exact counts", unparsed)
+		}
+	})
+	t.Run("new", func(t *testing.T) {
+		dir := t.TempDir()
+		plan := naming.NewPlan("shop", []string{"orders"})
+		writeAll(t, dir, map[string]string{plan.DataFile("orders") + ".gz": gzipText(t, rowsFile("(1)"), gzip.DefaultCompression)})
+		// Stage a corrupt .gz under the table's compressed name.
+		st := &stage{dir: dir}
+		t.Cleanup(func() { _ = st.discard() })
+		if err := st.create(filepath.Join(dir, plan.DataFile("orders")+".gz"), writeString("not a gzip stream\n")); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": plan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unparsed []UnitSummary
+		for _, u := range sum.Units {
+			if u.Unread {
+				unparsed = append(unparsed, u)
+			}
+		}
+		if len(unparsed) != 1 || unparsed[0].Kind != kindUnparsed || unparsed[0].Status != StatusAdded || unparsed[0].Exact {
+			t.Errorf("unread units = %+v, want one added unparsed unit without exact counts", unparsed)
+		}
+	})
+}
+
+// A .gz that cannot be decompressed is not read, so it must not report line
+// counts of its bytes as exact.
 func TestSummarizeDoesNotCountLinesOfCompressedFiles(t *testing.T) {
 	dir := t.TempDir()
 	plan := naming.NewPlan("shop", []string{"orders"})

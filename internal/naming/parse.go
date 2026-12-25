@@ -52,9 +52,10 @@ var fixedSuffixes = []struct {
 // '.', and for a data file the table part ends at the next '.'. A part number
 // follows the table part and has at least minPartDigits digits.
 //
-// ok is false for a name that has none of these forms, which includes the ".gz"
-// names of a gzip run: the summary, the one reader, does not decompress. ParseFile does not check
-// which database the file belongs to (see Plan.IsOwned).
+// ok is false for a name that has none of these forms. A name of a compressed
+// file has ".gz" after the forms of this package, so a caller that reads it
+// takes that extension off first (see naming.IsCompressed). ParseFile does not
+// check which database the file belongs to (see Plan.IsOwned).
 func ParseFile(file string) (p ParsedFile, ok bool) {
 	dot := strings.IndexByte(file, '.')
 	if dot <= 0 {

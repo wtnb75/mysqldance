@@ -35,7 +35,11 @@ func TestChainReaderHoldsOneFileOpen(t *testing.T) {
 		want.WriteString(body)
 	}
 	base := openFDs(t)
-	r := &chainReader{ctx: context.Background(), paths: paths}
+	files := make([]fileRef, len(paths))
+	for i, p := range paths {
+		files[i] = fileRef{name: filepath.Base(p), path: p, side: sideBefore}
+	}
+	r := &chainReader{ctx: context.Background(), files: files}
 	buf := make([]byte, 5)
 	var got strings.Builder
 	maxOpen := 0
@@ -67,7 +71,8 @@ func TestChainReaderHoldsOneFileOpen(t *testing.T) {
 }
 
 func TestChainReaderReportsAMissingPart(t *testing.T) {
-	r := &chainReader{ctx: context.Background(), paths: []string{filepath.Join(t.TempDir(), "nope")}}
+	p := filepath.Join(t.TempDir(), "nope")
+	r := &chainReader{ctx: context.Background(), files: []fileRef{{name: "nope", path: p, side: sideBefore}}}
 	if _, err := io.ReadAll(r); err == nil {
 		t.Fatal("want an error for a missing file")
 	}
@@ -76,7 +81,7 @@ func TestChainReaderReportsAMissingPart(t *testing.T) {
 func TestChainReaderStopsOnCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	r := &chainReader{ctx: ctx, paths: []string{"unused"}}
+	r := &chainReader{ctx: ctx, files: []fileRef{{name: "unused", path: "unused", side: sideBefore}}}
 	if _, err := io.ReadAll(r); err == nil {
 		t.Fatal("want an error for a canceled context")
 	}
