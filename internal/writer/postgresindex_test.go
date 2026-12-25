@@ -130,7 +130,211 @@ func TestPostgresPrefixIndex(t *testing.T) {
 	}
 }
 
-// A primary key prefix and an index without a prefix are written as before.
+// A non-unique index without a prefix whose whole columns are not certain to
+// fit a PostgreSQL btree row changes shape (B-291): one column becomes a hash
+// index, several columns a btree on the leading columns that fit, and several
+// whose first column does not fit a hash index on the first column. An index
+// that always fits is unchanged and gets no warning.
+func TestPostgresWholeIndex(t *testing.T) {
+	v673 := textCol("v", "varchar(673)", "utf8mb4")
+	v700 := textCol("v", "varchar(700)", "utf8mb4")
+	body := textCol("body", "longtext", "utf8mb4")
+	raw := textCol("raw", "longblob", "")
+	id := source.ColumnDef{Name: "id", Type: "int", DataType: "int"}
+	part := func(col string) source.IndexPart { return source.IndexPart{Column: col} }
+	desc := func(p source.IndexPart) source.IndexPart { p.Desc = true; return p }
+
+	for _, tc := range []struct {
+		name  string
+		cols  []source.ColumnDef
+		parts []source.IndexPart
+		want  string
+		warn  string
+	}{
+		{name: "single fits", cols: []source.ColumnDef{v673}, parts: []source.IndexPart{part("v")},
+			want: `CREATE INDEX "t__k" ON "t" ("v");`},
+		{name: "several fit", cols: []source.ColumnDef{textCol("v", "varchar(670)", "utf8mb4"), id}, parts: []source.IndexPart{part("v"), desc(part("id"))},
+			want: `CREATE INDEX "t__k" ON "t" ("v", "id" DESC);`},
+		{name: "single varchar over the limit", cols: []source.ColumnDef{v700}, parts: []source.IndexPart{part("v")},
+			want: `CREATE INDEX "t__k" ON "t" USING hash ("v");`, warn: "hash index"},
+		{name: "single text", cols: []source.ColumnDef{body}, parts: []source.IndexPart{part("body")},
+			want: `CREATE INDEX "t__k" ON "t" USING hash ("body");`, warn: "hash index"},
+		{name: "single blob takes no order", cols: []source.ColumnDef{raw}, parts: []source.IndexPart{desc(part("raw"))},
+			want: `CREATE INDEX "t__k" ON "t" USING hash ("raw");`, warn: "hash index"},
+		{name: "varbinary over the limit", cols: []source.ColumnDef{textCol("v", "varbinary(2693)", "")}, parts: []source.IndexPart{part("v")},
+			want: `CREATE INDEX "t__k" ON "t" USING hash ("v");`, warn: "hash index"},
+		{name: "several, leading columns fit",
+			cols:  []source.ColumnDef{textCol("v", "varchar(500)", "utf8mb4"), textCol("w", "varchar(500)", "utf8mb4")},
+			parts: []source.IndexPart{part("v"), desc(part("w"))},
+			want:  `CREATE INDEX "t__k" ON "t" ("v");`, warn: "btree on"},
+		{name: "several, leading int then text", cols: []source.ColumnDef{id, body},
+			parts: []source.IndexPart{part("id"), part("body")},
+			want:  `CREATE INDEX "t__k" ON "t" ("id");`, warn: "btree on"},
+		{name: "several, first column over the limit", cols: []source.ColumnDef{v700, id},
+			parts: []source.IndexPart{part("v"), part("id")},
+			want:  `CREATE INDEX "t__k" ON "t" USING hash ("v");`, warn: "hash index"},
+		{name: "several, first column without a limit", cols: []source.ColumnDef{body, id},
+			parts: []source.IndexPart{part("body"), part("id")},
+			want:  `CREATE INDEX "t__k" ON "t" USING hash ("body");`, warn: "hash index"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warns := writeSchemaText(t, prefixSchema(false, tc.cols, tc.parts...))
+			if !strings.Contains(got, tc.want+"\n") {
+				t.Errorf("no %q in:\n%s", tc.want, got)
+			}
+			if tc.warn == "" {
+				if len(warns) != 0 {
+					t.Errorf("warnings = %q, want none", warns)
+				}
+				return
+			}
+			if !containsAny(warns, tc.warn) {
+				t.Errorf("warnings = %q, want one with %q", warns, tc.warn)
+			}
+		})
+	}
+}
+
+// A unique index without a prefix whose whole columns are not certain to fit a
+// btree row keeps its output and warns that a large value can stop the restore
+// (B-291). A unique index that always fits is unchanged and quiet.
+func TestPostgresWholeUniqueIndexWarns(t *testing.T) {
+	v673 := textCol("v", "varchar(673)", "utf8mb4")
+	v700 := textCol("v", "varchar(700)", "utf8mb4")
+	body := textCol("body", "longtext", "utf8mb4")
+	id := source.ColumnDef{Name: "id", Type: "int", DataType: "int"}
+	part := func(col string) source.IndexPart { return source.IndexPart{Column: col} }
+
+	for _, tc := range []struct {
+		name  string
+		cols  []source.ColumnDef
+		parts []source.IndexPart
+		want  string
+		warn  string
+	}{
+		{name: "fits", cols: []source.ColumnDef{v673}, parts: []source.IndexPart{part("v")},
+			want: `CREATE UNIQUE INDEX "t__k" ON "t" ("v");`},
+		{name: "over the limit", cols: []source.ColumnDef{v700}, parts: []source.IndexPart{part("v")},
+			want: `CREATE UNIQUE INDEX "t__k" ON "t" ("v");`, warn: "can stop the restore"},
+		{name: "text", cols: []source.ColumnDef{body}, parts: []source.IndexPart{part("body")},
+			want: `CREATE UNIQUE INDEX "t__k" ON "t" ("body");`, warn: "can stop the restore"},
+		{name: "several over the limit", cols: []source.ColumnDef{v700, id},
+			parts: []source.IndexPart{part("v"), part("id")},
+			want:  `CREATE UNIQUE INDEX "t__k" ON "t" ("v", "id");`, warn: "can stop the restore"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warns := writeSchemaText(t, prefixSchema(true, tc.cols, tc.parts...))
+			if !strings.Contains(got, tc.want+"\n") {
+				t.Errorf("no %q in:\n%s", tc.want, got)
+			}
+			if tc.warn == "" {
+				if len(warns) != 0 {
+					t.Errorf("warnings = %q, want none", warns)
+				}
+				return
+			}
+			if !containsAny(warns, tc.warn) {
+				t.Errorf("warnings = %q, want one with %q", warns, tc.warn)
+			}
+		})
+	}
+}
+
+// A primary key without a prefix whose whole columns are not certain to fit a
+// btree row keeps its output and warns that a large value can stop the restore
+// (B-291).
+func TestPostgresWholePrimaryKeyWarns(t *testing.T) {
+	v673 := textCol("v", "varchar(673)", "utf8mb4")
+	v700 := textCol("v", "varchar(700)", "utf8mb4")
+	body := textCol("body", "longtext", "utf8mb4")
+	id := source.ColumnDef{Name: "id", Type: "int", DataType: "int"}
+	part := func(col string) source.IndexPart { return source.IndexPart{Column: col} }
+	primary := func(cols []source.ColumnDef, parts ...source.IndexPart) Schema {
+		s := prefixSchema(true, cols, parts...)
+		d := s.Defs["t"]
+		d.Indexes = []source.IndexDef{{Name: "PRIMARY", Unique: true, Kind: "BTREE", Parts: parts}}
+		s.Defs["t"] = d
+		return s
+	}
+
+	for _, tc := range []struct {
+		name  string
+		cols  []source.ColumnDef
+		parts []source.IndexPart
+		want  string
+		warn  string
+	}{
+		{name: "fits", cols: []source.ColumnDef{v673}, parts: []source.IndexPart{part("v")},
+			want: `CONSTRAINT "t__PRIMARY" PRIMARY KEY ("v")`},
+		{name: "over the limit", cols: []source.ColumnDef{v700}, parts: []source.IndexPart{part("v")},
+			want: `CONSTRAINT "t__PRIMARY" PRIMARY KEY ("v")`, warn: "can stop the restore"},
+		{name: "text", cols: []source.ColumnDef{body}, parts: []source.IndexPart{part("body")},
+			want: `CONSTRAINT "t__PRIMARY" PRIMARY KEY ("body")`, warn: "can stop the restore"},
+		{name: "several over the limit", cols: []source.ColumnDef{v700, id},
+			parts: []source.IndexPart{part("v"), part("id")},
+			want:  `CONSTRAINT "t__PRIMARY" PRIMARY KEY ("v", "id")`, warn: "can stop the restore"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warns := writeSchemaText(t, primary(tc.cols, tc.parts...))
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("no %q in:\n%s", tc.want, got)
+			}
+			if tc.warn == "" {
+				if len(warns) != 0 {
+					t.Errorf("warnings = %q, want none", warns)
+				}
+				return
+			}
+			if !containsAny(warns, tc.warn) {
+				t.Errorf("warnings = %q, want one with %q", warns, tc.warn)
+			}
+		})
+	}
+}
+
+// --target cockroachdb does not change an index without a prefix that may not
+// fit a PostgreSQL btree row: no hash index and no warning (B-291, B-296).
+func TestCockroachDBWholeIndexUnchanged(t *testing.T) {
+	v700 := textCol("v", "varchar(700)", "utf8mb4")
+	body := textCol("body", "longtext", "utf8mb4")
+	id := source.ColumnDef{Name: "id", Type: "int", DataType: "int"}
+	part := func(col string) source.IndexPart { return source.IndexPart{Column: col} }
+
+	for _, tc := range []struct {
+		name   string
+		unique bool
+		cols   []source.ColumnDef
+		parts  []source.IndexPart
+		want   string
+	}{
+		{name: "single over the limit", cols: []source.ColumnDef{v700}, parts: []source.IndexPart{part("v")},
+			want: `CREATE INDEX "t__k" ON "t" ("v");`},
+		{name: "several with text", cols: []source.ColumnDef{body, id},
+			parts: []source.IndexPart{part("body"), part("id")},
+			want:  `CREATE INDEX "t__k" ON "t" ("body", "id");`},
+		{name: "unique over the limit", unique: true, cols: []source.ColumnDef{v700},
+			parts: []source.IndexPart{part("v")},
+			want:  `CREATE UNIQUE INDEX "t__k" ON "t" ("v");`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warns := writeSchemaTextWith(t, NewCockroachDB(datafile.Options{}), prefixSchema(tc.unique, tc.cols, tc.parts...))
+			if !strings.Contains(got, tc.want+"\n") {
+				t.Errorf("no %q in:\n%s", tc.want, got)
+			}
+			if strings.Contains(got, "hash") {
+				t.Errorf("cockroachdb index uses hash:\n%s", got)
+			}
+			if len(warns) != 0 {
+				t.Errorf("warnings = %q, want none", warns)
+			}
+		})
+	}
+}
+
+// A primary key prefix is written on the whole column as before, as B-251 had
+// it. The primary key that may not fit warns that the restore can stop; one
+// that fits does not (B-291). The index without a prefix on the long column
+// becomes a hash index (B-291).
 func TestPostgresPrefixLeavesOtherIndexes(t *testing.T) {
 	body := textCol("body", "longtext", "utf8mb4")
 	s := prefixSchema(false, []source.ColumnDef{body}, source.IndexPart{Column: "body"})
@@ -139,13 +343,35 @@ func TestPostgresPrefixLeavesOtherIndexes(t *testing.T) {
 		Parts: []source.IndexPart{prefixPart("body", 100)}}}, d.Indexes...)
 	s.Defs["t"] = d
 	got, warns := writeSchemaText(t, s)
-	for _, want := range []string{`CONSTRAINT "t__PRIMARY" PRIMARY KEY ("body")`, `CREATE INDEX "t__k" ON "t" ("body");`} {
+	for _, want := range []string{`CONSTRAINT "t__PRIMARY" PRIMARY KEY ("body")`, `CREATE INDEX "t__k" ON "t" USING hash ("body");`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in:\n%s", want, got)
 		}
 	}
 	if !containsAny(warns, "index `PRIMARY` covers a column prefix; the whole column is indexed") {
 		t.Errorf("warnings = %q", warns)
+	}
+	if !containsAny(warns, "can stop the restore") {
+		t.Errorf("warnings = %q, want one about a restore that can stop", warns)
+	}
+
+	// A prefixed primary key whose whole column fits keeps the prefix warning
+	// and gets no warning about the restore stopping.
+	short := textCol("v", "varchar(100)", "utf8mb4")
+	s = prefixSchema(false, []source.ColumnDef{short}, source.IndexPart{Column: "v"})
+	d = s.Defs["t"]
+	d.Indexes = []source.IndexDef{{Name: "PRIMARY", Unique: true, Kind: "BTREE",
+		Parts: []source.IndexPart{prefixPart("v", 10)}}}
+	s.Defs["t"] = d
+	got, warns = writeSchemaText(t, s)
+	if !strings.Contains(got, `CONSTRAINT "t__PRIMARY" PRIMARY KEY ("v")`) {
+		t.Errorf("no primary key in:\n%s", got)
+	}
+	if !containsAny(warns, "index `PRIMARY` covers a column prefix; the whole column is indexed") {
+		t.Errorf("warnings = %q", warns)
+	}
+	if containsAny(warns, "can stop the restore") {
+		t.Errorf("warnings = %q, want none about the restore stopping", warns)
 	}
 }
 

@@ -67,6 +67,40 @@ func postgresPrefixIndex(ix source.IndexDef, cols map[string]source.ColumnDef, c
 	return pgPrefixIndex{keys: list, became: "it is created on " + list + ", which a query on the whole of a prefixed column cannot use for that column"}, nil
 }
 
+// postgresWholeIndex decides the shape of a non-unique index without a prefix
+// key part (B-291). When its whole columns are certain to fit a btree row it
+// returns changed false and the index is written as it is. Otherwise a single
+// column becomes a hash index, several columns a btree on the longest leading
+// columns that fit, and if even the first column does not fit, a hash index on
+// that column. cols holds every column of ix by name.
+func postgresWholeIndex(ix source.IndexDef, cols map[string]source.ColumnDef) (using, keys, became string, changed bool) {
+	if list, err := pgBtreeKeys(ix.Parts, cols); err == nil {
+		return "", list, "", false
+	}
+	for n := len(ix.Parts) - 1; n >= 1; n-- {
+		if list, err := pgBtreeKeys(ix.Parts[:n], cols); err == nil {
+			return "", list, "it is a btree on " + list + " only, so a query on the other columns cannot use it", true
+		}
+	}
+	col := pgQuote(ix.Parts[0].Column)
+	if len(ix.Parts) == 1 {
+		return "USING hash ", col, "it is a hash index on the whole column, which serves equality but not ranges or ORDER BY (CockroachDB rejects it)", true
+	}
+	return "USING hash ", col, "it is a hash index on the first column only, which serves equality but not ranges or ORDER BY (CockroachDB rejects it)", true
+}
+
+// pgWholeFits reports whether the whole columns of ix are certain to fit a
+// PostgreSQL btree row, the prefixes dropped as they are when the output keeps
+// whole columns.
+func pgWholeFits(ix source.IndexDef, cols map[string]source.ColumnDef) bool {
+	whole := slices.Clone(ix.Parts)
+	for i := range whole {
+		whole[i].Prefix = false
+	}
+	_, err := pgBtreeKeys(whole, cols)
+	return err == nil
+}
+
 // pgWholeColumnKeys renders the whole columns of parts, with DESC, for an index
 // whose prefixes were dropped.
 func pgWholeColumnKeys(parts []source.IndexPart) string {
