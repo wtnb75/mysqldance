@@ -37,7 +37,6 @@ func TestCompressFlagUsageErrors(t *testing.T) {
 		`--compress must be none or gzip, not "zip"`:           {"--compress", "zip"},
 		`--compress must be none or gzip, not ""`:              {"--compress="},
 		"--compress gzip cannot be combined with --git-commit": {"--compress", "gzip", "--git-commit"},
-		"--compress gzip cannot be combined with --summary":    {"--compress", "gzip", "--summary"},
 	} {
 		var stderr bytes.Buffer
 		_, err := parseArgsTo(append([]string{"-o", "out", "d"}, args...), noEnv, &stderr)
@@ -53,6 +52,13 @@ func TestCompressNoneAllowsGitAndSummary(t *testing.T) {
 		if _, err := parseArgs(append([]string{"-o", "out", "d", "--compress", "none"}, args...), noEnv); err != nil {
 			t.Errorf("%q: %v", args, err)
 		}
+	}
+}
+
+// The summary reads .gz files through gzip, so gzip and summary go together.
+func TestCompressGzipAllowsSummary(t *testing.T) {
+	if _, err := parseArgs([]string{"-o", "out", "--compress", "gzip", "--summary", "d"}, noEnv); err != nil {
+		t.Errorf("--compress gzip --summary: %v", err)
 	}
 }
 

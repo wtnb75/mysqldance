@@ -83,6 +83,53 @@ func TestRunSummaryOfFirstAndLaterRuns(t *testing.T) {
 	}
 }
 
+// Gzip with Summary gives the same per-unit counts as without compression, and
+// Summary does not change the output files (B-263).
+func TestRunSummaryWithGzip(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY)",
+		"INSERT INTO a VALUES (1),(2)", "INSERT INTO b VALUES (1)",
+	)
+	run := func(dir string, gzip, summary bool) Summary {
+		t.Helper()
+		opt := Options{Source: e.cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&strings.Builder{}), Gzip: gzip}
+		var got Summary
+		if summary {
+			opt.Summary = func(s Summary) { got = s }
+		}
+		if err := Run(context.Background(), opt); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	plainDir := filepath.Join(t.TempDir(), "plain")
+	plainNoSummary := filepath.Join(t.TempDir(), "plain-nosummary")
+	gzDir := filepath.Join(t.TempDir(), "gz")
+	gzNoSummary := filepath.Join(t.TempDir(), "gz-nosummary")
+	run(plainNoSummary, false, false)
+	run(plainDir, false, true)
+	run(gzNoSummary, true, false)
+	run(gzDir, true, true)
+
+	e.exec(t, "INSERT INTO a VALUES (3),(4)", "DELETE FROM b")
+	plainSum := run(plainDir, false, true)
+	gzSum := run(gzDir, true, true)
+	if !reflect.DeepEqual(plainSum, gzSum) {
+		t.Errorf("gzip summary differs from uncompressed:\ngzip  %+v\nplain %+v", gzSum, plainSum)
+	}
+	run(plainNoSummary, false, false)
+	run(gzNoSummary, true, false)
+	if plain, noSummary := readFiles(t, plainDir), readFiles(t, plainNoSummary); !reflect.DeepEqual(plain, noSummary) {
+		t.Error("the files of a plain run differ with and without --summary")
+	}
+	if gz, noSummary := readFiles(t, gzDir), readFiles(t, gzNoSummary); !reflect.DeepEqual(gz, noSummary) {
+		t.Error("the files of a gzip run differ with and without --summary")
+	}
+}
+
 // A comparison that fails is a failure before the commit: the earlier dump is
 // as it was, no temporary file is left, and the callback is not called. Without
 // Summary the same run does not open the earlier file and succeeds.

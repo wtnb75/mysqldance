@@ -429,8 +429,8 @@ rule of a column). They count only as the first argument.
                              named TABLE.0001.sql, ... (default 0 = no split;
                              an error with --target d1)
       --compress METHOD      none (default) or gzip: write every file as
-                             FILE.sql.gz. Cannot be combined with --git-commit
-                             or --summary; see the README
+                             FILE.sql.gz. Cannot be combined with --git-commit;
+                             see the README
       --archive FORMAT       none (default) or tar: write the output as one tar
                              file at the path of -o, replaced by one rename.
                              Cannot be combined with --compress gzip,
@@ -714,8 +714,6 @@ rule of a column). They count only as the first argument.
 	case compress == compressGzip && gitCommit:
 		// git cannot delta compressed files (design 19.5).
 		return usage("--compress gzip cannot be combined with --git-commit")
-	case compress == compressGzip && summaryOn:
-		return usage("--compress gzip cannot be combined with --summary")
 	case archive != archiveNone && archive != archiveTar:
 		return usage("--archive must be %s or %s, not %q", archiveNone, archiveTar, archive)
 	case archive == archiveTar && gitCommit:

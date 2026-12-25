@@ -91,7 +91,7 @@ type Options struct {
 	CaseSafeNames bool
 	// Gzip (--compress gzip) writes every file as a gzip stream, with ".gz" added
 	// to its name. The decompressed contents are those of a run without it. It
-	// cannot be combined with Git or Summary.
+	// cannot be combined with Git.
 	Gzip bool
 	// Archive (--archive tar) makes OutDir the path of a tar file that holds the
 	// files a run without it writes into the directory (see archive.go). One
@@ -340,12 +340,9 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.StrictRules && opt.Mask == nil {
 		return errors.New("StrictRules needs Mask")
 	}
-	// Compressed files do not delta in git, and the summary reads files as text.
+	// Compressed files do not delta in git.
 	if opt.Gzip && opt.Git != nil {
 		return errors.New("Options.Gzip cannot be combined with Options.Git")
-	}
-	if opt.Gzip && opt.Summary != nil {
-		return errors.New("Options.Gzip cannot be combined with Options.Summary")
 	}
 	latin1Specs, err := latin1.ParseUTF8Specs(opt.Latin1AsUTF8)
 	if err != nil {

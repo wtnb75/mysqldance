@@ -3,6 +3,7 @@ package dump
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"mysqldance/internal/naming"
 )
@@ -78,7 +79,9 @@ func groupUnits(names []string) []fileUnit {
 	}
 	groups := map[key][]part{}
 	for _, name := range names {
-		if p, ok := naming.ParseFile(name); ok {
+		// A compressed file belongs to the same unit as the uncompressed
+		// file of its name (B-263), so the summary compares their contents.
+		if p, ok := naming.ParseFile(strings.TrimSuffix(name, ".gz")); ok {
 			k := key{p.DB, p.Kind, p.Table}
 			groups[k] = append(groups[k], part{name, p.Part})
 		} else {
