@@ -162,7 +162,7 @@ func TestLatin1AsUndecodableValueStopsTheRun(t *testing.T) {
 			if err == nil {
 				t.Fatal("the run did not stop")
 			}
-			for _, want := range []string{"`t`", "`x`", "`id`=7", tt.label} {
+			for _, want := range []string{"`t`", "`x`", "`id`=7", tt.label, "but --latin1-as reads the column as "} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q lacks %q", err, want)
 				}

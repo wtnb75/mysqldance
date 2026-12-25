@@ -121,6 +121,24 @@ func TestEachRowRejectsInvalidUTF8InALatin1Column(t *testing.T) {
 	}
 }
 
+// The message names the flag the run was given: the alias when only it was
+// used (B-260).
+func TestEachRowNamesTheLatin1Flag(t *testing.T) {
+	for _, tt := range []struct{ flag, want string }{
+		{"", "--latin1-as"},
+		{"--latin1-as", "--latin1-as"},
+		{"--latin1-as-utf8", "--latin1-as-utf8"},
+	} {
+		ti := latin1Table([]string{"id"})
+		ti.Latin1Flag = tt.flag
+		rows := &fakeRows{rows: [][][]byte{{[]byte("7"), []byte("a\xe9"), []byte("x")}}}
+		_, err := eachLatin1(rows, ti)
+		if err == nil || !strings.Contains(err.Error(), "but "+tt.want+" reads the column as UTF-8") {
+			t.Errorf("Latin1Flag %q: err = %v, want it to name %s", tt.flag, err, tt.want)
+		}
+	}
+}
+
 // A cp932 or EUC-JP value that cannot be decoded names the table, the column,
 // the encoding and the key of the row, never the value (B-260).
 func TestEachRowRejectsInvalidCP932AndEUCJP(t *testing.T) {

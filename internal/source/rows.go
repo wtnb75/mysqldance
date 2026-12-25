@@ -161,8 +161,12 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 		}
 		if badCol >= 0 {
 			// The value is not shown; the row is named by its key (see rowName).
-			return fmt.Errorf("table %s, column %s, %s: %v, but --latin1-as reads the column as %s",
-				sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(t.Columns[badCol].Name), rowName(t, row, rowNo), badErr, badEnc.Name())
+			flag := t.Latin1Flag
+			if flag == "" {
+				flag = "--latin1-as"
+			}
+			return fmt.Errorf("table %s, column %s, %s: %v, but %s reads the column as %s",
+				sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(t.Columns[badCol].Name), rowName(t, row, rowNo), badErr, flag, badEnc.Name())
 		}
 		// Before the sort, so that a row the sort holds (in memory or in a scratch
 		// file) is already masked, and so is the order it is played back in.
@@ -304,10 +308,11 @@ func cellValue(table string, c sqlvalue.Column, b, lost sql.RawBytes) (sqlvalue.
 
 // rowName names a row for an error: by the values of the key columns that are
 // read (`id`=7, or `a`=1, `b`=2), else by its position in the read ("row 3").
-// A key with a column read as text by --latin1-as is not shown: that column
-// may be the one whose value does not decode, and the message never holds a
-// value of it. With a mask the key is not shown either: the error comes before
-// the mask, and the rules may be there to keep the key out of logs.
+// A key with a column read as text by --latin1-as (or its alias
+// --latin1-as-utf8) is not shown: that column may be the one whose value does
+// not decode, and the message never holds a value of it. With a mask the key is
+// not shown either: the error comes before the mask, and the rules may be there
+// to keep the key out of logs.
 func rowName(t TableInfo, row []sqlvalue.Value, rowNo int) string {
 	if t.Mask != nil {
 		return fmt.Sprintf("row %d", rowNo)

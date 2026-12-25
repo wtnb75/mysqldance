@@ -189,6 +189,9 @@ type Options struct {
 	prog     *progress                         // set by Run; nil without progress records
 	maskPlan *mask.Plan                        // set by Run from Mask; nil without rules
 	latin1   map[latin1.Column]latin1.Encoding // set by Run from Latin1As and Latin1AsUTF8; nil without specs
+	// latin1Flag, set by Run, is the flag an error names for a latin1 read as
+	// text: --latin1-as, or --latin1-as-utf8 when only the alias was given.
+	latin1Flag string
 	// latin1Rewrite, set by Run for the MySQL writer, holds the columns whose
 	// declaration is rewritten, by database and table (B-127).
 	latin1Rewrite map[string]map[string][]schemafile.ColumnRewrite
@@ -359,6 +362,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if len(opt.Latin1As) == 0 {
 		latin1Flag = "--latin1-as-utf8"
 	}
+	opt.latin1Flag = latin1Flag
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
 	}
@@ -1226,6 +1230,7 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 	// Before the writer sees the table and before the first row is read.
 	var err error
 	t.Columns = markLatin1(opt.latin1, db, t.Name, t.Columns)
+	t.Latin1Flag = opt.latin1Flag
 	if t.Mask, err = opt.maskPlan.Table(db, t.Name, t.Columns); err != nil {
 		return tableResult{}, fmt.Errorf("table %q: %w", t.Name, err)
 	}

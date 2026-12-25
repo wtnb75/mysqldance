@@ -126,7 +126,7 @@ func TestLatin1AsUTF8InvalidValueStopsTheRun(t *testing.T) {
 			if err == nil {
 				t.Fatal("the run did not stop")
 			}
-			for _, want := range []string{"`t`", "`s`", "`id`=4", "UTF-8"} {
+			for _, want := range []string{"`t`", "`s`", "`id`=4", "UTF-8", "but --latin1-as-utf8 reads the column as UTF-8"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q lacks %q", err, want)
 				}
