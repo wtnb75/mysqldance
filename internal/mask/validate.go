@@ -355,7 +355,7 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		plan.keyed = plan.keyed || t.NeedsSalt
 		if t.ColumnArg != "" {
 			if col, _ := e.Rule.Args[t.ColumnArg].(string); col != "" {
-				plan.markReadsColumn(dbName, tbl.Name, col)
+				plan.markReadsColumn(dbName, tbl.Name, columnOf(cols, col))
 			}
 		}
 		if t.OwnHits {

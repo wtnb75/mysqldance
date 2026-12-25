@@ -574,6 +574,21 @@ func TestShiftDateRangeErrors(t *testing.T) {
 	}
 }
 
+func TestShiftDateRefusesMovedByColumn(t *testing.T) {
+	salt := shapeSaltOf(t, shapeSalt)
+	plan, err := resolveShiftDate(t, salt, shiftDateRules("shop.people.born", "    days: 2\n    by: grp\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols := shiftDateCols("people")
+	// Drop a column after born but before grp: born stays at its position while
+	// grp does not.
+	moved := append(append([]sqlvalue.Column{}, cols[:2]...), cols[3:]...)
+	if _, err := plan.Table("shop", "people", moved); err == nil || !strings.Contains(err.Error(), "column it reads") {
+		t.Fatalf("moved by column: err = %v", err)
+	}
+}
+
 func TestShiftDateUniqueAndMaskValue(t *testing.T) {
 	salt := shapeSaltOf(t, shapeSalt)
 	plan, err := resolveShiftDate(t, salt, shiftDateRules("shop.people.born", "    days: 2\n"))

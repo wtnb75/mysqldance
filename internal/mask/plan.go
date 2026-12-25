@@ -30,8 +30,10 @@ type plannedRule struct {
 	// fromCol is the name of that column, checked in Table like col.
 	fromCol string
 	// readsCol is the name of another column of the row whose value the
-	// transform reads (shift_date's by, B-257), or "" when it reads none.
+	// transform reads (shift_date's by, B-257), or "" when it reads none, and
+	// reads is its position, checked in Table like from.
 	readsCol string
+	reads    int
 	// ownHits is true for a rule whose transform reports its own hits (OwnHits).
 	ownHits bool
 }
@@ -109,10 +111,11 @@ func (p *Plan) markOwnHits(db, table string) {
 }
 
 // markReadsColumn marks the rule added last as one whose transform reads the
-// value of the column col from the row (B-257).
-func (p *Plan) markReadsColumn(db, table, col string) {
+// value of the column from the row (B-257).
+func (p *Plan) markReadsColumn(db, table string, col Column) {
 	rules := p.tables[planKey(db, table)]
-	rules[len(rules)-1].readsCol = col
+	rules[len(rules)-1].readsCol = col.Name
+	rules[len(rules)-1].reads = col.Index
 }
 
 // RuleUsage is how many rows a rule was used on, for the report at the end of a
@@ -192,6 +195,9 @@ func (p *Plan) Table(db, table string, cols []sqlvalue.Column) (func(row []sqlva
 		}
 		if r.derived && (r.from < 0 || r.from >= len(cols) || !strings.EqualFold(cols[r.from].Name, r.fromCol)) {
 			return nil, fmt.Errorf("rule %s: the column it is derived from is not where it was when the rules were checked", r.spec)
+		}
+		if r.readsCol != "" && (r.reads < 0 || r.reads >= len(cols) || !strings.EqualFold(cols[r.reads].Name, r.readsCol)) {
+			return nil, fmt.Errorf("rule %s: the column it reads is not where it was when the rules were checked", r.spec)
 		}
 		if r.fn == nil {
 			return nil, fmt.Errorf("rule %s: the transform has no implementation", r.spec)
