@@ -173,7 +173,7 @@ func TestInspectLatin1RecommendsByTheServerAndTheTarget(t *testing.T) {
 	latin1Fixture(t, conn)
 	want := "--latin1-as-utf8 " + db + ".allvalid.s"
 	for target, ok := range map[string]bool{
-		TargetSQLite: true, TargetPostgres: true, TargetMySQL: latin1RewriteSupported(serverVersion(t, conn)),
+		TargetSQLite: true, TargetD1: true, TargetPostgres: true, TargetMySQL: latin1RewriteSupported(serverVersion(t, conn)),
 	} {
 		f := c12(t, cfg, db, InspectOptions{Target: target})["allvalid.s"]
 		if got := slices.Contains(f.Recommend, want); got != ok {

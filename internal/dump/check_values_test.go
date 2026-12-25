@@ -167,6 +167,7 @@ func TestCheckValuesStructureMatchesThePostgresAndSQLiteDump(t *testing.T) {
 	}{
 		{source.TargetPostgres, writer.NewPostgres(datafile.Options{})},
 		{source.TargetSQLite, writer.NewSQLite(datafile.Options{})},
+		{source.TargetD1, writer.NewD1(datafile.Options{})},
 	} {
 		t.Run(tt.target, func(t *testing.T) {
 			var dumped []string

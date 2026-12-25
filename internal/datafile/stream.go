@@ -2,9 +2,22 @@ package datafile
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"strings"
 )
+
+// RowTooLargeError is returned by Stream.Add when Options.CutBeforeRow is set
+// and one row cannot fit in an INSERT statement under Options.MaxInsertBytes.
+// Bytes is the length the statement would have had, with its separator.
+type RowTooLargeError struct {
+	Bytes int
+	Limit int
+}
+
+func (e RowTooLargeError) Error() string {
+	return fmt.Sprintf("one row makes an INSERT statement of %d bytes, not under the %d-byte limit", e.Bytes, e.Limit)
+}
 
 // Stream writes the rows of one table, one at a time and already in output
 // order, as the INSERT statements of one or more data files. Only the row being
@@ -107,7 +120,7 @@ func (s *Stream) begin() error {
 	if err != nil {
 		return err
 	}
-	s.f = &fileStream{wc: wc, bw: bufio.NewWriter(wc), head: s.head, opt: s.opt, begins: s.begins, ends: s.ends}
+	s.f = &fileStream{wc: wc, bw: bufio.NewWriter(wc), head: s.head, opt: s.opt, begins: s.begins, ends: s.ends, cutBefore: s.opt.CutBeforeRow}
 	_, err = s.f.bw.WriteString(s.header)
 	return err
 }
@@ -123,24 +136,50 @@ func (s *Stream) finish() error {
 // decided when the row is added but written when the next row, or the end of
 // the file, arrives: the last row always closes its statement.
 type fileStream struct {
-	wc      io.WriteCloser
-	bw      *bufio.Writer
-	head    string
-	opt     Options
-	begins  string // owed before the first statement
-	ends    string // owed after the last statement, if there is one
-	open    bool   // a statement is open
-	size    int    // bytes of the open statement
-	pending string // the separator owed after the previous row
+	wc        io.WriteCloser
+	bw        *bufio.Writer
+	head      string
+	opt       Options
+	begins    string // owed before the first statement
+	ends      string // owed after the last statement, if there is one
+	began     bool   // begins was written
+	open      bool   // a statement is open
+	size      int    // bytes of the open statement
+	pending   string // the separator owed after the previous row
+	cutBefore bool   // opt.CutBeforeRow
 }
 
 func (f *fileStream) add(row []string) error {
+	// n is the length of the row text, "(" + strings.Join(row, ",") + ")".
+	n := 2
+	for i, v := range row {
+		if i > 0 {
+			n++
+		}
+		n += len(v)
+	}
+	if f.cutBefore {
+		if f.open && f.size+n+2 >= f.opt.MaxInsertBytes {
+			// Close the open statement before this row: with this row it would
+			// reach the limit. The delimiter owed after the previous row is ";".
+			if _, err := f.bw.WriteString(";\n"); err != nil {
+				return err
+			}
+			f.open, f.pending = false, ""
+		}
+		if !f.open && len(f.head)+n+2 >= f.opt.MaxInsertBytes {
+			return RowTooLargeError{Bytes: len(f.head) + n + 2, Limit: f.opt.MaxInsertBytes}
+		}
+	}
 	if f.pending != "" {
 		if _, err := f.bw.WriteString(f.pending); err != nil {
 			return err
 		}
-	} else if _, err := f.bw.WriteString(f.begins); err != nil { // the first row
-		return err
+	} else if !f.began {
+		if _, err := f.bw.WriteString(f.begins); err != nil {
+			return err
+		}
+		f.began = true
 	}
 	if !f.open {
 		if _, err := f.bw.WriteString(f.head); err != nil {
@@ -150,16 +189,16 @@ func (f *fileStream) add(row []string) error {
 		f.open = true
 	}
 	// Write the row field by field and hash the same bytes as
-	// "(" + strings.Join(row, ",") + ")", with no joined string or hasher
-	// allocated. bufio.Writer keeps its first error, so it is checked once.
-	h, n := fnvAdd(fnvOffset32, "("), 2 // n: the bytes of the row text
+	// "(" + strings.Join(row, ",") + ")". bufio.Writer keeps its first error,
+	// so it is checked once.
+	h := fnvAdd(fnvOffset32, "(")
 	_, _ = f.bw.WriteString("(")
 	for i, v := range row {
 		if i > 0 {
-			h, n = fnvAdd(h, ","), n+1
+			h = fnvAdd(h, ",")
 			_, _ = f.bw.WriteString(",")
 		}
-		h, n = fnvAdd(h, v), n+len(v)
+		h = fnvAdd(h, v)
 		_, _ = f.bw.WriteString(v)
 	}
 	h = fnvAdd(h, ")")
@@ -167,7 +206,11 @@ func (f *fileStream) add(row []string) error {
 		return err
 	}
 	f.size += n + 2 // n is the row text; 2 is the ",\n" or ";\n" after it (as before B-017, R-143)
-	if mix32(h)%f.opt.RowsPerInsert == 0 || f.size >= f.opt.MaxInsertBytes {
+	closeNow := mix32(h)%f.opt.RowsPerInsert == 0
+	if !f.cutBefore && f.size >= f.opt.MaxInsertBytes {
+		closeNow = true
+	}
+	if closeNow {
 		f.pending, f.open = ";\n", false
 	} else {
 		f.pending = ",\n"

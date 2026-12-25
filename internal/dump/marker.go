@@ -67,7 +67,11 @@ func warnMarkerChange(log *slog.Logger, opt Options, mark string, plans map[stri
 		if plan == nil {
 			continue
 		}
-		prev, ok := previousMarker(filepath.Join(opt.OutDir, plan.SchemaFile()))
+		file := plan.SchemaFile()
+		if suffix := singleFileSuffix(opt.Writer); suffix != "" {
+			file = plan.SingleFile(suffix)
+		}
+		prev, ok := previousMarker(filepath.Join(opt.OutDir, file))
 		if !ok || prev == mark {
 			continue
 		}

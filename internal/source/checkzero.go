@@ -17,6 +17,7 @@ const (
 	TargetSQLite      = "sqlite"
 	TargetPostgres    = "postgres"
 	TargetCockroachDB = "cockroachdb"
+	TargetD1          = "d1"
 )
 
 // InspectOptions is what the checks of Inspect depend on besides the

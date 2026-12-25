@@ -14,8 +14,10 @@ const (
 	triggersSuffix    = ".20-triggers.sql"
 	eventsSuffix      = ".25-events.sql"
 	constraintsSuffix = ".90-constraints.sql"
-	sqlExt            = ".sql"
-	gzExt             = ".gz"
+	// d1Suffix is the suffix of the one file of --target d1 (B-258).
+	d1Suffix = ".d1.sql"
+	sqlExt   = ".sql"
+	gzExt    = ".gz"
 )
 
 // EscapeName keeps [A-Za-z0-9_-] as is and percent-encodes every other
@@ -96,6 +98,11 @@ func ConstraintsFile(db string) string {
 // DataFile returns the data file name of a table.
 func DataFile(db, table string) string {
 	return NewPlan(db, []string{table}).DataFile(table)
+}
+
+// D1File returns the name of the single file of --target d1.
+func D1File(db string) string {
+	return NewPlan(db, nil).D1File()
 }
 
 // minPartDigits is the least width of the part number in a split data file's

@@ -98,7 +98,7 @@ that cannot be dumped (a MariaDB SEQUENCE), C09 zero dates (the columns that
 hold one, and the settings and defaults that make one), C10
 lower_case_table_names (where it is 0, the file names of the dump that
 collide ignoring case; see --case-safe-names), C11 what --target postgres,
-cockroachdb or sqlite cannot hold (the values the dump would stop on, and what it would warn
+cockroachdb, sqlite or d1 cannot hold (the values the dump would stop on, and what it would warn
 it does not carry over), C12 latin1 columns with non-ASCII
 bytes (whether they are UTF-8, with the keys of example rows in the output), C13
 large tables without a key, C14 the databases (a system database, or one that
@@ -127,13 +127,14 @@ password of --defaults-file.
       --tls-min-version V    1.0, 1.1, 1.2 or 1.3 (default 1.2); see the README
       --tls-legacy-ciphers   also offer RSA key exchange cipher suites. Both only
                              with a mode that uses TLS
-      --target DBMS          mysql, sqlite, postgres or cockroachdb: the --target
-                             of the dump to ask about; it sets the severity of
-                             C09 and C17, what C11 reports and whether C12
-                             recommends --latin1-as-utf8 (default mysql)
+      --target DBMS          mysql, sqlite, postgres, cockroachdb or d1: the
+                             --target of the dump to ask about; it sets the
+                             severity of C09 and C17, what C11 reports and
+                             whether C12 recommends --latin1-as-utf8 (default
+                             mysql)
       --replace-unmappable   the --replace-unmappable of the dump to ask about:
-                             with --target sqlite, postgres or cockroachdb, C17
-                             is a warn instead of an error. No effect with
+                             with --target sqlite, postgres, cockroachdb or d1,
+                             C17 is a warn instead of an error. No effect with
                              --target mysql
       --case-safe-names      the --case-safe-names of the dump to ask about: C10
                              compares the file names that the dump then writes

@@ -82,8 +82,11 @@ func column(name, dataType, columnType string) source.ColumnDef {
 func convert(t *testing.T, w writer.Writer, f *fakeReader, noScan bool) []finding.Finding {
 	t.Helper()
 	c := &conversion{w: w, target: source.TargetPostgres, noScan: noScan}
-	if _, ok := w.(*writer.SQLite); ok {
+	switch w.(type) {
+	case *writer.SQLite:
 		c.target = source.TargetSQLite
+	case *writer.D1:
+		c.target = source.TargetD1
 	}
 	if err := c.database(context.Background(), "d", f); err != nil {
 		t.Fatal(err)
@@ -145,7 +148,7 @@ func TestInvalidDatesAreC11(t *testing.T) {
 }
 
 func TestStructureWarningsOfTheDumpAreWarns(t *testing.T) {
-	for _, w := range []writer.Writer{postgresWriter(), writer.NewSQLite(datafile.Options{})} {
+	for _, w := range []writer.Writer{postgresWriter(), writer.NewSQLite(datafile.Options{}), writer.NewD1(datafile.Options{})} {
 		f := &fakeReader{triggers: []schemafile.Trigger{{Name: "tr", Table: "t"}}}
 		gen := column("g", "int", "int")
 		gen.Generated = true
@@ -166,6 +169,15 @@ func TestStructureWarningsOfTheDumpAreWarns(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// D1 takes every value like SQLite, so C11 does not read the rows.
+func TestD1TargetInCheckTakesEveryValue(t *testing.T) {
+	f := &fakeReader{}
+	f.add("t", []source.ColumnDef{column("b", "tinyint", "tinyint(1)")}, []string{"2"})
+	if got := convert(t, writer.NewD1(datafile.Options{}), f, false); len(got) != 0 || f.scans != 0 {
+		t.Errorf("d1: %+v, %d scans", got, f.scans)
 	}
 }
 

@@ -14,6 +14,7 @@ const (
 	KindTriggers    Kind = "triggers"
 	KindEvents      Kind = "events"
 	KindConstraints Kind = "constraints"
+	KindD1          Kind = "d1"
 )
 
 // ParsedFile is a file name taken apart.
@@ -41,6 +42,7 @@ var fixedSuffixes = []struct {
 	{triggersSuffix, KindTriggers},
 	{eventsSuffix, KindEvents},
 	{constraintsSuffix, KindConstraints},
+	{d1Suffix, KindD1},
 }
 
 // ParseFile takes a file name of a dump apart: the inverse of the file name

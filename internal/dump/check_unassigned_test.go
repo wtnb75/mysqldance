@@ -35,6 +35,8 @@ func TestCheckUnassignedCodesAgreesWithTheDumpOnAServer(t *testing.T) {
 		{source.TargetMySQL, false, finding.Info, false},
 		{source.TargetSQLite, false, finding.Error, true},
 		{source.TargetSQLite, true, finding.Warn, false},
+		{source.TargetD1, false, finding.Error, true},
+		{source.TargetD1, true, finding.Warn, false},
 		{source.TargetPostgres, false, finding.Error, true},
 		{source.TargetPostgres, true, finding.Warn, false},
 	} {
@@ -60,6 +62,8 @@ func TestCheckUnassignedCodesAgreesWithTheDumpOnAServer(t *testing.T) {
 			switch tt.target {
 			case source.TargetSQLite:
 				opt.Writer = writer.NewSQLite(datafile.Options{}).WithReplaceUnmappable(tt.replace)
+			case source.TargetD1:
+				opt.Writer = writer.NewD1(datafile.Options{}).WithReplaceUnmappable(tt.replace)
 			case source.TargetPostgres:
 				opt.Writer = writer.NewPostgres(datafile.Options{}).WithReplaceUnmappable(tt.replace)
 			}

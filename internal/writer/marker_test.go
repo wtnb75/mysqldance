@@ -45,6 +45,7 @@ func markerFiles(t *testing.T, w Writer, s Schema) map[string]string {
 	if cw, ok := w.(ConstraintWriter); ok {
 		render("constraints", cw.WriteConstraints)
 	}
+	var dataKeys []string
 	for _, tab := range s.Tables {
 		if def, ok := s.Defs[tab.Name]; ok {
 			tab.Def = &def
@@ -54,8 +55,22 @@ func markerFiles(t *testing.T, w Writer, s Schema) map[string]string {
 			if err := p(&b); err != nil {
 				t.Fatalf("data %s: %v", tab.Name, err)
 			}
-			out["data "+tab.Name+" "+string(rune('0'+i))] = b.String()
+			key := "data " + tab.Name + " " + string(rune('0'+i))
+			out[key] = b.String()
+			dataKeys = append(dataKeys, key)
 		}
+	}
+	if sf, ok := w.(SingleFile); ok {
+		// A single-file writer's parts are joined into one file: the schema, then
+		// the data of every table in table-name order.
+		var b strings.Builder
+		b.WriteString(out["schema"])
+		delete(out, "schema")
+		for _, k := range dataKeys {
+			b.WriteString(out[k])
+			delete(out, k)
+		}
+		out["single "+sf.SingleFileSuffix()] = b.String()
 	}
 	return out
 }
@@ -84,6 +99,7 @@ func markerSchemas(t *testing.T) map[string]struct {
 	}{
 		"mysql":    {NewMySQL(datafile.Options{}), my, []string{"schema", "views", "routines", "events", "triggers", "data t 0"}},
 		"sqlite":   {NewSQLite(datafile.Options{}), relationalSchema(), []string{"schema", "data parent 0", "data child 0"}},
+		"d1":       {NewD1(datafile.Options{}), relationalSchema(), []string{"single .d1.sql"}},
 		"postgres": {NewPostgres(datafile.Options{}), pgSchema(), []string{"schema", "constraints", "data parent 0", "data child 0"}},
 	}
 }

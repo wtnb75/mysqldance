@@ -183,9 +183,11 @@ func TestUnassignedFindingSeverityFollowsTargetAndFlag(t *testing.T) {
 		{TargetSQLite, false, finding.Error, []string{"--target mysql", "--replace-unmappable"}, "--target sqlite stops"},
 		{TargetPostgres, false, finding.Error, []string{"--target mysql", "--replace-unmappable"}, "--target postgres stops"},
 		{TargetCockroachDB, false, finding.Error, []string{"--target mysql", "--replace-unmappable"}, "--target cockroachdb stops"},
+		{TargetD1, false, finding.Error, []string{"--target mysql", "--replace-unmappable"}, "--target d1 stops"},
 		{TargetSQLite, true, finding.Warn, nil, `written as "?"`},
 		{TargetPostgres, true, finding.Warn, nil, `written as "?"`},
 		{TargetCockroachDB, true, finding.Warn, nil, `written as "?"`},
+		{TargetD1, true, finding.Warn, nil, `written as "?"`},
 	} {
 		f := unassignedFinding("t", col, 3, 0, InspectOptions{Target: tt.target, ReplaceUnmappable: tt.replace})
 		if f.ID != "C17" || f.Severity != tt.sev || f.Scope != finding.Column || f.Object != "t.v" ||
@@ -197,5 +199,8 @@ func TestUnassignedFindingSeverityFollowsTargetAndFlag(t *testing.T) {
 				t.Errorf("target %q, replace %v: %q lacks %q", tt.target, tt.replace, f.Message, want)
 			}
 		}
+	}
+	if f := unassignedFinding("t", col, 3, 0, InspectOptions{Target: TargetMySQL}); !strings.Contains(f.Message, "cockroachdb and d1") {
+		t.Errorf("C17 info does not list d1: %q", f.Message)
 	}
 }

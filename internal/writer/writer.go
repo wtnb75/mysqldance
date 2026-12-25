@@ -58,6 +58,17 @@ type Schema struct {
 	Warn func(Warning)
 }
 
+// SingleFile is implemented by a writer whose output of one database is one
+// file instead of a schema file and data files: the schema followed by the data
+// of every table, in table-name order. WriteSchema writes the start of that
+// file (its PRAGMAs and the schema); the row writers write only the INSERT
+// statements of their table, with no header or footer. dump joins the parts
+// into the one file before the commit (Cloudflare D1, B-258).
+type SingleFile interface {
+	// SingleFileSuffix returns the suffix of the file name, with its dot.
+	SingleFileSuffix() string
+}
+
 // OpenFile opens the next data file of a table. The writer closes every file it
 // opens, and reports the error of the close.
 type OpenFile func() (io.WriteCloser, error)

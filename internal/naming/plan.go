@@ -169,6 +169,13 @@ func (p *Plan) TriggersFile() string { return p.dbComp + triggersSuffix + p.gz }
 // ConstraintsFile).
 func (p *Plan) ConstraintsFile() string { return p.dbComp + constraintsSuffix + p.gz }
 
+// SingleFile returns the name of a single output file of the database with the
+// given suffix, dot included (e.g. ".d1.sql").
+func (p *Plan) SingleFile(suffix string) string { return p.dbComp + suffix + p.gz }
+
+// D1File returns the name of the single file of --target d1.
+func (p *Plan) D1File() string { return p.SingleFile(d1Suffix) }
+
 // DataFile returns the data file name of a table.
 func (p *Plan) DataFile(table string) string { return p.DataFileParts(table, 1)[0] }
 
@@ -216,7 +223,7 @@ func ownedComps(db string) []string {
 func isOwned(file, dbComp string) bool {
 	// Only one ".gz" is taken off: "x.sql.gz.gz" is not a name of this tool.
 	file = strings.TrimSuffix(file, gzExt)
-	if file == dbComp+schemaSuffix || file == dbComp+routinesSuffix || file == dbComp+viewsSuffix || file == dbComp+triggersSuffix || file == dbComp+eventsSuffix || file == dbComp+constraintsSuffix {
+	if file == dbComp+schemaSuffix || file == dbComp+routinesSuffix || file == dbComp+viewsSuffix || file == dbComp+triggersSuffix || file == dbComp+eventsSuffix || file == dbComp+constraintsSuffix || file == dbComp+d1Suffix {
 		return true
 	}
 	return strings.HasPrefix(file, dbComp+dataInfix) && strings.HasSuffix(file, sqlExt)

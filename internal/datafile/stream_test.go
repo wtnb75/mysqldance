@@ -186,6 +186,73 @@ func TestStreamPropagatesWriteErrors(t *testing.T) {
 	}
 }
 
+// streamCutBefore runs a Stream in CutBeforeRow mode with no header or footer,
+// returning what it wrote and the error of Add or Close.
+func streamCutBefore(t *testing.T, rows [][]string, opt Options) (string, error) {
+	t.Helper()
+	var b bytes.Buffer
+	s := NewStream(func() (io.WriteCloser, error) { return nopCloser{&b}, nil },
+		"", "", func(s string) string { return s }, "t", nil, false, nil, opt)
+	var err error
+	for _, row := range rows {
+		if err = s.Add(row); err != nil {
+			break
+		}
+	}
+	if cerr := s.Close(); err == nil {
+		err = cerr
+	}
+	return b.String(), err
+}
+
+// TestStreamCutBeforeRowBoundary checks the exclusive limit of CutBeforeRow:
+// a statement of MaxInsertBytes-1 bytes fits, one of MaxInsertBytes bytes is
+// refused (one row) or cut before (a second row), and the error is
+// RowTooLargeError.
+func TestStreamCutBeforeRowBoundary(t *testing.T) {
+	const head = "INSERT INTO t VALUES\n"
+	one := len(head) + len("(1)") + 2 // one row and its ";\n"
+	if one != len(head)+5 {
+		t.Fatalf("unexpected statement length %d", one)
+	}
+	opt := Options{CutBeforeRow: true, MaxInsertBytes: one + 1, RowsPerInsert: 4294967295}
+	// A statement of exactly MaxInsertBytes-1 bytes is allowed.
+	out, err := streamCutBefore(t, [][]string{{"1"}}, opt)
+	if err != nil {
+		t.Fatalf("a statement of %d bytes with limit %d failed: %v", one, opt.MaxInsertBytes, err)
+	}
+	if want := head + "(1);\n"; out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+	// A second row would reach the limit, so it starts a new statement.
+	out, err = streamCutBefore(t, [][]string{{"1"}, {"2"}}, opt)
+	if err != nil {
+		t.Fatalf("two rows with limit %d: %v", opt.MaxInsertBytes, err)
+	}
+	if want := head + "(1);\n" + head + "(2);\n"; out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+	// A statement of exactly MaxInsertBytes bytes is refused for one row.
+	opt.MaxInsertBytes = one
+	out, err = streamCutBefore(t, [][]string{{"1"}}, opt)
+	var too RowTooLargeError
+	if !errors.As(err, &too) || too.Bytes != one || too.Limit != one {
+		t.Fatalf("error = %v, want RowTooLargeError{Bytes:%d, Limit:%d}", err, one, one)
+	}
+	if out != "" {
+		t.Errorf("a refused row wrote %q", out)
+	}
+	// The error stays until Close and reports it again.
+	s := NewStream(func() (io.WriteCloser, error) { return nopCloser{io.Discard}, nil },
+		"", "", func(s string) string { return s }, "t", nil, false, nil, opt)
+	if err := s.Add([]string{"1"}); !errors.As(err, &too) {
+		t.Fatalf("Add = %v, want RowTooLargeError", err)
+	}
+	if err := s.Close(); !errors.As(err, &too) {
+		t.Fatalf("Close = %v, want the same RowTooLargeError", err)
+	}
+}
+
 func TestStreamDoesNotHoldRows(t *testing.T) {
 	// Rows are written as they arrive: after many rows only a bounded buffer is
 	// pending, so the file must already have received data well before Close.

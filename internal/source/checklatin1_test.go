@@ -120,6 +120,8 @@ func TestLatin1FindingRecommendsTheFlagOnlyWhereItWorks(t *testing.T) {
 	}{
 		{TargetSQLite, "5.5.62", true},
 		{TargetPostgres, "10.11.2-MariaDB", true},
+		{TargetCockroachDB, "10.11.2-MariaDB", true},
+		{TargetD1, "8.4.3", true},
 		{TargetMySQL, "8.0.40", true},
 		{"", "8.4.3", true},
 		{TargetMySQL, "5.7.44", false},

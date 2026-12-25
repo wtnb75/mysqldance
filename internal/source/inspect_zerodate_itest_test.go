@@ -50,7 +50,9 @@ func TestInspectZeroDatesAreCountedPerColumn(t *testing.T) {
 	}{
 		{TargetMySQL, finding.Info},
 		{TargetSQLite, finding.Info},
+		{TargetD1, finding.Info},
 		{TargetPostgres, finding.Error},
+		{TargetCockroachDB, finding.Error},
 	} {
 		t.Run(tt.target, func(t *testing.T) {
 			fs, err := InspectWith(context.Background(), cfg, []string{db}, InspectOptions{Target: tt.target})
@@ -126,6 +128,8 @@ func TestInspectZeroDefaultIsReadFromTheCatalog(t *testing.T) {
 		want   finding.Severity
 	}{
 		{TargetMySQL, false, finding.Info},
+		{TargetSQLite, false, finding.Info},
+		{TargetD1, false, finding.Info},
 		{TargetPostgres, false, finding.Warn},
 		{TargetPostgres, true, finding.Warn},
 	} {

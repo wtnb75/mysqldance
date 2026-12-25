@@ -407,7 +407,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	// on MySQL 8.0 and 8.4 (design 14.8), so another server is refused here, before
 	// the output directory is touched.
 	if rewriteSchema && !snap.Latin1RewriteSupported() {
-		return errors.New("--latin1-as-utf8 with --target mysql rewrites the schema, which is supported only for MySQL 8.0 and 8.4 (not 5.7, 5.6, 5.5, MariaDB, TiDB, 8.1 to 8.3 or 9.x); use --target sqlite, postgres or cockroachdb, or another server")
+		return errors.New("--latin1-as-utf8 with --target mysql rewrites the schema, which is supported only for MySQL 8.0 and 8.4 (not 5.7, 5.6, 5.5, MariaDB, TiDB, 8.1 to 8.3 or 9.x); use --target sqlite, postgres, cockroachdb or d1, or another server")
 	}
 	// The rules and the latin1 specs are checked against the databases before the
 	// output directory is touched, so a wrong one leaves it as it was.
@@ -796,15 +796,100 @@ func dumpDB(ctx context.Context, opt Options, snap *source.Snapshot, db string, 
 			return schema, err
 		}
 	}
-	if err := st.create(filepath.Join(opt.OutDir, plan.SchemaFile()), func(w io.Writer) error {
-		return opt.Writer.WriteSchema(w, schema)
-	}); err != nil {
-		return schema, err
-	}
-	if err := writeTables(ctx, opt, snap.Readers(), db, schema.Tables, plan, seen, st, tot); err != nil {
-		return schema, err
+	if suffix := singleFileSuffix(opt.Writer); suffix != "" {
+		if err := writeSingleFile(ctx, opt, snap.Readers(), db, schema, plan, seen, st, tot, suffix); err != nil {
+			return schema, err
+		}
+	} else {
+		if err := st.create(filepath.Join(opt.OutDir, plan.SchemaFile()), func(w io.Writer) error {
+			return opt.Writer.WriteSchema(w, schema)
+		}); err != nil {
+			return schema, err
+		}
+		if _, err := writeTables(ctx, opt, snap.Readers(), db, schema.Tables, plan, seen, st, tot); err != nil {
+			return schema, err
+		}
 	}
 	return schema, writeExtraFiles(opt, schema, plan, st)
+}
+
+// singleFileSuffix returns the suffix of the one output file of w, or "" when w
+// writes a schema file and data files. A single-file writer implements
+// writer.SingleFile (Cloudflare D1).
+func singleFileSuffix(w writer.Writer) string {
+	if sf, ok := w.(writer.SingleFile); ok {
+		return sf.SingleFileSuffix()
+	}
+	return ""
+}
+
+// writeSingleFile stages the one output file of a single-file writer (--target
+// d1): the schema, then the INSERT statements of every table in table-name
+// order. The schema is written to the staged output file and the data of each
+// table to a temporary part file (the tables in parallel); the parts are then
+// appended to the output file in table order before the commit, like every
+// other staged file (design 24.4, option (a)).
+func writeSingleFile[R rowSource](ctx context.Context, opt Options, readers []R, db string, schema writer.Schema, plan *naming.Plan,
+	seen map[string]string, st *stage, tot *dbTotals, suffix string) error {
+	final := filepath.Join(opt.OutDir, plan.SingleFile(suffix))
+	tf, err := st.open(final)
+	if err != nil {
+		return err
+	}
+	if err := opt.Writer.WriteSchema(tf.w, schema); err != nil {
+		err = fmt.Errorf("write %s: %w", tf.label, err)
+		_ = tf.finish(err)
+		return err
+	}
+	parts, err := writeTables(ctx, opt, readers, db, schema.Tables, plan, seen, st, tot)
+	if err != nil {
+		_ = tf.finish(err)
+		return err
+	}
+	for _, part := range parts {
+		if err := appendFile(tf.w, part); err != nil {
+			err = fmt.Errorf("write %s: %w", tf.label, err)
+			_ = tf.finish(err)
+			return err
+		}
+	}
+	if err := tf.finish(nil); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(tf.tmp); err == nil {
+		warnD1FileSize(opt.Log, db, final, fi.Size())
+	}
+	for _, part := range parts {
+		if err := st.removeRaw(part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// d1MaxFileBytes is the size of a D1 file above which it may not import with
+// `wrangler d1 execute --file` (5 GiB; design 24.2).
+const d1MaxFileBytes = 5 << 30
+
+// warnD1FileSize warns, without failing the run, when the one D1 file of db is
+// over d1MaxFileBytes.
+func warnD1FileSize(log *slog.Logger, db, file string, size int64) {
+	if size <= d1MaxFileBytes {
+		return
+	}
+	log.Warn("the D1 file is over 5 GiB and may not import with `wrangler d1 execute --file`; leave tables out or split the database",
+		"database", db, "file", filepath.Base(file), "bytes", size)
+}
+
+// appendFile copies the file at path into w.
+func appendFile(w io.Writer, path string) (err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	_, err = io.Copy(w, f)
+	return err
 }
 
 // readSchema reads everything the writer needs to describe db. Objects that
@@ -897,16 +982,24 @@ func logWarning(log *slog.Logger, db string, w writer.Warning) {
 // name that is already taken is an error before anything is written. A table
 // that is split is claimed again under its part names later (see writeTables).
 func planFiles(opt Options, db string, schema writer.Schema, seen map[string]string) (*naming.Plan, error) {
-	tableNames := make([]string, len(schema.Tables))
-	for i, t := range schema.Tables {
-		tableNames[i] = t.Name
+	suffix := singleFileSuffix(opt.Writer)
+	var tableNames []string
+	if suffix == "" {
+		tableNames = make([]string, len(schema.Tables))
+		for i, t := range schema.Tables {
+			tableNames[i] = t.Name
+		}
 	}
 	plan := naming.NewPlanWith(db, tableNames, naming.PlanOptions{CaseSafe: opt.CaseSafeNames, Gzip: opt.Gzip})
 	if plan.DBShortened() {
 		opt.Log.Warn("the database part of the output file names is over the length limit and is shortened",
 			"database", db, "original", plan.EscapedDB(), "shortened", plan.DBComponent())
 	}
-	if err := claim(seen, plan.SchemaFile(), fmt.Sprintf("the schema of database %q", db)); err != nil {
+	if suffix != "" {
+		if err := claim(seen, plan.SingleFile(suffix), fmt.Sprintf("the dump of database %q", db)); err != nil {
+			return nil, err
+		}
+	} else if err := claim(seen, plan.SchemaFile(), fmt.Sprintf("the schema of database %q", db)); err != nil {
 		return nil, err
 	}
 	for _, e := range extraFiles(opt.Writer, schema, plan) {
@@ -914,11 +1007,13 @@ func planFiles(opt Options, db string, schema writer.Schema, seen map[string]str
 			return nil, err
 		}
 	}
-	for _, t := range schema.Tables {
-		// This is the name of a single file; a table that is split is claimed
-		// again under its part names (a provisional claim is safe: R-130).
-		if err := claim(seen, plan.DataFile(t.Name), fmt.Sprintf("table %q of database %q", t.Name, db)); err != nil {
-			return nil, err
+	if suffix == "" {
+		for _, t := range schema.Tables {
+			// This is the name of a single file; a table that is split is claimed
+			// again under its part names (a provisional claim is safe: R-130).
+			if err := claim(seen, plan.DataFile(t.Name), fmt.Sprintf("table %q of database %q", t.Name, db)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return plan, nil
@@ -963,8 +1058,11 @@ func extraFiles(wr writer.Writer, schema writer.Schema, plan *naming.Plan) []ext
 // totals. The tables are read and written in parallel, one per reader, the
 // largest estimate first (readOrder). Whatever order they start or finish in,
 // the output is the same: file contents depend on the table alone, and the
-// checks below run in table order.
-func writeTables[R rowSource](ctx context.Context, opt Options, readers []R, db string, tables []source.TableInfo, plan *naming.Plan, seen map[string]string, st *stage, tot *dbTotals) error {
+// checks below run in table order. For a single-file writer it returns the
+// temporary data file of each table, in table-name order; the caller folds them
+// into the one output file.
+func writeTables[R rowSource](ctx context.Context, opt Options, readers []R, db string, tables []source.TableInfo, plan *naming.Plan, seen map[string]string, st *stage, tot *dbTotals) ([]string, error) {
+	single := singleFileSuffix(opt.Writer) != ""
 	results := make([]tableResult, len(tables))
 	errs := eachTable(ctx, readers, readOrder(tables, len(readers)), func(ctx context.Context, r R, i int) error {
 		var err error
@@ -972,27 +1070,36 @@ func writeTables[R rowSource](ctx context.Context, opt Options, readers []R, db 
 		return err
 	})
 	if err := firstError(ctx, errs); err != nil {
-		return err
+		return nil, err
 	}
 	// A cancel before the first table started leaves no error behind.
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	*tot = dbTotals{tables: len(tables)}
+	var parts []string
 	for i, t := range tables {
-		names := results[i].names
-		tot.files += len(names)
 		tot.rows += results[i].rows
 		tot.bytes += results[i].bytes
+		if single {
+			parts = append(parts, results[i].partTmp)
+			continue
+		}
+		names := results[i].names
+		tot.files += len(names)
 		if len(names) <= 1 {
 			continue
 		}
 		// Claim the part names like the others, before anything is committed.
 		for _, n := range names {
 			if err := claim(seen, n, fmt.Sprintf("table %q of database %q", t.Name, db)); err != nil {
-				return err
+				return nil, err
 			}
 		}
+	}
+	if single {
+		// One file per database holds every table.
+		tot.files = 1
 	}
 	// Nothing below can fail inside writeTables. The tables finish in any order,
 	// so the warnings of the writer are logged here, in table order, and only for
@@ -1003,6 +1110,9 @@ func writeTables[R rowSource](ctx context.Context, opt Options, readers []R, db 
 		for _, w := range results[i].warnings {
 			logWarning(opt.Log, db, w)
 		}
+		if single {
+			continue
+		}
 		// The final names are known only now; say what is shortened for the
 		// files that are written (a part number can shorten the table part
 		// further than it is for a single file).
@@ -1010,7 +1120,7 @@ func writeTables[R rowSource](ctx context.Context, opt Options, readers []R, db 
 			warnTableShortened(opt.Log, db, t.Name, plan.EscapedTable(t.Name), plan.TableComponent(t.Name, n))
 		}
 	}
-	return nil
+	return parts, nil
 }
 
 // writeExtraFiles stages the files of extraFiles.
@@ -1058,6 +1168,7 @@ type rowSource interface {
 // writer could not carry over (logged by writeTables, in table order).
 type tableResult struct {
 	names    []string
+	partTmp  string // temp path of the data of a single-file writer
 	rows     int64
 	bytes    int64
 	warnings []writer.Warning
@@ -1105,9 +1216,23 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 	}
 	// Hooks and error messages see this path for every file of the table.
 	provisional := filepath.Join(opt.OutDir, plan.DataFile(t.Name))
+	singleSuffix := singleFileSuffix(opt.Writer)
+	single := singleSuffix != ""
+	singlePath := filepath.Join(opt.OutDir, plan.SingleFile(singleSuffix))
 	var staged []int
+	var partTmps []string
 	var res tableResult
 	open := func() (io.WriteCloser, error) {
+		if single {
+			// The part is never compressed and is not an output file: the commit
+			// folds it into the one file of the database (writeSingleFile).
+			tf, err := st.openRaw(singlePath)
+			if err != nil {
+				return nil, err
+			}
+			partTmps = append(partTmps, tf.tmp)
+			return countingFile{tf, &res.bytes, opt.prog.bytesCounter()}, nil
+		}
 		tf, err := st.open(provisional)
 		if err != nil {
 			return nil, err
@@ -1146,14 +1271,21 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 	case closeErr != nil:
 		return tableResult{}, closeErr
 	}
-	names, err := dataFileNames(plan, t.Name, len(staged))
-	if err != nil {
-		return tableResult{}, err
+	if single {
+		if len(partTmps) != 1 {
+			return tableResult{}, fmt.Errorf("table %q: the writer produced %d data files for a single-file target", t.Name, len(partTmps))
+		}
+		res.partTmp = partTmps[0]
+	} else {
+		names, err := dataFileNames(plan, t.Name, len(staged))
+		if err != nil {
+			return tableResult{}, err
+		}
+		for i, idx := range staged {
+			st.setFinal(idx, filepath.Join(opt.OutDir, names[i]))
+		}
+		res.names = names
 	}
-	for i, idx := range staged {
-		st.setFinal(idx, filepath.Join(opt.OutDir, names[i]))
-	}
-	res.names = names
 	finished = true
 	// After the last failure point, so a table that is not output is not reported.
 	// They are logged by writeTables, in table order, once every table of the database is written.
@@ -1162,8 +1294,12 @@ func writeTable(ctx context.Context, opt Options, r rowSource, plan *naming.Plan
 	}
 	// Progress, not a result: the files are staged and the run can still fail
 	// before the commit (R-174).
+	files := len(res.names)
+	if single {
+		files = 1
+	}
 	attrs := []any{"database", db, "table", t.Name,
-		"rows", res.rows, "bytes", res.bytes, "files", len(names), "duration", time.Since(start)}
+		"rows", res.rows, "bytes", res.bytes, "files", files, "duration", time.Since(start)}
 	if t.NoData {
 		// Only a table that was not read says so; the line of the others is as it was.
 		attrs = append(attrs, "data", "skipped")
@@ -1396,11 +1532,15 @@ type stage struct {
 	noSync bool
 	// wrap is Options.FileWriter.
 	wrap func(path string, f *os.File) io.Writer
-	// mu guards n and files: create is called by several goroutines (one per
-	// reader). n numbers the temporary names.
+	// mu guards n, files, rawTemps and scratch: create is called by several
+	// goroutines (one per reader). n numbers the temporary names.
 	mu    sync.Mutex
 	n     int
 	files []stagedFile
+	// rawTemps holds the temporary files of the table parts of a single-file
+	// dump. They are never output files: writeSingleFile folds them into the one
+	// file and removes them, and discard removes what is left after a failure.
+	rawTemps map[string]bool
 	// scratch holds the scratch files of the sort that are not removed yet. They
 	// are never renamed into place: discard removes what is left.
 	scratch map[string]*scratchFile
@@ -1429,7 +1569,8 @@ func (s *stage) create(final string, write func(io.Writer) error) error {
 // tempFile is a staged file whose contents are written incrementally. Its
 // final path may be set after the contents are written (see setFinal).
 type tempFile struct {
-	idx   int // index in the stage's files
+	idx   int // index in the stage's files; -1 for a raw temp
+	tmp   string
 	f     *os.File
 	w     io.Writer
 	gz    *gzip.Writer  // w when the file is compressed, else nil
@@ -1455,7 +1596,7 @@ func (s *stage) open(final string) (*tempFile, error) {
 	if s.wrap != nil {
 		w = s.wrap(final, f)
 	}
-	tf := &tempFile{idx: idx, f: f, w: w, label: final, sync: !s.noSync}
+	tf := &tempFile{idx: idx, tmp: f.Name(), f: f, w: w, label: final, sync: !s.noSync}
 	if s.gzip {
 		// The compressor hands out a few hundred bytes at a time.
 		tf.buf = bufio.NewWriter(w)
@@ -1465,6 +1606,36 @@ func (s *stage) open(final string) (*tempFile, error) {
 		tf.w = tf.gz
 	}
 	return tf, nil
+}
+
+// openRaw opens a temporary file that is never compressed, never wrapped by
+// Options.FileWriter and never renamed into place: a part of a single-file dump
+// that writeSingleFile folds into the output file. label is the path in error
+// messages. discard removes it unless removeRaw removes it first.
+func (s *stage) openRaw(label string) (*tempFile, error) {
+	f, err := s.openTemp("", os.O_WRONLY, func(tmp string) {
+		if s.rawTemps == nil {
+			s.rawTemps = map[string]bool{}
+		}
+		s.rawTemps[tmp] = true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &tempFile{idx: -1, tmp: f.Name(), f: f, w: f, label: label, sync: false}, nil
+}
+
+// removeRaw deletes a raw temporary file after it was folded into the output
+// file, so discard does not remove it again. A file that is already gone is
+// not an error.
+func (s *stage) removeRaw(tmp string) error {
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.rawTemps, tmp)
+	s.mu.Unlock()
+	return nil
 }
 
 // gzipLevel is the compression level of --compress gzip. It is part of the
@@ -1630,7 +1801,14 @@ func (s *stage) discard() error {
 	s.mu.Lock()
 	left := s.scratch
 	s.scratch = nil
+	raw := s.rawTemps
+	s.rawTemps = nil
 	s.mu.Unlock()
+	for tmp := range raw {
+		if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
 	for tmp, f := range left {
 		// Close the handle too: a later Remove finds nothing registered and
 		// would not.
