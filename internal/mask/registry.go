@@ -81,6 +81,11 @@ type Transform struct {
 	// NoDomain is true for a transform that uses a key but takes no domain (B-170):
 	// its output must not depend on the column, so a rule that names one is refused.
 	NoDomain bool
+	// ColumnArg names an argument that holds the name of another column of the
+	// same table whose value the transform reads from the row (B-257: shift_date's
+	// by). A rule that gives it is refused by mask-value, which knows only one
+	// value, and byColumn checks the column exists. Empty for the other transforms.
+	ColumnArg string
 	// Derived is true for a transform that makes the value of its column from
 	// another column of the same row (B-187). The plan applies it after every other
 	// rule of the table, so that Input.Row holds the values those rules wrote.
@@ -150,6 +155,11 @@ func (r *Registry) Register(t Transform) error {
 	}
 	if _, dup := r.byName[t.Name]; dup {
 		return fmt.Errorf("transform %q is registered twice", t.Name)
+	}
+	if t.ColumnArg != "" {
+		if _, ok := t.arg(t.ColumnArg); !ok {
+			return fmt.Errorf("transform %q: column argument %q is not declared", t.Name, t.ColumnArg)
+		}
 	}
 	seen := map[string]bool{}
 	for _, a := range t.Args {

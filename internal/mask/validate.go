@@ -353,6 +353,11 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		}
 		plan.add(dbName, tbl.Name, c, e.Spec, t.Name, fn, nil)
 		plan.keyed = plan.keyed || t.NeedsSalt
+		if t.ColumnArg != "" {
+			if col, _ := e.Rule.Args[t.ColumnArg].(string); col != "" {
+				plan.markReadsColumn(dbName, tbl.Name, col)
+			}
+		}
 		if t.OwnHits {
 			plan.markOwnHits(dbName, tbl.Name)
 		}

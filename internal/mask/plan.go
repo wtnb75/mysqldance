@@ -29,6 +29,9 @@ type plannedRule struct {
 	from    int
 	// fromCol is the name of that column, checked in Table like col.
 	fromCol string
+	// readsCol is the name of another column of the row whose value the
+	// transform reads (shift_date's by, B-257), or "" when it reads none.
+	readsCol string
 	// ownHits is true for a rule whose transform reports its own hits (OwnHits).
 	ownHits bool
 }
@@ -103,6 +106,13 @@ func (p *Plan) markDerived(db, table string, from Column) {
 func (p *Plan) markOwnHits(db, table string) {
 	rules := p.tables[planKey(db, table)]
 	rules[len(rules)-1].ownHits = true
+}
+
+// markReadsColumn marks the rule added last as one whose transform reads the
+// value of the column col from the row (B-257).
+func (p *Plan) markReadsColumn(db, table, col string) {
+	rules := p.tables[planKey(db, table)]
+	rules[len(rules)-1].readsCol = col
 }
 
 // RuleUsage is how many rows a rule was used on, for the report at the end of a

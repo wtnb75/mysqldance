@@ -653,6 +653,117 @@ func TestMaskDumpShiftNumber(t *testing.T) {
 	}
 }
 
+// shift_date in a dump (B-257): every target gets the same bytes in every run,
+// a restore changes only the shifted columns and the rule of the by column, the
+// time and the values without a rule stay, the same by value shifts a date by
+// the same number of days in every column and table, and NULL by or date stays.
+func TestMaskDumpShiftDate(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE people (id INT PRIMARY KEY, grp VARCHAR(20) NULL, born DATE NULL, otherday DATE NULL, seen DATETIME NULL, plain DATE NULL)",
+		"INSERT INTO people VALUES"+
+			" (1,'g1','2024-01-10','2024-06-15','2024-01-10 12:34:56','2024-01-10'),"+
+			" (2,'g1','2024-05-17','2024-05-17','2024-05-17 01:02:03','2024-05-18'),"+
+			" (3,'g2','2024-02-29','2024-08-01','2024-02-29 23:59:59','2024-02-29'),"+
+			" (4,NULL,'2024-03-05','2024-03-05','2024-03-05 06:07:08','2024-03-05'),"+
+			" (5,NULL,NULL,NULL,NULL,'2024-04-04')",
+		"CREATE TABLE other (id INT PRIMARY KEY, grp VARCHAR(20) NULL, d DATE NULL)",
+		"INSERT INTO other VALUES (1,'g1','2024-05-17'),(2,'g2','2024-02-29'),(3,NULL,'2024-03-05')",
+	)
+	plainBefore := queryRows(t, e, "SELECT id, plain FROM people ORDER BY id")
+	before := queryRows(t, e, "SELECT id, born, otherday, seen FROM people ORDER BY id")
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef-test-salt" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := mask.Parse(fmt.Appendf(nil,
+		"version: 1\nrules:\n"+
+			"  %[1]s.people.born:\n    use: shift_date\n    days: 30\n    by: grp\n"+
+			"  %[1]s.people.otherday:\n    use: shift_date\n    days: 30\n    by: grp\n"+
+			"  %[1]s.people.seen:\n    use: shift_date\n    days: 30\n    by: grp\n"+
+			"  %[1]s.other.d:\n    use: shift_date\n    days: 30\n    by: grp\n"+
+			"  %[1]s.people.grp:\n    use: fixed\n    value: masked-grp\n"+
+			"  %[1]s.other.grp:\n    use: fixed\n    value: masked-grp\n", db), mask.DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(jobs int, tgt writer.Writer) (map[string]string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		cfg := e.cfg
+		cfg.Jobs = jobs
+		opt := Options{Source: cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(io.Discard), Mask: rules, MaskSalt: &salt, Writer: tgt}
+		if err := Run(context.Background(), opt); err != nil {
+			return nil, err
+		}
+		return readFiles(t, dir), nil
+	}
+	for name, mk := range map[string]func() writer.Writer{
+		"mysql":    func() writer.Writer { return writer.NewMySQL(datafile.Options{}) },
+		"sqlite":   func() writer.Writer { return writer.NewSQLite(datafile.Options{}) },
+		"postgres": func() writer.Writer { return writer.NewPostgres(datafile.Options{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, err := run(1, mk())
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			for _, jobs := range []int{1, 2} {
+				got, err := run(jobs, mk())
+				if err != nil {
+					t.Fatalf("jobs %d: %v", jobs, err)
+				}
+				if !reflect.DeepEqual(got, first) {
+					t.Errorf("--jobs %d differs from the first run", jobs)
+				}
+			}
+		})
+	}
+	files, err := run(1, writer.NewMySQL(datafile.Options{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.restore(t, dir)
+	if got := queryRows(t, e, "SELECT id, plain FROM people ORDER BY id"); !reflect.DeepEqual(got, plainBefore) {
+		t.Errorf("a column without a rule changed: %v, want %v", got, plainBefore)
+	}
+	if got := queryRows(t, e, "SELECT id, born, otherday, seen FROM people ORDER BY id"); reflect.DeepEqual(got, before) {
+		t.Error("the shifted values did not change")
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM people WHERE"+
+		" (born IS NOT NULL AND ABS(DATEDIFF(born, CASE id WHEN 1 THEN '2024-01-10' WHEN 2 THEN '2024-05-17' WHEN 3 THEN '2024-02-29' WHEN 4 THEN '2024-03-05' END)) > 30)"+
+		" OR (otherday IS NOT NULL AND ABS(DATEDIFF(otherday, CASE id WHEN 1 THEN '2024-06-15' WHEN 2 THEN '2024-05-17' WHEN 3 THEN '2024-08-01' WHEN 4 THEN '2024-03-05' END)) > 30)"+
+		" OR (seen IS NOT NULL AND ABS(DATEDIFF(seen, CASE id WHEN 1 THEN '2024-01-10' WHEN 2 THEN '2024-05-17' WHEN 3 THEN '2024-02-29' WHEN 4 THEN '2024-03-05' END)) > 30)"); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Errorf("a shifted value is farther than 30 days: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM people WHERE id=2 AND born=otherday"); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Errorf("one date in two columns with the same by value shifted differently: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM people p JOIN other o ON o.id=1 WHERE p.id=2 AND p.born=o.d"); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Errorf("one date in two tables with the same by value shifted differently: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM people WHERE seen IS NOT NULL AND TIME(seen) <> CASE id WHEN 1 THEN '12:34:56' WHEN 2 THEN '01:02:03' WHEN 3 THEN '23:59:59' WHEN 4 THEN '06:07:08' END"); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Errorf("the time of a datetime changed: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT DISTINCT grp FROM people WHERE grp IS NOT NULL"); !reflect.DeepEqual(got, []string{"masked-grp"}) {
+		t.Errorf("the by column was not masked: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM people WHERE id=5 AND born IS NULL AND otherday IS NULL AND seen IS NULL"); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Errorf("NULL dates changed: %v", got)
+	}
+	if got := queryRows(t, e, "SELECT COUNT(*) FROM people WHERE id=5 OR (id IN (1,2,3,4) AND born IS NOT NULL)"); !reflect.DeepEqual(got, []string{"5"}) {
+		t.Errorf("rows are missing or a date became NULL: %v", got)
+	}
+}
+
 // generalize_date, bucket and keep_prefix in a dump (B-198): the files restore, the
 // values are cut as the rules say, a collision on a UNIQUE index stops the dump
 // (with every --jobs, without a value in the error), and a parent and child column
