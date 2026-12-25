@@ -341,14 +341,23 @@ func TestInspectHangUpIsC02(t *testing.T) {
 	cfg, _ := tlsServer(t, nil)
 	changed := cfg
 	changed.TLSMinVersion = "1.0"
-	for name, c := range map[string]Config{"defaults": cfg, "option given": changed} {
-		fs, err := Inspect(context.Background(), c, []string{"app"})
+	for name, c := range map[string]struct {
+		cfg  Config
+		want []string
+	}{
+		"defaults":     {cfg, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}},
+		"option given": {changed, []string{"--tls-legacy-ciphers"}},
+	} {
+		fs, err := Inspect(context.Background(), c.cfg, []string{"app"})
 		if err != nil || len(fs) != 1 || fs[0].ID != "C02" || fs[0].Severity != finding.Error {
 			t.Errorf("%s: Inspect = %+v, %v; want one C02 error", name, fs, err)
 			continue
 		}
-		if n := strings.Count(fs[0].Message, "--tls-min-version"); n != 1 {
+		if n := strings.Count(fs[0].Message, "--tls-min-version"); n > 1 {
 			t.Errorf("%s: the hint appears %d times: %s", name, n, fs[0].Message)
+		}
+		if !slices.Equal(fs[0].Recommend, c.want) {
+			t.Errorf("%s: recommend %v, want %v", name, fs[0].Recommend, c.want)
 		}
 	}
 }
@@ -363,5 +372,8 @@ func TestInspectTLSHint(t *testing.T) {
 	// The hint already says what disabled does; do not say it twice.
 	if len(fs) == 1 && strings.Count(fs[0].Message, "--ssl-mode disabled") != 1 {
 		t.Errorf("message repeats itself: %s", fs[0].Message)
+	}
+	if len(fs) == 1 && !slices.Equal(fs[0].Recommend, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}) {
+		t.Errorf("recommend %v", fs[0].Recommend)
 	}
 }
