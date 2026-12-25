@@ -421,7 +421,16 @@ func sameFile(ctx context.Context, a, b fileRef) (same bool, err error) {
 			return false, ctx.Err()
 		}
 		for _, e := range []error{errA, errB} {
-			if e != nil && !errors.Is(e, io.EOF) && !errors.Is(e, io.ErrUnexpectedEOF) {
+			if e == nil {
+				continue
+			}
+			// A decompression error can wrap io.ErrUnexpectedEOF (a truncated
+			// stream), so it must not pass for the end of the file.
+			var ge *gzipError
+			if errors.As(e, &ge) {
+				return false, e
+			}
+			if !errors.Is(e, io.EOF) && !errors.Is(e, io.ErrUnexpectedEOF) {
 				return false, e
 			}
 		}

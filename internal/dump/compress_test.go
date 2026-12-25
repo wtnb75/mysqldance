@@ -350,6 +350,32 @@ func TestSummarizeAcrossCompressionSwitch(t *testing.T) {
 	}
 }
 
+// When the 3 bytes of ".gz" change how a name is shortened, the earlier and the
+// new file have different names, so they are two units: removed and added, as
+// for any other change of a name's spelling (B-263).
+func TestSummarizeAcrossCompressionSwitchShortenedName(t *testing.T) {
+	db, table := strings.Repeat("d", 120), strings.Repeat("t", 120)
+	plain := naming.NewPlan(db, []string{table})
+	gz := naming.NewPlanWith(db, []string{table}, naming.PlanOptions{Gzip: true})
+	if plain.DBShortened() || !gz.DBShortened() {
+		t.Fatal("the test needs the database part to be shortened by .gz only")
+	}
+	dir := t.TempDir()
+	writeAll(t, dir, map[string]string{plain.DataFile(table): rowsFile("(1)", "(2)")})
+	st := stageAllGzip(t, dir, map[string]string{gz.DataFile(table): rowsFile("(1)", "(2)", "(3)")})
+	sum, err := summarize(context.Background(), dir, []string{db}, map[string]*naming.Plan{db: gz}, st.files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []unitWant{
+		{db, naming.KindData, table, StatusRemoved, 0, 2, 1, 0},
+		{db, naming.KindData, table, StatusAdded, 3, 0, 0, 1},
+	}
+	if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+		t.Errorf("units: got %+v, want %+v", got, want)
+	}
+}
+
 // The compressed bytes depend on the compressor, so equal contents in different
 // gzip streams are unchanged (B-263).
 func TestSummarizeComparesDecompressedBytes(t *testing.T) {
@@ -415,6 +441,42 @@ func TestSummarizeReportsUndecompressibleGzip(t *testing.T) {
 			}
 		}
 		if len(unparsed) != 1 || unparsed[0].Kind != kindUnparsed || unparsed[0].Status != StatusAdded || unparsed[0].Exact {
+			t.Errorf("unread units = %+v, want one added unparsed unit without exact counts", unparsed)
+		}
+	})
+	// A stream missing its footer still yields every decompressed byte, but
+	// gzip reports io.ErrUnexpectedEOF. It must not pass for the end of a file
+	// whose bytes match the other side.
+	t.Run("truncated footer", func(t *testing.T) {
+		dir := t.TempDir()
+		plan := naming.NewPlan("shop", []string{"orders"})
+		body := rowsFile("(1)")
+		writeAll(t, dir, map[string]string{plan.DataFile("orders"): body})
+		z := gzipText(t, body, gzip.DefaultCompression)
+		st := &stage{dir: dir}
+		t.Cleanup(func() { _ = st.discard() })
+		name := plan.DataFile("orders") + ".gz"
+		if err := st.create(filepath.Join(dir, name), func(w io.Writer) error {
+			_, err := io.WriteString(w, z[:len(z)-8])
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": plan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unparsed []UnitSummary
+		for _, u := range sum.Units {
+			if u.Unread {
+				unparsed = append(unparsed, u)
+			}
+			if u.Status == StatusUnchanged {
+				t.Errorf("the truncated .gz was reported as unchanged: %+v", u)
+			}
+		}
+		if len(unparsed) != 1 || unparsed[0].Kind != kindUnparsed || unparsed[0].Table != name ||
+			unparsed[0].Status != StatusAdded || unparsed[0].Exact {
 			t.Errorf("unread units = %+v, want one added unparsed unit without exact counts", unparsed)
 		}
 	})
