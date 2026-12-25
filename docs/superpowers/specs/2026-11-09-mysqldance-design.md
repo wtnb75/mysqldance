@@ -754,8 +754,13 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
     - **接頭辞のない UNIQUE と、主キー（接頭辞つきを含む）**: 出力は変えず、復元が止まりうることをダンプ時に警告する。落とすと制約と外部キーの参照先がなくなり、置き換える形はどれも外部キーから参照できない。失敗は復元のエラーとして出る。
     - データの後に作る案は採らない（`initdb.d` が直らない）。
     - 代償: 宣言の最大で決めるので、今のデータでは復元できるインデックスも変わる。`utf8mb4` では `VARCHAR(674)` 以上の単一列と、`VARCHAR(255)` 3 列のような複合が当たる（3 列は索引行の最大が 3,080 バイト。B-251 の式からの計算で、試していない）。
-  - 実装は B-291（todo。上の代償を受け入れるかは判断待ち）。
+  - 実装は B-291（完了。下）。
   - 確認していない: PostgreSQL 14〜16 と 18、CockroachDB、MySQL 8.4 以外の読み出し元、`latin1` / `cp932` の列、ブロックサイズが 8kB でない PostgreSQL、3 列以上の複合、`initdb.d` が失敗した後のコンテナの再起動。
+  - 対応（B-291。確認日: 2026-12-25）: 上の推奨を `internal/writer/postgresindex.go` と `internal/writer/postgres.go` に実装した。対象は接頭辞のないインデックスと、主キー（接頭辞つきを含む）。判定は B-251 / B-287 と同じ `pgBtreeKeys`（宣言の最大の大きさ。データは見ない）で行う。
+    - 接頭辞のない非 UNIQUE のインデックス: 収まると言えないものは形を変える。単一列は `USING hash`（列全体。`DESC` は付けない）。複数列は、収まる先頭側の列だけの btree（`DESC` は残す）。先頭の列だけでも収まらなければ、先頭の列の `USING hash`。警告は形が変わったことと何になったかを言う。収まるものは今のまま、警告も出さない。
+    - 接頭辞のない UNIQUE と、主キー（接頭辞つきを含む）: 出力は変えず、収まると言えないときは「大きな値で復元が止まりうる」と警告する（`index ... is not certain to fit a PostgreSQL btree row; a large value can stop the restore`）。接頭辞つきの主キーは従来の接頭辞の警告も出す。
+    - `--target postgres` のときだけ。`--target cockroachdb` の出力は B-296 のまま（接頭辞のないインデックスも列全体のままで、`hash` も警告も出さない）。SQLite と MySQL 向けは変えない。
+    - 単体テスト（`TestPostgresWholeIndex`、`TestPostgresWholeUniqueIndexWarns`、`TestPostgresWholePrimaryKeyWarns`、`TestCockroachDBWholeIndexUnchanged`）を足し、境界（`utf8mb4` の `VARCHAR(673)` は収まり、`VARCHAR(700)` は収まらない）を確かめた。統合テスト（`TestPostgresWholeColumnHashForeignKey`）で、外部キーの子の列のインデックスが `hash` になっても `ADD CONSTRAINT` で外部キーが作られることを確かめる。
 - 【確認済み】MariaDB と MySQL 5.7 は、DB 名つきで作ったルーチンとイベントの見出しに、DB 名の修飾を**返さない**（B-255。確認日: 2026-12-23。`mariadb:10.11`（10.11.19）、`mariadb:11.4`（11.4.13）、`mysql:5.7.44`。コードは変えていない）。
   - 方法: `sql_mode=''`（ダンプのセッションと同じ）で、別の DB `other` を `USE` した状態から、`CREATE PROCEDURE qexp.p() ...`、`` `qexp`.`pq` ``、`qexp . pd`（点の前後に空白）、`CREATE FUNCTION qexp.f() ...`、`` `qexp` . `fq` ``、`CREATE EVENT qexp.e ... DISABLE`、`` `qexp`.`eq` `` を作り、`mysql` / `mariadb` クライアントで `SHOW CREATE` を読んだ。`p`、`f`、`e` は、`USE qexp` のあとでも読んだ。本体には DB 名を書かない。
   - 結果: 3 つのサーバーとも、見出しはどの書き方でも `` CREATE DEFINER=`root`@`%` PROCEDURE `p`() ``、`` FUNCTION `f`() ``、`` EVENT `e` ON SCHEDULE ... `` で、修飾が無い。同じ接続で作ったトリガー（`CREATE TRIGGER qexp.trg BEFORE INSERT ON qexp.t ...`）は、3 つとも書かれたとおり `qexp.` つきで返った（B-152 で取り除いている分）。
@@ -789,7 +794,7 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
 - **読み出し元の検査機能**: 13 節に案を書いた（B-078。コードは変えていない）。実装は、案を見てから別項目にする。
 - **`latin1` の列に入った UTF-8**: 14 節に案を書いた（B-081。コードは変えていない）。実装は、案を見てから別項目にする。
 - **ダンプの差分の要約**: 15 節に案を書いた（B-083。コードは変えていない）。実装は、案を見てから別項目にする。
-- **PostgreSQL 向けの接頭辞インデックス**: 11 節に実機の結果と案を書き（B-142）、B-251 で実装し、B-287 で列全体が収まる非 UNIQUE を列全体の btree にした（11 節）。主キーの接頭辞と接頭辞のないインデックスは、復元が止まることを B-252 で確かめた（11 節）。直すのは B-291。
+- **PostgreSQL 向けの接頭辞インデックス**: 11 節に実機の結果と案を書き（B-142）、B-251 で実装し、B-287 で列全体が収まる非 UNIQUE を列全体の btree にした（11 節）。主キーの接頭辞と接頭辞のないインデックスは、復元が止まることを B-252 で確かめた（11 節）。B-291 で、接頭辞のない非 UNIQUE は形を変え、UNIQUE と主キーは警告するようにした（11 節）。
 
 ## 13. 読み出し元の検査機能の設計案（B-078）
 

@@ -152,6 +152,42 @@ func TestPostgresPrefixWholeColumnRestore(t *testing.T) {
 	}
 }
 
+// A child's index on a foreign key column becomes a hash index when its
+// declared size may exceed a PostgreSQL btree row, and the foreign key is
+// still created after the restore (B-291).
+func TestPostgresWholeColumnHashForeignKey(t *testing.T) {
+	if pgTarget() == source.TargetCockroachDB {
+		t.Skip("--target cockroachdb keeps the btree on the columns; --target postgres uses hash")
+	}
+	e := newEnv(t)
+	e.skipBeforeMySQL57(t, "indexes over 767 bytes")
+	pg := newPGEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE up (id INT PRIMARY KEY, code VARCHAR(700) NOT NULL, UNIQUE KEY uq (code))",
+		"CREATE TABLE uc (id INT PRIMARY KEY, code VARCHAR(700), CONSTRAINT fk_uc FOREIGN KEY (code) REFERENCES up (code))",
+		"INSERT INTO up VALUES (1, 'abc')",
+		"INSERT INTO uc VALUES (1, 'abc')",
+	)
+	dir := t.TempDir()
+	log := e.dumpPostgres(t, dir, datafile.Options{}, db)
+	if !strings.Contains(log, "hash index") {
+		t.Errorf("no warning about a hash index:\n%s", log)
+	}
+
+	pg.restore(t, dir)
+	conn := pg.connect(t)
+	idx := pgCells(t, conn, db, "SELECT indexdef::text FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'uc' AND indexname <> 'uc__PRIMARY'")
+	if len(idx) != 1 || !strings.Contains(idx[0], "USING hash (code)") {
+		t.Errorf("child indexes = %q, want one hash index on the code column", idx)
+	}
+	fks := pgCells(t, conn, db, "SELECT conname::text FROM pg_constraint WHERE contype = 'f' AND connamespace = current_schema()::regnamespace ORDER BY 1")
+	if len(fks) != 1 || fks[0] != strconv.Quote("fk_uc") {
+		t.Errorf("foreign keys = %q, want fk_uc", fks)
+	}
+}
+
 // --target cockroachdb writes a non-unique prefix index as an ordinary index on
 // the whole columns, even when the value is longer than a PostgreSQL btree row
 // (2,704 bytes). CockroachDB restores it (B-296).

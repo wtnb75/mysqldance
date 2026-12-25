@@ -310,21 +310,36 @@ func writePostgresTable(out *strings.Builder, t source.TableInfo, def source.Tab
 			continue
 		}
 		using := ""
-		if slices.ContainsFunc(ix.Parts, func(p source.IndexPart) bool { return p.Prefix }) {
-			if isPrimary {
-				warn("index %s covers a column prefix; the whole column is indexed", myName)
-			} else {
-				converted, err := postgresPrefixIndex(ix, byName, cockroach)
-				if err != nil {
-					lost := ""
-					if ix.Unique {
-						lost = " (uniqueness is not enforced)"
-					}
-					warn("index %s covers a column prefix and is not output%s: %s", myName, lost, err)
-					continue
+		prefix := slices.ContainsFunc(ix.Parts, func(p source.IndexPart) bool { return p.Prefix })
+		switch {
+		case prefix && isPrimary:
+			warn("index %s covers a column prefix; the whole column is indexed", myName)
+			if !cockroach && !pgWholeFits(ix, byName) {
+				warn("index %s is not certain to fit a PostgreSQL btree row; a large value can stop the restore", myName)
+			}
+		case prefix:
+			converted, err := postgresPrefixIndex(ix, byName, cockroach)
+			if err != nil {
+				lost := ""
+				if ix.Unique {
+					lost = " (uniqueness is not enforced)"
 				}
-				using, cl = converted.using, converted.keys
-				warn("index %s covers a column prefix; %s", myName, converted.became)
+				warn("index %s covers a column prefix and is not output%s: %s", myName, lost, err)
+				continue
+			}
+			using, cl = converted.using, converted.keys
+			warn("index %s covers a column prefix; %s", myName, converted.became)
+		case isPrimary || ix.Unique:
+			// The shape is kept: a unique key or primary key cannot be a hash
+			// index, and dropping it would lose the constraint (B-291). A large
+			// value can still stop the restore, which is said here.
+			if !cockroach && !pgWholeFits(ix, byName) {
+				warn("index %s is not certain to fit a PostgreSQL btree row; a large value can stop the restore", myName)
+			}
+		case !cockroach:
+			if u, keys, became, changed := postgresWholeIndex(ix, byName); changed {
+				using, cl = u, keys
+				warn("index %s is not certain to fit a PostgreSQL btree row; %s", myName, became)
 			}
 		}
 		// An index name is built from two MySQL names, so MySQL's own limits do not
