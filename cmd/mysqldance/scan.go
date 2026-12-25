@@ -60,8 +60,7 @@ func runScan(args []string, getenv func(string) string, stdout, stderr io.Writer
 	findings, err := scanrun.Execute(ctx, opt.Options)
 	if err != nil {
 		opt.Log.Error("scan failed", "error", err)
-		var we *scanrun.SuggestWriteError
-		if errors.As(err, &we) {
+		if _, ok := errors.AsType[*scanrun.SuggestWriteError](err); ok {
 			// The scan succeeded; keep the report, but the run did not do what was asked.
 			reportScan(opt, findings, stdout)
 		}

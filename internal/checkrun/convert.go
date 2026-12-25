@@ -236,8 +236,7 @@ func (c *conversion) values(ctx context.Context, r databaseReader, db string, t 
 	reasons := make([]string, len(t.Columns))
 	bad := func(i int, err error) {
 		reason := "a value cannot be written"
-		var ve *sqlvalue.ValueError
-		if errors.As(err, &ve) {
+		if ve, ok := errors.AsType[*sqlvalue.ValueError](err); ok {
 			if ve.ZeroDate {
 				return
 			}

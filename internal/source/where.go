@@ -151,8 +151,7 @@ func checkCondition(ctx context.Context, conn *sql.Conn, db, table, cond string)
 	if err == nil {
 		return nil
 	}
-	var me *mysql.MySQLError
-	if errors.As(err, &me) {
+	if me, ok := errors.AsType[*mysql.MySQLError](err); ok {
 		return fmt.Errorf("%s %q: the server rejected the condition (error %d)", whereLabel, db+"."+table, me.Number)
 	}
 	if ctx.Err() != nil {

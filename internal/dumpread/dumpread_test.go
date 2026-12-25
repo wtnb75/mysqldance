@@ -38,7 +38,7 @@ func schemaFile(creates ...string) string {
 	var s strings.Builder
 	s.WriteString(schemaHead)
 	for _, c := range creates {
-		name := strings.SplitN(strings.SplitN(c, "`", 3)[1], "`", 2)[0]
+		name, _, _ := strings.Cut(strings.SplitN(c, "`", 3)[1], "`")
 		s.WriteString("\nDROP TABLE IF EXISTS `" + name + "`;\n" + c + ";\n")
 	}
 	return s.String()
