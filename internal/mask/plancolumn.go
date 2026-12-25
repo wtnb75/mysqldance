@@ -41,6 +41,9 @@ func (p *Plan) Column(db, table string, cols []sqlvalue.Column, column string) (
 	if r.derived {
 		return nil, fmt.Errorf("rule %s: the column is derived from another column (%q), whose value is not given", r.spec, r.fromCol)
 	}
+	if r.readsCol != "" {
+		return nil, fmt.Errorf("rule %s: the transform reads another column of the row (%q), whose value is not given", r.spec, r.readsCol)
+	}
 	if r.fn == nil {
 		return nil, fmt.Errorf("rule %s: the transform has no implementation", r.spec)
 	}
