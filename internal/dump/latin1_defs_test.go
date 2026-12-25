@@ -7,12 +7,12 @@ import (
 	"mysqldance/internal/source"
 )
 
-// The definitions a writer gets say utf8mb4 for the columns of --latin1-as-utf8,
+// The definitions a writer gets say utf8mb4 for the columns of --latin1-as,
 // and the slices they came from are not changed.
 func TestUTF8Defs(t *testing.T) {
 	cols := []source.ColumnDef{{Name: "a", CharacterSet: "latin1"}, {Name: "b", CharacterSet: "latin1"}}
 	defs := map[string]source.TableDef{"t": {Columns: cols}, "u": {Columns: cols}}
-	utf8Defs(defs, map[latin1.Column]bool{{DB: "d", Table: "t", Column: "b"}: true}, "d")
+	utf8Defs(defs, map[latin1.Column]latin1.Encoding{{DB: "d", Table: "t", Column: "b"}: latin1.UTF8}, "d")
 
 	for _, tc := range []struct {
 		name, got, want string

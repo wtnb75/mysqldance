@@ -143,16 +143,23 @@ type Options struct {
 	// It needs Mask. The usage of the rules is logged either way.
 	StrictRules bool
 
-	// Latin1AsUTF8 (B-125) lists the columns, as DB.TABLE.COLUMN with a part that
-	// may be "*", that are declared latin1 and hold UTF-8 (design 14.3). Run checks
-	// the specs against the databases before it touches OutDir: one that matches no
-	// column, or that names a column that is not latin1, is an error. The values of
-	// the columns are read as their bytes and written as the UTF-8 they are (B-126);
-	// a value that is not valid UTF-8 is an error. For the MySQL writer the
-	// declaration of each column is also rewritten to utf8mb4 (B-127), which Run
-	// does only for MySQL 8.0 and 8.4 and refuses elsewhere, and it refuses a
-	// column whose rewrite would change the restored data, all before it touches
-	// OutDir. The other writers build their own definitions.
+	// Latin1As (B-260) lists the columns, as SPEC=ENC with ENC utf8, cp932 or
+	// eucjp and a part of SPEC that may be "*", that are declared latin1 and hold
+	// text in that encoding (design 14.9.4). Run checks the specs against the
+	// databases before it touches OutDir: one that matches no column, names a
+	// column that is not latin1, or names one column with two different encodings
+	// is an error. The values of the columns are read as their bytes and decoded
+	// to the UTF-8 text they are; a value that cannot be decoded is an error. For
+	// the MySQL writer the declaration of each column is also rewritten to
+	// utf8mb4 (B-127), which Run does only for MySQL 8.0 and 8.4 and refuses
+	// elsewhere, and it refuses a column whose rewrite would change the restored
+	// data, all before it touches OutDir. The other writers build their own
+	// definitions.
+	Latin1As []string
+
+	// Latin1AsUTF8 (B-125) is the alias --latin1-as-utf8: each item is a bare
+	// DB.TABLE.COLUMN that is read as UTF-8, the same as --latin1-as SPEC=utf8.
+	// The checks and the writer behavior are those of Latin1As.
 	Latin1AsUTF8 []string
 
 	// Git, when set, records the finished dump as a generation of a git
@@ -178,10 +185,10 @@ type Options struct {
 	// with no progress record, so a large dump takes that much longer.
 	Summary func(Summary)
 
-	clock    clock                  // time source of the progress records; the zero value is the real clock
-	prog     *progress              // set by Run; nil without progress records
-	maskPlan *mask.Plan             // set by Run from Mask; nil without rules
-	latin1   map[latin1.Column]bool // set by Run from Latin1AsUTF8; nil without specs
+	clock    clock                             // time source of the progress records; the zero value is the real clock
+	prog     *progress                         // set by Run; nil without progress records
+	maskPlan *mask.Plan                        // set by Run from Mask; nil without rules
+	latin1   map[latin1.Column]latin1.Encoding // set by Run from Latin1As and Latin1AsUTF8; nil without specs
 	// latin1Rewrite, set by Run for the MySQL writer, holds the columns whose
 	// declaration is rewritten, by database and table (B-127).
 	latin1Rewrite map[string]map[string][]schemafile.ColumnRewrite
@@ -203,14 +210,14 @@ func latin1Rewrites(rw []latin1.Rewrite) map[string]map[string][]schemafile.Colu
 	return out
 }
 
-// latin1Set returns the columns as a set, or nil for none.
-func latin1Set(cols []latin1.Column) map[latin1.Column]bool {
+// latin1Set returns the columns as a map to their encoding, or nil for none.
+func latin1Set(cols []latin1.Resolved) map[latin1.Column]latin1.Encoding {
 	if len(cols) == 0 {
 		return nil
 	}
-	set := make(map[latin1.Column]bool, len(cols))
+	set := make(map[latin1.Column]latin1.Encoding, len(cols))
 	for _, c := range cols {
-		set[c] = true
+		set[c.Column] = c.Encoding
 	}
 	return set
 }
@@ -219,11 +226,11 @@ func latin1Set(cols []latin1.Column) map[latin1.Column]bool {
 // rules are checked against, in place. MaskCatalog builds fresh column slices on
 // each call, so nothing else shares them (R-285). It is the catalog side of
 // markLatin1.
-func utf8Catalog(cat mask.Catalog, set map[latin1.Column]bool) {
+func utf8Catalog(cat mask.Catalog, set map[latin1.Column]latin1.Encoding) {
 	for db, tables := range cat.Databases {
 		for _, t := range tables {
 			for i, c := range t.Columns {
-				if set[latin1.Column{DB: db, Table: t.Name, Column: c.Name}] {
+				if _, ok := set[latin1.Column{DB: db, Table: t.Name, Column: c.Name}]; ok {
 					t.Columns[i].CharacterSet = "utf8mb4"
 				}
 			}
@@ -236,11 +243,11 @@ func utf8Catalog(cat mask.Catalog, set map[latin1.Column]bool) {
 // the character set, and these columns hold UTF-8 of up to four bytes a
 // character. A column slice is copied when something changes. It is the writer
 // side of markLatin1.
-func utf8Defs(defs map[string]source.TableDef, set map[latin1.Column]bool, db string) {
+func utf8Defs(defs map[string]source.TableDef, set map[latin1.Column]latin1.Encoding, db string) {
 	for table, d := range defs {
 		var cols []source.ColumnDef
 		for i, c := range d.Columns {
-			if !set[latin1.Column{DB: db, Table: table, Column: c.Name}] {
+			if _, ok := set[latin1.Column{DB: db, Table: table, Column: c.Name}]; !ok {
 				continue
 			}
 			if cols == nil {
@@ -270,22 +277,23 @@ func checkLatin1Rewrite(ctx context.Context, snap *source.Snapshot, dbs []string
 	return latin1Rewrites(rw), nil
 }
 
-// markLatin1 returns cols with Latin1AsUTF8 set on the columns of table in set. The
-// slice is the catalog's, which later reads share, so it is copied when something
-// changes; a table without a marked column gets cols back as it is.
-func markLatin1(set map[latin1.Column]bool, db, table string, cols []sqlvalue.Column) []sqlvalue.Column {
+// markLatin1 returns cols with Latin1Encoding set on the columns of table in
+// set. The slice is the catalog's, which later reads share, so it is copied when
+// something changes; a table without a marked column gets cols back as it is.
+func markLatin1(set map[latin1.Column]latin1.Encoding, db, table string, cols []sqlvalue.Column) []sqlvalue.Column {
 	if len(set) == 0 {
 		return cols
 	}
 	var out []sqlvalue.Column
 	for i, c := range cols {
-		if !set[latin1.Column{DB: db, Table: table, Column: c.Name}] {
+		enc, ok := set[latin1.Column{DB: db, Table: table, Column: c.Name}]
+		if !ok {
 			continue
 		}
 		if out == nil {
 			out = slices.Clone(cols)
 		}
-		out[i].Latin1AsUTF8 = true
+		out[i].Latin1Encoding = string(enc)
 		// The masks decide what a column may hold from its character set, and the
 		// value they get is UTF-8 text.
 		out[i].CharacterSet = "utf8mb4"
@@ -336,9 +344,20 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.Gzip && opt.Summary != nil {
 		return errors.New("Options.Gzip cannot be combined with Options.Summary")
 	}
-	latin1Specs, err := latin1.ParseSpecs(opt.Latin1AsUTF8)
+	latin1Specs, err := latin1.ParseUTF8Specs(opt.Latin1AsUTF8)
 	if err != nil {
 		return fmt.Errorf("--latin1-as-utf8: %w", err)
+	}
+	if specs, err := latin1.ParseSpecs(opt.Latin1As); err != nil {
+		return fmt.Errorf("--latin1-as: %w", err)
+	} else {
+		latin1Specs = append(latin1Specs, specs...)
+	}
+	// The flag an error names: the old spelling when only the alias was given,
+	// so its messages stay the same.
+	latin1Flag := "--latin1-as"
+	if len(opt.Latin1As) == 0 {
+		latin1Flag = "--latin1-as-utf8"
 	}
 	if opt.Log == nil {
 		opt.Log = slog.New(slog.DiscardHandler)
@@ -407,7 +426,7 @@ func Run(ctx context.Context, opt Options) (err error) {
 	// on MySQL 8.0 and 8.4 (design 14.8), so another server is refused here, before
 	// the output directory is touched.
 	if rewriteSchema && !snap.Latin1RewriteSupported() {
-		return errors.New("--latin1-as-utf8 with --target mysql rewrites the schema, which is supported only for MySQL 8.0 and 8.4 (not 5.7, 5.6, 5.5, MariaDB, TiDB, 8.1 to 8.3 or 9.x); use --target sqlite, postgres, cockroachdb or d1, or another server")
+		return fmt.Errorf("%s with --target mysql rewrites the schema, which is supported only for MySQL 8.0 and 8.4 (not 5.7, 5.6, 5.5, MariaDB, TiDB, 8.1 to 8.3 or 9.x); use --target sqlite, postgres, cockroachdb or d1, or another server", latin1Flag)
 	}
 	// The rules and the latin1 specs are checked against the databases before the
 	// output directory is touched, so a wrong one leaves it as it was.
@@ -432,14 +451,18 @@ func Run(ctx context.Context, opt Options) (err error) {
 			}
 		}
 		if len(latin1Specs) > 0 {
-			var cols []latin1.Column
-			if cols, err = latin1.Resolve(latin1Specs, cat); err != nil {
-				return fmt.Errorf("--latin1-as-utf8: %w", err)
+			resolved, err := latin1.Resolve(latin1Specs, cat)
+			if err != nil {
+				return fmt.Errorf("%s: %w", latin1Flag, err)
 			}
-			opt.latin1 = latin1Set(cols)
+			opt.latin1 = latin1Set(resolved)
 			if rewriteSchema {
+				cols := make([]latin1.Column, len(resolved))
+				for i, r := range resolved {
+					cols[i] = r.Column
+				}
 				if opt.latin1Rewrite, err = checkLatin1Rewrite(ctx, snap, opt.DBs, cols, cat); err != nil {
-					return fmt.Errorf("--latin1-as-utf8: %w", err)
+					return fmt.Errorf("%s: %w", latin1Flag, err)
 				}
 			}
 			utf8Catalog(cat, opt.latin1)

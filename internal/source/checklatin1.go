@@ -131,7 +131,7 @@ func shellArg(s string) (string, bool) {
 // the wildcard would name more than the column.
 func latin1Spec(c latin1Column) (string, bool) {
 	spec := c.db + "." + c.table + "." + c.column
-	parsed, err := latin1.ParseSpecs([]string{spec})
+	parsed, err := latin1.ParseUTF8Specs([]string{spec})
 	if err != nil || parsed[0].DB != c.db || parsed[0].Table != c.table || parsed[0].Column != c.column ||
 		slices.Contains([]string{c.db, c.table, c.column}, latin1.Wildcard) {
 		return "", false

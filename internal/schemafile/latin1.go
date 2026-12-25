@@ -10,7 +10,7 @@ import (
 )
 
 // ColumnRewrite names a column of a CREATE TABLE statement that
-// --latin1-as-utf8 makes utf8mb4 (B-127). Type is the column type as
+// --latin1-as makes utf8mb4 (B-127, B-260). Type is the column type as
 // information_schema gives it, From the latin1 collation of the column
 // (COLLATION_NAME, which holds also when the statement does not repeat it) and
 // To the utf8mb4 collation it gets.

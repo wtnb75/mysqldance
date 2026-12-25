@@ -14,9 +14,12 @@ type Column struct {
 	// CharacterSet is the column's CHARACTER_SET_NAME, or "" for a column that
 	// has none (a number, a date, a binary string) or when it is not known.
 	CharacterSet string
-	// Latin1AsUTF8 (B-126) marks a latin1 column that holds UTF-8: it is read as
-	// its bytes, which must be valid UTF-8, and passed on as the string they are.
-	Latin1AsUTF8 bool
+	// Latin1Encoding (B-260) is the encoding of a latin1 column that holds
+	// text: "" when the column is read as latin1, else "utf8", "cp932" or
+	// "eucjp" (the values of latin1.Encoding; this package cannot import
+	// latin1 without a cycle through mask). The column is read as its bytes and
+	// decoded to UTF-8 text, which the mask, writer and sorter see.
+	Latin1Encoding string
 }
 
 // Value is one cell read from the source: the column's type name, the bytes the

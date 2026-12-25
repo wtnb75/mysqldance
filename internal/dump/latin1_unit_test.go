@@ -9,6 +9,14 @@ import (
 	"mysqldance/internal/sqlvalue"
 )
 
+func resolved(cols ...latin1.Column) []latin1.Resolved {
+	out := make([]latin1.Resolved, len(cols))
+	for i, c := range cols {
+		out[i] = latin1.Resolved{Column: c, Encoding: latin1.UTF8}
+	}
+	return out
+}
+
 // The rewrites of the MySQL writer are grouped by database and table (B-127), in
 // the order Resolve gives them, and carry what RewriteLatin1Columns reads.
 func TestLatin1RewritesByTable(t *testing.T) {
@@ -34,7 +42,7 @@ func TestLatin1RewritesByTable(t *testing.T) {
 // column may hold from its character set) must see utf8mb4, in the rows and in the
 // catalog the rules are checked against.
 func TestLatin1AsUTF8ColumnsAreUTF8ToTheMask(t *testing.T) {
-	set := latin1Set([]latin1.Column{{DB: "d", Table: "t", Column: "a"}})
+	set := latin1Set(resolved(latin1.Column{DB: "d", Table: "t", Column: "a"}))
 	cols := []sqlvalue.Column{
 		{Name: "a", TypeName: "VARCHAR", CharacterSet: "latin1"},
 		{Name: "b", TypeName: "VARCHAR", CharacterSet: "latin1"},
@@ -55,19 +63,26 @@ func TestLatin1AsUTF8ColumnsAreUTF8ToTheMask(t *testing.T) {
 	}
 }
 
-func TestMarkLatin1AsUTF8(t *testing.T) {
+func TestMarkLatin1(t *testing.T) {
 	cols := []sqlvalue.Column{
 		{Name: "id", TypeName: "INT"},
 		{Name: "a", TypeName: "VARCHAR", CharacterSet: "latin1"},
 		{Name: "b", TypeName: "VARCHAR", CharacterSet: "latin1"},
 	}
-	set := latin1Set([]latin1.Column{{DB: "d", Table: "t", Column: "a"}, {DB: "d", Table: "u", Column: "b"}})
+	set := latin1Set([]latin1.Resolved{
+		{Column: latin1.Column{DB: "d", Table: "t", Column: "a"}, Encoding: latin1.UTF8},
+		{Column: latin1.Column{DB: "d", Table: "t", Column: "b"}, Encoding: latin1.CP932},
+		{Column: latin1.Column{DB: "d", Table: "u", Column: "b"}, Encoding: latin1.EUCJP},
+	})
 	got := markLatin1(set, "d", "t", cols)
-	if !got[1].Latin1AsUTF8 || got[0].Latin1AsUTF8 || got[2].Latin1AsUTF8 {
-		t.Errorf("marked = %v %v %v, want only a", got[0].Latin1AsUTF8, got[1].Latin1AsUTF8, got[2].Latin1AsUTF8)
+	if got[1].Latin1Encoding != "utf8" || got[2].Latin1Encoding != "cp932" || got[0].Latin1Encoding != "" {
+		t.Errorf("encodings = %q, %q, %q; want '', utf8, cp932", got[0].Latin1Encoding, got[1].Latin1Encoding, got[2].Latin1Encoding)
+	}
+	if got[1].CharacterSet != "utf8mb4" || got[2].CharacterSet != "utf8mb4" {
+		t.Errorf("character sets = %q, %q; want utf8mb4, utf8mb4", got[1].CharacterSet, got[2].CharacterSet)
 	}
 	// The slice the catalog holds is not changed: it is shared by later reads.
-	if cols[1].Latin1AsUTF8 {
+	if cols[1].Latin1Encoding != "" || cols[1].CharacterSet != "latin1" {
 		t.Error("markLatin1 changed its argument")
 	}
 	// Nothing to mark: the columns are returned as they are.

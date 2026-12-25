@@ -192,6 +192,49 @@ func TestParseArgsLatin1AsUTF8(t *testing.T) {
 	}
 }
 
+func TestParseArgsLatin1As(t *testing.T) {
+	got, err := parseArgs([]string{"--target", "sqlite", "--latin1-as", "db1.t.a=cp932", "--latin1-as", "*.*.*=eucjp", "-o", "out", "db1"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if want := []string{"db1.t.a=cp932", "*.*.*=eucjp"}; !reflect.DeepEqual(got.Latin1As, want) {
+		t.Errorf("Latin1As = %q, want %q", got.Latin1As, want)
+	}
+	if got.Latin1AsUTF8 != nil {
+		t.Errorf("Latin1AsUTF8 = %q, want nil", got.Latin1AsUTF8)
+	}
+	// Without the flag the list is nil, so the options are as before.
+	got, err = parseArgs([]string{"-o", "out", "db1"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if got.Latin1As != nil {
+		t.Errorf("Latin1As = %q, want nil", got.Latin1As)
+	}
+	// Both spellings are kept, for the dump to combine.
+	got, err = parseArgs([]string{"--latin1-as", "db1.t.a=cp932", "--latin1-as-utf8", "db1.t.b", "-o", "out", "db1"}, noEnv)
+	if err != nil {
+		t.Fatalf("parseArgs with both: %v", err)
+	}
+	if !reflect.DeepEqual(got.Latin1As, []string{"db1.t.a=cp932"}) || !reflect.DeepEqual(got.Latin1AsUTF8, []string{"db1.t.b"}) {
+		t.Errorf("Latin1As = %q, Latin1AsUTF8 = %q", got.Latin1As, got.Latin1AsUTF8)
+	}
+}
+
+func TestParseArgsLatin1AsUsageErrors(t *testing.T) {
+	for _, spec := range []string{"", "t", "t.a", "db1.t.a", "db1.t.a=", "db1.t.a=sjis", ".t.a=utf8", "db..a=utf8", "db.t.=utf8"} {
+		var stderr bytes.Buffer
+		_, err := parseArgsTo([]string{"--latin1-as", spec, "-o", "out", "db1"}, noEnv, &stderr)
+		if !errors.Is(err, errUsage) {
+			t.Errorf("--latin1-as %q: err = %v, want errUsage", spec, err)
+			continue
+		}
+		if !strings.Contains(stderr.String(), "--latin1-as") || !strings.Contains(stderr.String(), spec) {
+			t.Errorf("--latin1-as %q: stderr does not name the flag and the value:\n%s", spec, stderr.String())
+		}
+	}
+}
+
 func TestParseArgsLatin1AsUTF8UsageErrors(t *testing.T) {
 	for _, spec := range []string{"", "t", "t.a", ".t.a", "db..a", "db.t."} {
 		var stderr bytes.Buffer
@@ -229,8 +272,10 @@ func TestUsageShowsLatin1AsUTF8(t *testing.T) {
 	if !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("err = %v, want flag.ErrHelp", err)
 	}
-	if !strings.Contains(stderr.String(), "--latin1-as-utf8 DB.TABLE.COLUMN") {
-		t.Errorf("usage does not describe --latin1-as-utf8:\n%s", stderr.String())
+	for _, want := range []string{"--latin1-as-utf8 DB.TABLE.COLUMN", "--latin1-as SPEC=ENC"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("usage does not describe %s:\n%s", want, stderr.String())
+		}
 	}
 }
 
