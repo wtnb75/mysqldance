@@ -286,7 +286,38 @@ func TestTLSHintOnHandshakeFailure(t *testing.T) {
 			if _, err := Open(context.Background(), changed, "app"); err == nil || strings.Contains(err.Error(), hintFlags) {
 				t.Errorf("Open error with an option given = %v, want no hint", err)
 			}
+
+			// Spelling out the default version still counts as given.
+			spelled := cfg
+			spelled.TLSMinVersion = "1.2"
+			if _, err := Open(context.Background(), spelled, "app"); err == nil || strings.Contains(err.Error(), hintFlags) {
+				t.Errorf("Open error with the default version spelled out = %v, want no hint", err)
+			}
 		})
+	}
+}
+
+// TestTLSHintOnlyWhenNoOptionsGiven: the hint is added only when neither TLS
+// option is given, and spelling out the default version 1.2 counts as given.
+func TestTLSHintOnlyWhenNoOptionsGiven(t *testing.T) {
+	eof := io.ErrUnexpectedEOF
+	for name, c := range map[string]struct {
+		cfg  Config
+		want bool
+	}{
+		"none":                        {Config{}, true},
+		"default version spelled out": {Config{TLSMinVersion: "1.2"}, false},
+		"lower version":               {Config{TLSMinVersion: "1.0"}, false},
+		"raised version":              {Config{TLSMinVersion: "1.3"}, false},
+		"legacy ciphers":              {Config{TLSLegacyCiphers: true}, false},
+		"both":                        {Config{TLSMinVersion: "1.1", TLSLegacyCiphers: true}, false},
+		"disabled":                    {Config{SSLMode: SSLDisabled}, false},
+		"preferred on socket":         {Config{Socket: "/tmp/mysql.sock"}, false},
+	} {
+		_, got := withTLSHint(eof, c.cfg).(*tlsHintError)
+		if got != c.want {
+			t.Errorf("%s: hint = %v, want %v", name, got, c.want)
+		}
 	}
 }
 
@@ -341,17 +372,24 @@ func TestInspectHangUpIsC02(t *testing.T) {
 	cfg, _ := tlsServer(t, nil)
 	changed := cfg
 	changed.TLSMinVersion = "1.0"
+	spelled := cfg
+	spelled.TLSMinVersion = "1.2"
 	for name, c := range map[string]struct {
 		cfg  Config
 		want []string
+		hint bool
 	}{
-		"defaults":     {cfg, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}},
-		"option given": {changed, []string{"--tls-legacy-ciphers"}},
+		"defaults":        {cfg, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}, true},
+		"option given":    {changed, []string{"--tls-legacy-ciphers"}, false},
+		"default spelled": {spelled, []string{"--tls-legacy-ciphers"}, false},
 	} {
 		fs, err := Inspect(context.Background(), c.cfg, []string{"app"})
 		if err != nil || len(fs) != 1 || fs[0].ID != "C02" || fs[0].Severity != finding.Error {
 			t.Errorf("%s: Inspect = %+v, %v; want one C02 error", name, fs, err)
 			continue
+		}
+		if got := strings.Contains(fs[0].Message, hintFlags); got != c.hint {
+			t.Errorf("%s: message has the hint = %v, want %v: %s", name, got, c.hint, fs[0].Message)
 		}
 		if n := strings.Count(fs[0].Message, "--tls-min-version"); n > 1 {
 			t.Errorf("%s: the hint appears %d times: %s", name, n, fs[0].Message)

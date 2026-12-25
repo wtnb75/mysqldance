@@ -394,6 +394,11 @@ func isTLSError(err error) bool {
 // connection.
 const tlsLoweredNote = "the options lower security: TLS 1.0/1.1 are deprecated and RSA key exchange has no forward secrecy"
 
+// tlsRaisedNote is the version note when the floor is raised to 1.3: no
+// lowering option is recommended or in effect, so the message does not say
+// that any option lowers security.
+const tlsRaisedNote = "the minimum TLS version is 1.3 (--tls-min-version 1.3), so a server that offers only TLS 1.2 or earlier cannot connect"
+
 // tlsPlaintextNote is the plaintext caution of a C02 error that can suggest
 // --ssl-mode disabled in the message.
 const tlsPlaintextNote = "the tool never falls back to plaintext by itself; --ssl-mode disabled sends the password and every row in plaintext"
@@ -423,7 +428,10 @@ func tlsRecommendation(cfg Config) []string {
 // tlsOfferNote is the note of a C02 result for a handshake failure that a TLS
 // version or cipher mismatch may cause. err's hint, when present, already names
 // the options and --ssl-mode disabled, so the note does not repeat them.
-func tlsOfferNote(err error) string {
+func tlsOfferNote(cfg Config, err error) string {
+	if cfg.TLSMinVersion == "1.3" {
+		return tlsRaisedNote + "; " + tlsPlaintextNote
+	}
 	if _, ok := errors.AsType[*tlsHintError](err); ok {
 		return tlsLoweredNote + "; the tool never falls back to plaintext by itself, and plaintext sends the password and every row unencrypted"
 	}
@@ -453,7 +461,7 @@ func connectFinding(cfg Config, err error) (finding.Finding, bool) {
 func hangUpFinding(cfg Config, err error) finding.Finding {
 	return finding.Finding{ID: "C02", Severity: finding.Error, Scope: finding.Server,
 		Message: fmt.Sprintf("the connection was cut while it was being set up, which a mismatch of TLS version "+
-			"or cipher suites can cause: %v (%s)", err, tlsOfferNote(err)),
+			"or cipher suites can cause: %v (%s)", err, tlsOfferNote(cfg, err)),
 		Recommend: tlsRecommendation(cfg)}
 }
 
@@ -462,7 +470,7 @@ func hangUpFinding(cfg Config, err error) finding.Finding {
 // in plaintext.
 func tlsFailureFinding(cfg Config, err error) finding.Finding {
 	return finding.Finding{ID: "C02", Severity: finding.Error, Scope: finding.Server,
-		Message:   fmt.Sprintf("the TLS connection failed: %v (%s)", err, tlsOfferNote(err)),
+		Message:   fmt.Sprintf("the TLS connection failed: %v (%s)", err, tlsOfferNote(cfg, err)),
 		Recommend: tlsRecommendation(cfg)}
 }
 

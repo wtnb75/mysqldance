@@ -50,6 +50,14 @@ func (c Config) tlsChanged() bool {
 	return c.TLSLegacyCiphers || tlsVersions[c.TLSMinVersion] != tls.VersionTLS12
 }
 
+// tlsOptionsGiven reports whether either TLS option was set explicitly,
+// including spelling out the default version 1.2. Unlike tlsChanged, which
+// decides whether a warning is due, this decides whether the handshake hint
+// may still suggest both options.
+func (c Config) tlsOptionsGiven() bool {
+	return c.TLSMinVersion != "" || c.TLSLegacyCiphers
+}
+
 // usesTLS reports whether the connection tries TLS at all. Like the mysql
 // client, it does not on a Unix socket unless asked to.
 func (c Config) usesTLS() bool {
@@ -220,7 +228,7 @@ func (e *tlsHintError) Unwrap() error { return e.err }
 // withTLSHint adds tlsHint to err, the failure to connect with cfg, when it
 // looks like a handshake that the TLS options could change and none was given.
 func withTLSHint(err error, cfg Config) error {
-	if err == nil || !cfg.usesTLS() || cfg.tlsChanged() || !isTLSOfferError(err) {
+	if err == nil || !cfg.usesTLS() || cfg.tlsOptionsGiven() || !isTLSOfferError(err) {
 		return err
 	}
 	return &tlsHintError{err}

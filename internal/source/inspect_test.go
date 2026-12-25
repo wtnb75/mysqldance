@@ -170,8 +170,12 @@ func TestTLSFailureFindingSkipsGivenTLSFlags(t *testing.T) {
 	}{
 		{"none", Config{}, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}},
 		{"version given", Config{TLSMinVersion: "1.0"}, []string{"--tls-legacy-ciphers"}},
+		{"default version given", Config{TLSMinVersion: "1.2"}, []string{"--tls-legacy-ciphers"}},
 		{"ciphers given", Config{TLSLegacyCiphers: true}, []string{"--tls-min-version 1.0"}},
 		{"both given", Config{TLSMinVersion: "1.0", TLSLegacyCiphers: true}, nil},
+		// --tls-legacy-ciphers cannot be combined with tls-min-version 1.3 and
+		// --tls-min-version is already given, so nothing is recommended.
+		{"raised floor", Config{TLSMinVersion: "1.3"}, nil},
 	}
 	for _, c := range cases {
 		f, ok := connectFinding(c.cfg, err)
@@ -181,6 +185,35 @@ func TestTLSFailureFindingSkipsGivenTLSFlags(t *testing.T) {
 		}
 		if !slices.Equal(f.Recommend, c.want) {
 			t.Errorf("%s: recommend %v, want %v", c.name, f.Recommend, c.want)
+		}
+	}
+}
+
+// TestTLSFailureFindingRaisedFloor: with --tls-min-version 1.3 the two TLS
+// options cannot be used together and the version option is already given, so
+// there is no TLS recommendation and the message does not claim that any
+// option lowers security.
+func TestTLSFailureFindingRaisedFloor(t *testing.T) {
+	cfg := Config{TLSMinVersion: "1.3"}
+	for name, err := range map[string]error{
+		"handshake failure":      errors.New("tls: handshake failure"),
+		"cut while being set up": fmt.Errorf("connect: %w", io.ErrUnexpectedEOF),
+	} {
+		f, ok := connectFinding(cfg, withTLSHint(err, cfg))
+		if !ok || f.ID != "C02" || f.Severity != finding.Error || f.Scope != finding.Server {
+			t.Errorf("%s: got %+v, %v; want C02 error", name, f, ok)
+			continue
+		}
+		if f.Recommend != nil {
+			t.Errorf("%s: recommend %v, want nil", name, f.Recommend)
+		}
+		for _, want := range []string{"minimum TLS version is 1.3", "plaintext", "--ssl-mode disabled"} {
+			if !strings.Contains(f.Message, want) {
+				t.Errorf("%s: message %q lacks %q", name, f.Message, want)
+			}
+		}
+		if strings.Contains(f.Message, "lower security") {
+			t.Errorf("%s: message claims lowered security: %q", name, f.Message)
 		}
 	}
 }
