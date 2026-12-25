@@ -51,6 +51,10 @@ type Options struct {
 	// Binary is the absolute path of the git executable every command of this
 	// package runs; empty means "git" from PATH.
 	Binary string
+	// NoGCAggressive runs "git gc --prune=now" without --aggressive after the
+	// generation. The default (false) runs "git gc --aggressive --prune=now":
+	// it makes the pack smaller, at the cost of more time and memory.
+	NoGCAggressive bool
 }
 
 // repo returns the runner of git in dir with the executable of these options.
