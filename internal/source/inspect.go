@@ -390,6 +390,54 @@ func isTLSError(err error) bool {
 	return strings.HasPrefix(msg, "tls: ") || strings.HasPrefix(msg, "x509: ")
 }
 
+// tlsLoweredNote warns that the TLS options for old servers weaken the
+// connection.
+const tlsLoweredNote = "the options lower security: TLS 1.0/1.1 are deprecated and RSA key exchange has no forward secrecy"
+
+// tlsRaisedNote is the version note when the floor is raised to 1.3: no
+// lowering option is recommended or in effect, so the message does not say
+// that any option lowers security.
+const tlsRaisedNote = "the minimum TLS version is 1.3 (--tls-min-version 1.3), so a server that offers only TLS 1.2 or earlier cannot connect"
+
+// tlsPlaintextNote is the plaintext caution of a C02 error that can suggest
+// --ssl-mode disabled in the message.
+const tlsPlaintextNote = "the tool never falls back to plaintext by itself; --ssl-mode disabled sends the password and every row in plaintext"
+
+// tlsRecommendation returns the one-line recommendation for a handshake
+// failure that a version or cipher mismatch may cause, leaving out the options
+// cfg already sets. It returns nil when nothing is left to suggest.
+func tlsRecommendation(cfg Config) []string {
+	// --tls-legacy-ciphers has no effect with tls-min-version 1.3 (ValidateSSL
+	// refuses the pair), so suggest nothing when the floor is raised that far.
+	if cfg.TLSMinVersion == "1.3" {
+		return nil
+	}
+	var parts []string
+	if cfg.TLSMinVersion == "" {
+		parts = append(parts, "--tls-min-version 1.0")
+	}
+	if !cfg.TLSLegacyCiphers {
+		parts = append(parts, "--tls-legacy-ciphers")
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return []string{strings.Join(parts, " ")}
+}
+
+// tlsOfferNote is the note of a C02 result for a handshake failure that a TLS
+// version or cipher mismatch may cause. err's hint, when present, already names
+// the options and --ssl-mode disabled, so the note does not repeat them.
+func tlsOfferNote(cfg Config, err error) string {
+	if cfg.TLSMinVersion == "1.3" {
+		return tlsRaisedNote + "; " + tlsPlaintextNote
+	}
+	if _, ok := errors.AsType[*tlsHintError](err); ok {
+		return tlsLoweredNote + "; the tool never falls back to plaintext by itself, and plaintext sends the password and every row unencrypted"
+	}
+	return tlsLoweredNote + "; " + tlsPlaintextNote
+}
+
 // connectFinding is the check C02 for err, the failure to connect with cfg, and
 // whether it is one. Old servers (MySQL 5.5.62, 5.7.21) hang up on a handshake
 // they cannot do, which arrives as io.ErrUnexpectedEOF. Something on the path
@@ -398,40 +446,40 @@ func isTLSError(err error) bool {
 // invalid connection, and a close between TLS records is a plain io.EOF.
 func connectFinding(cfg Config, err error) (finding.Finding, bool) {
 	switch {
-	case isTLSError(err):
-		return tlsFailureFinding(err), true
 	case cfg.usesTLS() && errors.Is(err, io.ErrUnexpectedEOF):
-		return hangUpFinding(err), true
+		return hangUpFinding(cfg, err), true
+	case cfg.usesTLS() && isTLSError(err) && isTLSOfferError(err):
+		return tlsFailureFinding(cfg, err), true
+	case isTLSError(err):
+		return plaintextFailureFinding(err), true
 	}
 	return finding.Finding{}, false
 }
 
 // hangUpFinding is the check C02 for a connection with TLS that was cut while
 // it was being set up. It does not say that TLS failed, only that it may have.
-func hangUpFinding(err error) finding.Finding {
-	// With no TLS option given, err already carries tlsHint.
-	note := "check --tls-min-version and --tls-legacy-ciphers; the tool never falls back to plaintext by itself; " +
-		"--ssl-mode disabled sends the password and every row in plaintext"
-	if _, ok := errors.AsType[*tlsHintError](err); ok {
-		note = "the tool never falls back to plaintext by itself"
-	}
+func hangUpFinding(cfg Config, err error) finding.Finding {
 	return finding.Finding{ID: "C02", Severity: finding.Error, Scope: finding.Server,
 		Message: fmt.Sprintf("the connection was cut while it was being set up, which a mismatch of TLS version "+
-			"or cipher suites can cause: %v (%s)", err, note),
-		Recommend: []string{"--ssl-mode disabled"}}
+			"or cipher suites can cause: %v (%s)", err, tlsOfferNote(cfg, err)),
+		Recommend: tlsRecommendation(cfg)}
 }
 
 // tlsFailureFinding is the check C02 for a connection that failed in the TLS
-// handshake or in the check of the certificate. It does not retry in plaintext.
-func tlsFailureFinding(err error) finding.Finding {
-	note := "the tool needs TLS 1.2 or later unless --tls-min-version says otherwise, and never falls back to " +
-		"plaintext by itself; --ssl-mode disabled sends the password and every row in plaintext"
-	// The hint already says what the options and disabled do.
-	if _, ok := errors.AsType[*tlsHintError](err); ok {
-		note = "the tool never falls back to plaintext by itself"
-	}
+// handshake in a way a version or cipher mismatch may cause. It does not retry
+// in plaintext.
+func tlsFailureFinding(cfg Config, err error) finding.Finding {
 	return finding.Finding{ID: "C02", Severity: finding.Error, Scope: finding.Server,
-		Message:   fmt.Sprintf("the TLS connection failed: %v (%s)", err, note),
+		Message:   fmt.Sprintf("the TLS connection failed: %v (%s)", err, tlsOfferNote(cfg, err)),
+		Recommend: tlsRecommendation(cfg)}
+}
+
+// plaintextFailureFinding is the check C02 for a TLS failure that the TLS 1.0
+// or legacy cipher options cannot fix, such as a certificate that did not
+// verify. It keeps recommending plaintext.
+func plaintextFailureFinding(err error) finding.Finding {
+	return finding.Finding{ID: "C02", Severity: finding.Error, Scope: finding.Server,
+		Message:   fmt.Sprintf("the TLS connection failed: %v (%s)", err, tlsPlaintextNote),
 		Recommend: []string{"--ssl-mode disabled"}}
 }
 

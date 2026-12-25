@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,16 +138,126 @@ func TestIsTLSError(t *testing.T) {
 	}
 }
 
-func TestTLSFailureFindingNamesThePlaintextOption(t *testing.T) {
-	f := tlsFailureFinding(errors.New("tls: protocol version not supported"))
-	if f.ID != "C02" || f.Severity != finding.Error || f.Scope != finding.Server {
-		t.Fatalf("got %+v", f)
+// TestTLSFailureFindingRecommendsTheTLSFlags: a handshake failure that a
+// version or cipher mismatch may cause recommends the TLS flags as one line,
+// and the message warns that they lower security and that disabled is plaintext.
+func TestTLSFailureFindingRecommendsTheTLSFlags(t *testing.T) {
+	f, ok := connectFinding(Config{}, errors.New("tls: protocol version not supported"))
+	if !ok || f.ID != "C02" || f.Severity != finding.Error || f.Scope != finding.Server {
+		t.Fatalf("got %+v, %v", f, ok)
 	}
-	if !strings.Contains(f.Message, "tls: protocol version not supported") || !strings.Contains(f.Message, "plaintext") {
-		t.Errorf("message %q must carry the cause and say that disabled is plaintext", f.Message)
+	if !strings.Contains(f.Message, "tls: protocol version not supported") {
+		t.Errorf("message %q must carry the cause", f.Message)
 	}
-	if fmt.Sprint(f.Recommend) != "[--ssl-mode disabled]" {
-		t.Errorf("recommend %v", f.Recommend)
+	for _, want := range []string{"lower security", "plaintext", "--ssl-mode disabled"} {
+		if !strings.Contains(f.Message, want) {
+			t.Errorf("message %q lacks %q", f.Message, want)
+		}
+	}
+	if want := []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}; !slices.Equal(f.Recommend, want) {
+		t.Errorf("recommend %v, want %v", f.Recommend, want)
+	}
+}
+
+// TestTLSFailureFindingSkipsGivenTLSFlags: a flag already given is not
+// recommended, and when both are given there is no TLS recommendation.
+func TestTLSFailureFindingSkipsGivenTLSFlags(t *testing.T) {
+	err := errors.New("tls: handshake failure")
+	cases := []struct {
+		name string
+		cfg  Config
+		want []string
+	}{
+		{"none", Config{}, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}},
+		{"version given", Config{TLSMinVersion: "1.0"}, []string{"--tls-legacy-ciphers"}},
+		{"default version given", Config{TLSMinVersion: "1.2"}, []string{"--tls-legacy-ciphers"}},
+		{"ciphers given", Config{TLSLegacyCiphers: true}, []string{"--tls-min-version 1.0"}},
+		{"both given", Config{TLSMinVersion: "1.0", TLSLegacyCiphers: true}, nil},
+		// --tls-legacy-ciphers cannot be combined with tls-min-version 1.3 and
+		// --tls-min-version is already given, so nothing is recommended.
+		{"raised floor", Config{TLSMinVersion: "1.3"}, nil},
+	}
+	for _, c := range cases {
+		f, ok := connectFinding(c.cfg, err)
+		if !ok || f.ID != "C02" {
+			t.Errorf("%s: got %+v, %v", c.name, f, ok)
+			continue
+		}
+		if !slices.Equal(f.Recommend, c.want) {
+			t.Errorf("%s: recommend %v, want %v", c.name, f.Recommend, c.want)
+		}
+	}
+}
+
+// TestTLSFailureFindingRaisedFloor: with --tls-min-version 1.3 the two TLS
+// options cannot be used together and the version option is already given, so
+// there is no TLS recommendation and the message does not claim that any
+// option lowers security.
+func TestTLSFailureFindingRaisedFloor(t *testing.T) {
+	cfg := Config{TLSMinVersion: "1.3"}
+	for name, err := range map[string]error{
+		"handshake failure":      errors.New("tls: handshake failure"),
+		"cut while being set up": fmt.Errorf("connect: %w", io.ErrUnexpectedEOF),
+	} {
+		f, ok := connectFinding(cfg, withTLSHint(err, cfg))
+		if !ok || f.ID != "C02" || f.Severity != finding.Error || f.Scope != finding.Server {
+			t.Errorf("%s: got %+v, %v; want C02 error", name, f, ok)
+			continue
+		}
+		if f.Recommend != nil {
+			t.Errorf("%s: recommend %v, want nil", name, f.Recommend)
+		}
+		for _, want := range []string{"minimum TLS version is 1.3", "plaintext", "--ssl-mode disabled"} {
+			if !strings.Contains(f.Message, want) {
+				t.Errorf("%s: message %q lacks %q", name, f.Message, want)
+			}
+		}
+		if strings.Contains(f.Message, "lower security") {
+			t.Errorf("%s: message claims lowered security: %q", name, f.Message)
+		}
+	}
+}
+
+// TestTLSFailureFindingCertificateStaysOnPlaintext: a certificate verification
+// failure does not recommend lowering the TLS version; it keeps --ssl-mode
+// disabled as before.
+func TestTLSFailureFindingCertificateStaysOnPlaintext(t *testing.T) {
+	for name, err := range map[string]error{
+		"unknown authority":        x509.UnknownAuthorityError{},
+		"certificate verification": &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}},
+		"hostname":                 x509.HostnameError{Host: "h", Certificate: &x509.Certificate{}},
+		"x509 message":             errors.New("x509: certificate has expired"),
+	} {
+		f, ok := connectFinding(Config{}, err)
+		if !ok || f.ID != "C02" || f.Severity != finding.Error || f.Scope != finding.Server {
+			t.Errorf("%s: got %+v, %v; want C02 error", name, f, ok)
+			continue
+		}
+		if want := []string{"--ssl-mode disabled"}; !slices.Equal(f.Recommend, want) {
+			t.Errorf("%s: recommend %v, want %v", name, f.Recommend, want)
+		}
+		if strings.Contains(f.Message, "--tls-min-version") || strings.Contains(f.Message, "--tls-legacy-ciphers") {
+			t.Errorf("%s: must not suggest lowering TLS: %q", name, f.Message)
+		}
+	}
+}
+
+// TestTLSFailureFindingOtherTLSFailuresStayOnPlaintext: a TLS error that is
+// neither a version or cipher mismatch nor a certificate failure keeps the
+// plaintext recommendation.
+func TestTLSFailureFindingOtherTLSFailuresStayOnPlaintext(t *testing.T) {
+	for name, err := range map[string]error{
+		"no TLS":        mysql.ErrNoTLS,
+		"record header": tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"},
+	} {
+		f, ok := connectFinding(Config{}, err)
+		if !ok || f.ID != "C02" || f.Severity != finding.Error {
+			t.Errorf("%s: got %+v, %v; want C02 error", name, f, ok)
+			continue
+		}
+		if want := []string{"--ssl-mode disabled"}; !slices.Equal(f.Recommend, want) {
+			t.Errorf("%s: recommend %v, want %v", name, f.Recommend, want)
+		}
 	}
 }
 
@@ -154,29 +265,37 @@ func TestTLSFailureFindingNamesThePlaintextOption(t *testing.T) {
 // result; without it, it stays a failure to connect.
 func TestConnectFindingUnexpectedEOF(t *testing.T) {
 	eof := fmt.Errorf("connect: %w", io.ErrUnexpectedEOF)
-	for name, cfg := range map[string]Config{
-		"default":        {},
-		"preferred":      {SSLMode: SSLPreferred},
-		"required":       {SSLMode: SSLRequired},
-		"socket, asked":  {SSLMode: SSLRequired, Socket: "/tmp/mysql.sock"},
-		"version given":  {SSLMode: SSLRequired, TLSMinVersion: "1.0"},
-		"suites given":   {TLSLegacyCiphers: true},
-		"both are given": {TLSMinVersion: "1.0", TLSLegacyCiphers: true},
-	} {
-		f, ok := connectFinding(cfg, withTLSHint(eof, cfg))
+	cases := []struct {
+		name string
+		cfg  Config
+		want []string
+	}{
+		{"default", Config{}, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}},
+		{"preferred", Config{SSLMode: SSLPreferred}, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}},
+		{"required", Config{SSLMode: SSLRequired}, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}},
+		{"socket, asked", Config{SSLMode: SSLRequired, Socket: "/tmp/mysql.sock"}, []string{"--tls-min-version 1.0 --tls-legacy-ciphers"}},
+		{"version given", Config{SSLMode: SSLRequired, TLSMinVersion: "1.0"}, []string{"--tls-legacy-ciphers"}},
+		{"suites given", Config{TLSLegacyCiphers: true}, []string{"--tls-min-version 1.0"}},
+		{"both are given", Config{TLSMinVersion: "1.0", TLSLegacyCiphers: true}, nil},
+	}
+	for _, c := range cases {
+		f, ok := connectFinding(c.cfg, withTLSHint(eof, c.cfg))
 		if !ok || f.ID != "C02" || f.Severity != finding.Error || f.Scope != finding.Server {
-			t.Errorf("%s: got %+v, %v; want a C02 error", name, f, ok)
+			t.Errorf("%s: got %+v, %v; want a C02 error", c.name, f, ok)
 			continue
 		}
-		// One hint, and no claim that TLS is what failed.
-		for _, s := range []string{"--tls-min-version", "--tls-legacy-ciphers", "--ssl-mode disabled"} {
-			if n := strings.Count(f.Message, s); n != 1 {
-				t.Errorf("%s: %q appears %d times: %s", name, s, n, f.Message)
+		// No claim that TLS is what failed, and the risk and plaintext are named.
+		for _, s := range []string{"lower security", "plaintext", "--ssl-mode disabled"} {
+			if !strings.Contains(f.Message, s) {
+				t.Errorf("%s: message %q lacks %q", c.name, f.Message, s)
 			}
 		}
 		if strings.Contains(f.Message, "TLS connection failed") || !strings.Contains(f.Message, "connection was cut") ||
 			!strings.Contains(f.Message, "unexpected EOF") {
-			t.Errorf("%s: message %q", name, f.Message)
+			t.Errorf("%s: message %q", c.name, f.Message)
+		}
+		if !slices.Equal(f.Recommend, c.want) {
+			t.Errorf("%s: recommend %v, want %v", c.name, f.Recommend, c.want)
 		}
 	}
 	for name, cfg := range map[string]Config{
