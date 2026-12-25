@@ -200,12 +200,17 @@ func pgTarget() string {
 	return source.TargetPostgres
 }
 
+// newPGWriter returns the writer of pgTarget.
+func newPGWriter(data datafile.Options) *writer.Postgres {
+	if pgTarget() == source.TargetCockroachDB {
+		return writer.NewCockroachDB(data)
+	}
+	return writer.NewPostgres(data)
+}
+
 func (e *env) dumpPostgres(t *testing.T, dir string, data datafile.Options, dbs ...string) string {
 	t.Helper()
-	var w writer.Writer = writer.NewPostgres(data)
-	if pgTarget() == source.TargetCockroachDB {
-		w = writer.NewCockroachDB(data)
-	}
+	w := newPGWriter(data)
 	var log bytes.Buffer
 	err := Run(context.Background(), Options{
 		Source: e.cfg, DBs: dbs, OutDir: dir, Log: testLogger(&log), Writer: w,

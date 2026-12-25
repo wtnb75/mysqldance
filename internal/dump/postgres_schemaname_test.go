@@ -66,7 +66,7 @@ func TestPostgresSchemaNameForReservedDatabase(t *testing.T) {
 	dir := t.TempDir()
 	err = Run(context.Background(), Options{
 		Source: e.cfg, DBs: []string{reserved, plain}, OutDir: dir,
-		Writer: writer.NewPostgres(datafile.Options{}).WithSchemaNames(schemas),
+		Writer: newPGWriter(datafile.Options{}).WithSchemaNames(schemas),
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)

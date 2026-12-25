@@ -141,7 +141,7 @@ func zeroDateFinding(table, col string, n int64, opt InspectOptions) finding.Fin
 	what := fmt.Sprintf("%d value(s) of column %s are a zero or partial date (a year of 0, or a month or a day of 0)", n, sqlvalue.QuoteIdent(col))
 	if opt.postgres() {
 		f.Severity = finding.Error
-		f.Message = what + ", which is not a date PostgreSQL accepts: a dump with --target postgres stops on the first"
+		f.Message = what + ", which is not a date PostgreSQL accepts: a dump with --target " + opt.Target + " stops on the first"
 		f.Recommend = []string{"--target mysql", "--target sqlite"}
 		return f
 	}
@@ -180,8 +180,8 @@ func (s *Snapshot) zeroDefaultFindings(ctx context.Context, tables []string, opt
 		f := finding.Finding{ID: "C09", Scope: finding.Column, Object: table + "." + col}
 		if opt.postgres() {
 			f.Severity = finding.Warn
-			f.Message = fmt.Sprintf("column %s has the DEFAULT %s, which is not a date PostgreSQL accepts: a dump with --target postgres leaves the default out",
-				sqlvalue.QuoteIdent(col), strings.Trim(def, "'"))
+			f.Message = fmt.Sprintf("column %s has the DEFAULT %s, which is not a date PostgreSQL accepts: a dump with --target %s leaves the default out",
+				sqlvalue.QuoteIdent(col), strings.Trim(def, "'"), opt.Target)
 		} else {
 			f.Severity = finding.Info
 			f.Message = fmt.Sprintf("column %s has the DEFAULT %s, a zero date; the restore takes it through the SET SQL_MODE of the header",
@@ -204,7 +204,7 @@ func zeroDateSettingFinding(explicitDefaults, sqlMode string, ok bool) (finding.
 	}
 	return finding.Finding{ID: "C09", Severity: finding.Info, Scope: finding.Server,
 		Message: "explicit_defaults_for_timestamp is OFF and the sql_mode has no NO_ZERO_DATE: a TIMESTAMP column without a DEFAULT gets" +
-			" the DEFAULT '0000-00-00 00:00:00', which --target postgres leaves out with a warning"}, true
+			" the DEFAULT '0000-00-00 00:00:00', which --target postgres and cockroachdb leave out with a warning"}, true
 }
 
 // zeroDateSettings reads the two variables of zeroDateSettingFinding from the

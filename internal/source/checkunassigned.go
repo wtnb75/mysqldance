@@ -101,7 +101,7 @@ func unassignedFinding(table string, c columnRow, n, noHex int64, opt InspectOpt
 	case opt.Target == "" || opt.Target == TargetMySQL:
 		f.Severity = finding.Info
 		f.Message = what + "; a dump writes them as hex literals on its own, keeping the original bytes" +
-			" (--target sqlite and postgres stop on them without --replace-unmappable)"
+			" (--target sqlite, postgres and cockroachdb stop on them without --replace-unmappable)"
 	case opt.ReplaceUnmappable:
 		f.Severity = finding.Warn
 		f.Message = what + "; with --replace-unmappable a dump with --target " + opt.Target +

@@ -38,6 +38,9 @@ func TestZeroDateFindingSeverityFollowsTheTarget(t *testing.T) {
 		if f.ID != "C09" || f.Severity != tt.want || f.Scope != finding.Column || f.Object != "t.d" || !strings.Contains(f.Message, "3 value(s)") {
 			t.Errorf("target %q: %+v", tt.target, f)
 		}
+		if tt.want == finding.Error && !strings.Contains(f.Message, "with --target "+tt.target+" stops") {
+			t.Errorf("target %q: message %q does not name it", tt.target, f.Message)
+		}
 		if (tt.want == finding.Error) != (len(f.Recommend) > 0) {
 			t.Errorf("target %q: recommend %v", tt.target, f.Recommend)
 		}

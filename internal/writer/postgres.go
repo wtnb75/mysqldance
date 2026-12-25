@@ -564,7 +564,11 @@ func (p *Postgres) NewRowWriter(db string, t source.TableInfo, open OpenFile) (R
 		return fail(err)
 	}
 
-	guard := newUnmappableGuard("postgres", db, t, p.replace)
+	target := "postgres"
+	if p.cockroach {
+		target = "cockroachdb"
+	}
+	guard := newUnmappableGuard(target, db, t, p.replace)
 	literal := func(row []sqlvalue.Value) ([]string, error) {
 		if len(row) != len(kinds) {
 			return nil, wrap(fmt.Errorf("a row has %d values for %d columns", len(row), len(kinds)))

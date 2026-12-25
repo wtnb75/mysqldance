@@ -360,8 +360,8 @@ rule of a column). They count only as the first argument.
                              path of the archive file
       --target DBMS          mysql, sqlite, postgres or cockroachdb: the DBMS
                              the files are written for (default mysql). sqlite,
-                             postgres and cockroachdb write tables, indexes and
-                             data, not views; see the README
+                             postgres and cockroachdb write tables, indexes,
+                             data and the views that convert; see the README
       --no-transaction       with --target mysql, do not put START TRANSACTION
                              and COMMIT around the INSERT statements of a data
                              file. By default each file restores as one

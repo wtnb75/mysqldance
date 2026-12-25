@@ -4,7 +4,8 @@ import "slices"
 
 // The columns of a PostgreSQL view that another view reads (design section
 // 21.6). A column that passes a column through keeps whether it is boolean, so
-// it is judged like that column. The type of an expression is not inferred.
+// it is judged like that column, and keeps its type when every branch passes a
+// column of that type. The type of an expression is not inferred.
 
 // addView records the columns of the view name, whose body is toks, with the
 // columns resolved in resolved. A UNION that PostgreSQL accepts is boolean at a
@@ -30,6 +31,12 @@ func (env *pgViewEnv) addView(name string, toks []viewTok, resolved map[*viewTok
 		if env.Views[name] == nil {
 			env.Views[name] = map[string]pgColumn{}
 		}
-		env.Views[name][column] = pgColumn{Boolean: boolean, View: name}
+		kind := pgTypeUnknown
+		if len(columns[i]) == len(branches) && !slices.ContainsFunc(columns[i], func(o pgOperand) bool {
+			return !o.column || o.kind != columns[i][0].kind
+		}) {
+			kind = columns[i][0].kind
+		}
+		env.Views[name][column] = pgColumn{Boolean: boolean, Kind: kind, View: name}
 	}
 }

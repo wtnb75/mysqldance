@@ -683,6 +683,13 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
   - 対応（B-296。確認日: 2026-12-24）: `--target cockroachdb` を `postgres` の writer の派生として足した。`--target postgres` の出力は変えていない。
     - 2026-12-24 の実測: CockroachDB v26.4.0（単一ノード）では、圧縮の効かない 3,000 / 16,000 / 100,000 / 1,000,000 / 4,000,000 バイトの値が、普通のインデックス、UNIQUE、主キーのどれにも入った。4 MB を超える大きさと複数ノードは未確認。そのため非 UNIQUE の接頭辞インデックスは、単一列でも複数列でも、列全体の普通のインデックス（`DESC` は残す）にし、`hash` も式も使わない。UNIQUE と主キーは `postgres` と同じ出し方（UNIQUE の接頭辞は式のまま）にした。
     - CockroachDB v26.4.0 は、`NULL IN (flag, 1)` のほか、左辺が `NULL` でない型の混ざるリスト（`a IN (flag, 1)`、`TRUE IN (flag, 1)`、`a IN (name, 1)` など）も拒否し、型の合わない `name IN (1, 2)` も拒否することを実測した（`a IN ('1', '2')` と `NULL IN (flag, TRUE)` は通る）。`--target cockroachdb` では、IN リストの要素の型が混ざる形と、左辺とリストの型が合わない形を警告して出力しない。`--target postgres` では従来どおり（`NULL IN (flag, 1)` は出力する）。`check --target cockroachdb` は `postgres` と同じ値の検査（C09 / C11 / C17）を行う。`--pg-schema` も `cockroachdb` で使える。
+    - 追加の実測（確認日: 2026-12-25。CockroachDB v26.4.0 の `CREATE VIEW`）と、それに合わせた判定。前の項の「型の混ざる形」だけでは、拒否される形が出力されていた。
+      - 系統（boolean、数、文字列、JSON、バイナリ、日付時刻、interval、bit）が違うオペランドは拒否される（`s IN (json列)`、`s IN (1)`、`d IN (1)`、`bit列 IN (0, 1)`、`d IN (interval列)`）。
+      - 数は整数 < decimal < 浮動小数、日付時刻は date < timestamp < timestamptz の順があり、リストの型は先頭の列で決まる。後ろにそれより下の列がある形（`NULL IN (decimal列, int列)`）と、左辺が上の形（`decimal列 IN (int列)`）は拒否される。`int列 IN (decimal列)` と `int列 IN (bigint列)` は通る。
+      - 整数の列と小数のリテラル（`int列 IN (1, 2.5)`、`2.5 IN (int列)`）は拒否される。`2.0` と `1e3` は通る。リテラルだけのリスト `NULL IN (1, 2.5)` は通る。
+      - 文字列リテラルは相手の型として解釈される（`d IN ('2020-01-01', d)` は通る）。解釈できない値（`NULL IN (flag, 'x')`）と式（`NULL IN (flag, a + 1)`）は拒否されるが、型を推論しないので、boolean と並ぶ形だけを警告つきで出力する。式が先頭の列より前にあるリストは、列の順を判定しない。
+      - ビューを通して読む列は、すべての枝の型が同じなら型を引き継ぐ。
+      - `CHECK` 制約の IN リストも拒否されるが（`CHECK (a IN (flag, 2))`）、判定せず、`README.md` に書いた。
     - `task test:integration:cockroach` は `MYSQLDANCE_TEST_PG_TARGET=cockroachdb` で `--target cockroachdb` の出力を復元する。`TestPostgresPrefixCockroachDB` で 2,704 バイトを超える圧縮の効かない値を持つ接頭辞インデックスの表を復元し、`TestPostgresViewMixed` で `NULL IN (flag, 1)` と `TRUE IN (flag, 1)` などが出力されないことを確かめる。
 - 【確認済み・案あり】PostgreSQL 向けの、接頭辞のない列のインデックスと接頭辞つきの主キー（B-252。確認日: 2026-12-24。コードは変えていない）。**どちらも、圧縮の効かない大きい値で復元が止まる**。
   - 確かめ方: Docker の `mysql:8.4`（8.4.13）と `postgres:17`（17.12、aarch64）。MySQL の DB `b252` に表ごとに 1〜2 行を入れ、このブランチをビルドした `mysqldance --target postgres` で出力した。空の DB に、`psql`（`ON_ERROR_STOP` なし）でファイルをバイト順に 1 つずつ流し、表ごとの行数を見た。同じ出力を `postgres:17` の `/docker-entrypoint-initdb.d` にも置いて起動した。値は乱数で、文字列は CJK 拡張 B（U+20000〜U+2A6DF。UTF-8 で 4 バイト）または英数字、バイナリは任意のバイト。測定のスクリプトはリポジトリに入れない。再現に要る形は次のとおり（値はクライアント側で作り、リテラルで入れる）。

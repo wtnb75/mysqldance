@@ -361,8 +361,8 @@ tasks:
   # CockroachDB is not part of test:integration: run it when the PostgreSQL
   # writer changes. It is the restore target of --target cockroachdb (MySQL 8.4
   # is the source), single node and insecure, as in compat:up NAME=cockroach.
-  # The tests of --target postgres run with --target cockroachdb
-  # (MYSQLDANCE_TEST_PG_TARGET); the ones that check what is PostgreSQL's own
+  # The tests that dump through dumpPostgres or newPGWriter use --target
+  # cockroachdb (MYSQLDANCE_TEST_PG_TARGET); the ones that check what is PostgreSQL's own
   # read the difference through isCockroach (B-150, B-296).
   test:integration:cockroach:
     desc: Run the --target cockroachdb tests restoring into CockroachDB (MySQL 8.4 as the source) started via Docker

@@ -101,8 +101,12 @@ func TestPostgresViewMixedBoolean(t *testing.T) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
 	}
+	server := "PostgreSQL"
+	if cockroachTarget {
+		server = "CockroachDB"
+	}
 	for _, name := range []string{"e1", "e2", "q1", "q2", "q3"} {
-		if want := "view `" + name + "` is output, but PostgreSQL may refuse it: the boolean column `flag`"; !strings.Contains(log, want) {
+		if want := "view `" + name + "` is output, but " + server + " may refuse it: the boolean column `flag`"; !strings.Contains(log, want) {
 			t.Errorf("log lacks %q:\n%s", want, log)
 		}
 	}
