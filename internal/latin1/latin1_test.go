@@ -34,16 +34,18 @@ func testCatalog() mask.Catalog {
 }
 
 func TestParseSpecs(t *testing.T) {
-	got, err := ParseSpecs([]string{"d.t.a", "*.*.*", "d.dotted.name.a", "*.t.*"})
+	got, err := ParseSpecs([]string{"d.t.a=utf8", "*.*.*=cp932", "d.dotted.name.a=eucjp", "*.t.*=utf8", "d.u.x=y=cp932"})
 	if err != nil {
 		t.Fatalf("ParseSpecs: %v", err)
 	}
 	want := []Spec{
-		{Text: "d.t.a", DB: "d", Table: "t", Column: "a"},
-		{Text: "*.*.*", DB: "*", Table: "*", Column: "*"},
+		{Text: "d.t.a=utf8", DB: "d", Table: "t", Column: "a", Encoding: UTF8},
+		{Text: "*.*.*=cp932", DB: "*", Table: "*", Column: "*", Encoding: CP932},
 		// The table is what lies between the first and the last dot, as with --exclude-table.
-		{Text: "d.dotted.name.a", DB: "d", Table: "dotted.name", Column: "a"},
-		{Text: "*.t.*", DB: "*", Table: "t", Column: "*"},
+		{Text: "d.dotted.name.a=eucjp", DB: "d", Table: "dotted.name", Column: "a", Encoding: EUCJP},
+		{Text: "*.t.*=utf8", DB: "*", Table: "t", Column: "*", Encoding: UTF8},
+		// The encoding is what follows the last =, so a column name may hold one.
+		{Text: "d.u.x=y=cp932", DB: "d", Table: "u", Column: "x=y", Encoding: CP932},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParseSpecs = %+v, want %+v", got, want)
@@ -54,23 +56,65 @@ func TestParseSpecs(t *testing.T) {
 }
 
 func TestParseSpecsErrors(t *testing.T) {
-	for _, spec := range []string{"", "a", "a.b", ".t.c", "d..c", "d.t.", ".."} {
-		_, err := ParseSpecs([]string{"d.t.a", spec})
+	for _, tt := range []struct{ spec, want string }{
+		{"", "DB.TABLE.COLUMN=ENC"},
+		{"a", "DB.TABLE.COLUMN=ENC"},
+		{"d.t.a", "DB.TABLE.COLUMN=ENC"},
+		{"=utf8", "DB.TABLE.COLUMN"},
+		{"d.t.a=", "utf8, cp932 or eucjp"},
+		{"d.t.a=shift_jis", "utf8, cp932 or eucjp"},
+		{".t.c=utf8", "DB.TABLE.COLUMN"},
+		{"d..c=utf8", "DB.TABLE.COLUMN"},
+		{"d.t.=utf8", "DB.TABLE.COLUMN"},
+		{"..=utf8", "DB.TABLE.COLUMN"},
+	} {
+		_, err := ParseSpecs([]string{"d.t.a=utf8", tt.spec})
 		if err == nil {
-			t.Errorf("ParseSpecs(%q) succeeded", spec)
+			t.Errorf("ParseSpecs(%q) succeeded", tt.spec)
 			continue
 		}
-		if !strings.Contains(err.Error(), "DB.TABLE.COLUMN") {
-			t.Errorf("ParseSpecs(%q) = %v, want the expected form named", spec, err)
+		if !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("ParseSpecs(%q) = %v, want it to contain %q", tt.spec, err, tt.want)
 		}
 	}
 }
 
-func resolve(t *testing.T, cat mask.Catalog, specs ...string) ([]Column, error) {
-	t.Helper()
-	parsed, err := ParseSpecs(specs)
+func TestParseUTF8Specs(t *testing.T) {
+	got, err := ParseUTF8Specs([]string{"d.t.a", "*.*.*", "d.dotted.name.a", "*.t.*", "d.u.x=y"})
 	if err != nil {
-		t.Fatalf("ParseSpecs(%q): %v", specs, err)
+		t.Fatalf("ParseUTF8Specs: %v", err)
+	}
+	want := []Spec{
+		{Text: "d.t.a", DB: "d", Table: "t", Column: "a", Encoding: UTF8},
+		{Text: "*.*.*", DB: "*", Table: "*", Column: "*", Encoding: UTF8},
+		{Text: "d.dotted.name.a", DB: "d", Table: "dotted.name", Column: "a", Encoding: UTF8},
+		{Text: "*.t.*", DB: "*", Table: "t", Column: "*", Encoding: UTF8},
+		{Text: "d.u.x=y", DB: "d", Table: "u", Column: "x=y", Encoding: UTF8},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ParseUTF8Specs = %+v, want %+v", got, want)
+	}
+	if got, err := ParseUTF8Specs(nil); err != nil || got != nil {
+		t.Errorf("ParseUTF8Specs(nil) = %v, %v; want nil, nil", got, err)
+	}
+	for _, spec := range []string{"", "a", "a.b", ".t.c", "d..c", "d.t.", ".."} {
+		_, err := ParseUTF8Specs([]string{"d.t.a", spec})
+		if err == nil {
+			t.Errorf("ParseUTF8Specs(%q) succeeded", spec)
+			continue
+		}
+		if !strings.Contains(err.Error(), "DB.TABLE.COLUMN") {
+			t.Errorf("ParseUTF8Specs(%q) = %v, want the expected form named", spec, err)
+		}
+	}
+}
+
+// resolve parses bare specs as --latin1-as-utf8 does.
+func resolve(t *testing.T, cat mask.Catalog, specs ...string) ([]Resolved, error) {
+	t.Helper()
+	parsed, err := ParseUTF8Specs(specs)
+	if err != nil {
+		t.Fatalf("ParseUTF8Specs(%q): %v", specs, err)
 	}
 	return Resolve(parsed, cat)
 }
@@ -79,17 +123,23 @@ func TestResolve(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		specs []string
-		want  []Column
+		want  []Resolved
 	}{
-		{"one column", []string{"d.t.a"}, []Column{{"d", "t", "a"}}},
-		{"every column, latin1 only", []string{"*.*.*"}, []Column{
-			{"d", "dotted.name", "a"}, {"d", "g", "a"}, {"d", "t", "a"}, {"d", "t", "c"}, {"d", "u", "a"}, {"e", "t", "a"}}},
-		{"all of a table", []string{"d.t.*"}, []Column{{"d", "t", "a"}, {"d", "t", "c"}}},
-		{"all of a database", []string{"e.*.*"}, []Column{{"e", "t", "a"}}},
-		{"a column of every table", []string{"*.t.a"}, []Column{{"d", "t", "a"}, {"e", "t", "a"}}},
-		{"table with a dot", []string{"d.dotted.name.a"}, []Column{{"d", "dotted.name", "a"}}},
-		{"two specs that overlap give the column once", []string{"d.t.a", "d.t.*", "d.t.a"}, []Column{{"d", "t", "a"}, {"d", "t", "c"}}},
-		{"order does not depend on the order of the specs", []string{"e.t.a", "d.u.a", "d.t.c"}, []Column{{"d", "t", "c"}, {"d", "u", "a"}, {"e", "t", "a"}}},
+		{"one column", []string{"d.t.a"}, []Resolved{{Column{"d", "t", "a"}, UTF8}}},
+		{"every column, latin1 only", []string{"*.*.*"}, []Resolved{
+			{Column{"d", "dotted.name", "a"}, UTF8},
+			{Column{"d", "g", "a"}, UTF8},
+			{Column{"d", "t", "a"}, UTF8},
+			{Column{"d", "t", "c"}, UTF8},
+			{Column{"d", "u", "a"}, UTF8},
+			{Column{"e", "t", "a"}, UTF8},
+		}},
+		{"all of a table", []string{"d.t.*"}, []Resolved{{Column{"d", "t", "a"}, UTF8}, {Column{"d", "t", "c"}, UTF8}}},
+		{"all of a database", []string{"e.*.*"}, []Resolved{{Column{"e", "t", "a"}, UTF8}}},
+		{"a column of every table", []string{"*.t.a"}, []Resolved{{Column{"d", "t", "a"}, UTF8}, {Column{"e", "t", "a"}, UTF8}}},
+		{"table with a dot", []string{"d.dotted.name.a"}, []Resolved{{Column{"d", "dotted.name", "a"}, UTF8}}},
+		{"two specs that overlap give the column once", []string{"d.t.a", "d.t.*", "d.t.a"}, []Resolved{{Column{"d", "t", "a"}, UTF8}, {Column{"d", "t", "c"}, UTF8}}},
+		{"order does not depend on the order of the specs", []string{"e.t.a", "d.u.a", "d.t.c"}, []Resolved{{Column{"d", "t", "c"}, UTF8}, {Column{"d", "u", "a"}, UTF8}, {Column{"e", "t", "a"}, UTF8}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := resolve(t, testCatalog(), tt.specs...)
@@ -100,6 +150,53 @@ func TestResolve(t *testing.T) {
 				t.Errorf("Resolve = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// A new-flag spec carries its encoding to the resolved columns.
+func TestResolveKeepsTheEncoding(t *testing.T) {
+	parsed, err := ParseSpecs([]string{"d.t.a=cp932", "e.t.a=eucjp", "d.u.a=utf8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Resolve(parsed, testCatalog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Resolved{
+		{Column{"d", "t", "a"}, CP932},
+		{Column{"d", "u", "a"}, UTF8},
+		{Column{"e", "t", "a"}, EUCJP},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Resolve = %v, want %v", got, want)
+	}
+}
+
+// The same column named with two different encodings is an error; the same
+// encoding repeated is not.
+func TestResolveRefusesTwoEncodingsForOneColumn(t *testing.T) {
+	parsed, err := ParseSpecs([]string{"d.t.a=cp932", "d.t.*=eucjp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Resolve(parsed, testCatalog())
+	if err == nil {
+		t.Fatal("Resolve succeeded, want an error")
+	}
+	for _, want := range []string{"d.t.a", "cp932", "eucjp", "d.t.a=cp932", "d.t.*=eucjp"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+	// The same encoding twice, even across encodings the alias and the flag
+	// each know, is fine.
+	parsed, err = ParseSpecs([]string{"d.t.a=cp932", "d.t.*=cp932", "e.t.a=utf8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(parsed, testCatalog()); err != nil {
+		t.Errorf("same encoding twice: %v", err)
 	}
 }
 
@@ -153,7 +250,7 @@ func TestResolveFoldsCaseLikeTheServer(t *testing.T) {
 	cat := testCatalog()
 	// Column names are never case-sensitive; databases and tables are when the server is.
 	got, err := resolve(t, cat, "d.t.A")
-	if err != nil || !reflect.DeepEqual(got, []Column{{"d", "t", "a"}}) {
+	if err != nil || !reflect.DeepEqual(got, []Resolved{{Column{"d", "t", "a"}, UTF8}}) {
 		t.Errorf("column case: Resolve = %v, %v", got, err)
 	}
 	if _, err := resolve(t, cat, "D.T.a"); err == nil {
@@ -161,7 +258,7 @@ func TestResolveFoldsCaseLikeTheServer(t *testing.T) {
 	}
 	cat.FoldTableCase = true
 	got, err = resolve(t, cat, "D.T.a")
-	if err != nil || !reflect.DeepEqual(got, []Column{{"d", "t", "a"}}) {
+	if err != nil || !reflect.DeepEqual(got, []Resolved{{Column{"d", "t", "a"}, UTF8}}) {
 		t.Errorf("folded: Resolve = %v, %v; want the catalog's spelling", got, err)
 	}
 }

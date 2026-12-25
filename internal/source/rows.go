@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"mysqldance/internal/extsort"
+	"mysqldance/internal/latin1"
 	"mysqldance/internal/mask"
 	"mysqldance/internal/sqlvalue"
 )
@@ -138,21 +138,35 @@ func (s *Snapshot) eachRowOf(rows rowScanner, t TableInfo, fn func(row []sqlvalu
 		}
 		rowNo++
 		row := make([]sqlvalue.Value, len(t.Columns))
-		// The first column read as UTF-8 whose bytes are not (B-126), or -1.
-		badUTF8 := -1
+		// The first column read as text whose bytes cannot be decoded (B-126,
+		// B-260), or -1, and its encoding and the decode error.
+		badCol, badEnc, badErr := -1, latin1.Encoding(""), error(nil)
 		for i, c := range t.Columns {
 			b := raw[cell[i]]
-			if c.Latin1AsUTF8 && b != nil && badUTF8 < 0 && !utf8.Valid(b) {
-				badUTF8 = i
+			if enc := latin1.Encoding(c.Latin1Encoding); enc != "" && b != nil {
+				dec, err := latin1.Decode(enc, b)
+				if err != nil {
+					if badCol < 0 {
+						badCol, badEnc, badErr = i, enc, err
+					}
+					// rowName never shows a column read as text, so the cell is
+					// not needed; the columns after it may be key columns.
+					continue
+				}
+				b = dec
 			}
 			if row[i], err = cellValue(t.Name, c, b, layout.lost(i)); err != nil {
 				return err
 			}
 		}
-		if badUTF8 >= 0 {
+		if badCol >= 0 {
 			// The value is not shown; the row is named by its key (see rowName).
-			return fmt.Errorf("table %s, column %s, %s: the value is not valid UTF-8, but --latin1-as-utf8 reads the column as UTF-8",
-				sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(t.Columns[badUTF8].Name), rowName(t, row, rowNo))
+			flag := t.Latin1Flag
+			if flag == "" {
+				flag = "--latin1-as"
+			}
+			return fmt.Errorf("table %s, column %s, %s: %v, but %s reads the column as %s",
+				sqlvalue.QuoteIdent(t.Name), sqlvalue.QuoteIdent(t.Columns[badCol].Name), rowName(t, row, rowNo), badErr, flag, badEnc.Name())
 		}
 		// Before the sort, so that a row the sort holds (in memory or in a scratch
 		// file) is already masked, and so is the order it is played back in.
@@ -294,10 +308,11 @@ func cellValue(table string, c sqlvalue.Column, b, lost sql.RawBytes) (sqlvalue.
 
 // rowName names a row for an error: by the values of the key columns that are
 // read (`id`=7, or `a`=1, `b`=2), else by its position in the read ("row 3").
-// A key with a column of --latin1-as-utf8 is not shown: that column may be the
-// one whose value is not valid UTF-8, and the message never holds a value of it.
-// With a mask the key is not shown either: the error comes before the mask, and the
-// rules may be there to keep the key out of logs.
+// A key with a column read as text by --latin1-as (or its alias
+// --latin1-as-utf8) is not shown: that column may be the one whose value does
+// not decode, and the message never holds a value of it. With a mask the key is
+// not shown either: the error comes before the mask, and the rules may be there
+// to keep the key out of logs.
 func rowName(t TableInfo, row []sqlvalue.Value, rowNo int) string {
 	if t.Mask != nil {
 		return fmt.Sprintf("row %d", rowNo)
@@ -308,7 +323,7 @@ func rowName(t TableInfo, row []sqlvalue.Value, rowNo int) string {
 			if c.Name != k {
 				continue
 			}
-			if c.Latin1AsUTF8 {
+			if c.Latin1Encoding != "" {
 				return fmt.Sprintf("row %d", rowNo)
 			}
 			parts = append(parts, sqlvalue.QuoteIdent(k)+"="+row[i].Literal())
@@ -370,9 +385,9 @@ func selectList(cols []sqlvalue.Column) string {
 		if sqlvalue.IsFloat(c.TypeName) {
 			item += " * 1e0"
 		}
-		if c.Latin1AsUTF8 {
-			// The bytes as stored, which are UTF-8: the server would convert a latin1
-			// value to the connection's character set (B-126).
+		if c.Latin1Encoding != "" {
+			// The bytes as stored, decoded in Go: the server would convert a
+			// latin1 value to the connection's character set (B-126, B-260).
 			item = "CAST(" + item + " AS BINARY)"
 		}
 		q = append(q, item)

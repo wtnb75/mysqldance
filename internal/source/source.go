@@ -17,6 +17,10 @@ type TableInfo struct {
 	Name, Create, Engine string
 	// Columns lists the non-generated columns in ordinal order.
 	Columns []sqlvalue.Column
+	// Latin1Flag names the flag an error of a column read as text (one with
+	// Latin1Encoding) refers to (B-260): --latin1-as, or --latin1-as-utf8 when
+	// only the alias was given. Empty means --latin1-as. Tables does not fill it.
+	Latin1Flag string
 	// ListColumns is true when the table has generated or INVISIBLE columns,
 	// so INSERT statements must name their columns.
 	ListColumns bool

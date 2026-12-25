@@ -45,7 +45,7 @@ type Schema struct {
 	ConstraintsFile string
 	Peers           []Schema
 	// Latin1Columns (B-127), by table name, are the columns whose declaration the
-	// MySQL writer makes utf8mb4 (--latin1-as-utf8: their values are written as
+	// MySQL writer makes utf8mb4 (--latin1-as: their values are written as
 	// UTF-8). Only the MySQL writer reads it; the SQLite and PostgreSQL writers
 	// build their definitions from Defs and need no rewrite. A table or column
 	// that is not in the schema is an error.
