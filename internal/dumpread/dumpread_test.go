@@ -270,6 +270,24 @@ func TestADirectoryWithoutASchemaFileIsRefused(t *testing.T) {
 	}
 }
 
+// A directory of --format jsonl output is an error, not an empty result: scan
+// and scan-k read SQL dumps only.
+func TestAJSONLinesDumpIsRefused(t *testing.T) {
+	dir := writeDump(t, map[string]string{
+		"app.00-schema.json":  `{"database":"app","tables":[]}`,
+		"app.10-data.t.jsonl": "{\"id\":1}\n",
+	})
+	_, err := Open(dir, nil)
+	if err == nil {
+		t.Fatal("a JSON Lines directory was accepted")
+	}
+	for _, want := range []string{"JSON Lines", "--format jsonl", "cannot read"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to mention %q", err, want)
+		}
+	}
+}
+
 func TestParseRowEnds(t *testing.T) {
 	_, end, err := parseRow([]byte("(1,'a'),"), nil)
 	if err != nil || end != ',' {

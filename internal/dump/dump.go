@@ -376,6 +376,16 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.Archive && (opt.Git != nil || opt.Gzip || opt.Summary != nil) {
 		return errors.New("option Archive cannot be combined with Git, Gzip or Summary")
 	}
+	if isJSONL(opt.Writer) {
+		// The combinations are refused before anything connects or touches
+		// OutDir, as the usage checks of the command do (B-256).
+		if opt.Gzip || opt.Archive || opt.Summary != nil {
+			return errors.New("the JSON Lines writer cannot be combined with Gzip, Archive or Summary")
+		}
+		if opt.Mask != nil || opt.MaskSalt != nil || opt.MaskSaltGiven || opt.MaskContext != "" || opt.StrictColumns || opt.StrictRules {
+			return errors.New("the JSON Lines writer cannot be combined with masking")
+		}
+	}
 	// The git settings are checked before anything connects or touches OutDir: a
 	// directory that cannot hold generations is a usage error, not a dump that
 	// is written and then cannot be recorded.
@@ -448,6 +458,9 @@ func Run(ctx context.Context, opt Options) (err error) {
 			// Tags that are all for tables with no rows in the output add nothing:
 			// without a rules file the run is then not a masked one.
 			if opt.Mask != nil || len(merged.Entries) > 0 {
+				if isJSONL(opt.Writer) {
+					return errors.New("the JSON Lines writer cannot be combined with masking tags (@mask:) in column comments")
+				}
 				opt.Mask = merged
 			}
 		}
@@ -847,6 +860,14 @@ func singleFileSuffix(w writer.Writer) string {
 	return ""
 }
 
+// isJSONL reports whether w writes the JSON Lines format (--format jsonl,
+// B-256), whose files have their own names: <db>.00-schema.json and
+// <db>.10-data.<table>.jsonl.
+func isJSONL(w writer.Writer) bool {
+	_, ok := w.(writer.JSONLWriter)
+	return ok
+}
+
 // writeSingleFile stages the one output file of a single-file writer (--target
 // d1): the schema, then the INSERT statements of every table in table-name
 // order. The schema is written to the staged output file and the data of each
@@ -1014,7 +1035,7 @@ func planFiles(opt Options, db string, schema writer.Schema, seen map[string]str
 			tableNames[i] = t.Name
 		}
 	}
-	plan := naming.NewPlanWith(db, tableNames, naming.PlanOptions{CaseSafe: opt.CaseSafeNames, Gzip: opt.Gzip})
+	plan := naming.NewPlanWith(db, tableNames, naming.PlanOptions{CaseSafe: opt.CaseSafeNames, Gzip: opt.Gzip, JSONL: isJSONL(opt.Writer)})
 	if plan.DBShortened() {
 		opt.Log.Warn("the database part of the output file names is over the length limit and is shortened",
 			"database", db, "original", plan.EscapedDB(), "shortened", plan.DBComponent())

@@ -56,7 +56,7 @@ func Open(dir string, log *slog.Logger) (*Reader, error) {
 		return nil, fmt.Errorf("--dump-dir: %w", err)
 	}
 	r := &Reader{log: log, dbs: map[string]*database{}}
-	var schemas, data []string
+	var schemas, data, jsonl []string
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			continue
@@ -68,7 +68,12 @@ func Open(dir string, log *slog.Logger) (*Reader, error) {
 			schemas = append(schemas, e.Name())
 		case p.Kind == naming.KindData:
 			data = append(data, e.Name())
+		case p.Kind == naming.KindSchemaJSON || p.Kind == naming.KindDataJSONL:
+			jsonl = append(jsonl, e.Name())
 		}
+	}
+	if len(jsonl) > 0 {
+		return nil, fmt.Errorf("--dump-dir: %s holds the JSON Lines output of a mysqldance dump (--format jsonl), which this command cannot read; it reads SQL dumps", dir)
 	}
 	if len(schemas) == 0 {
 		return nil, fmt.Errorf("--dump-dir: %s holds no schema file of a mysqldance dump", dir)

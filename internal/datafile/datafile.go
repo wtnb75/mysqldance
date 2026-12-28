@@ -123,6 +123,13 @@ func fnvAdd(h uint32, s string) uint32 {
 	return h
 }
 
+// KeyHash returns the hash whose low bits decide where a table's files are cut
+// with --rows-per-file: the key columns of row when keyCols is not empty, the
+// whole row otherwise, passed through mix32. A writer of another file format
+// (JSON Lines, B-256) hashes the same row strings (sqlvalue.Literals) to cut its
+// files at the same rows as the SQL files.
+func KeyHash(row []string, keyCols []int) uint32 { return keyHash(row, keyCols) }
+
 func keyHash(row []string, keyCols []int) uint32 {
 	h := fnvOffset32
 	if len(keyCols) == 0 {

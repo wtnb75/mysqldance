@@ -110,3 +110,28 @@ func TestScanDumpDirFailsWithoutAValueInTheError(t *testing.T) {
 		t.Errorf("stderr %q, stdout %q", errOut.String(), out.String())
 	}
 }
+
+// scan reads SQL dumps: a JSON Lines dump is an error, not an empty report.
+func TestScanDumpDirRefusesJSONL(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"shop.00-schema.json":      `{"database":"shop","tables":[]}`,
+		"shop.10-data.users.jsonl": "{\"id\":1}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := runScan([]string{"--dump-dir", dir}, noEnv, &out, &errOut); code != scanCannotRun {
+		t.Errorf("exit %d, want %d", code, scanCannotRun)
+	}
+	for _, want := range []string{"JSON Lines", "--format jsonl"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("stderr %q does not contain %q", errOut.String(), want)
+		}
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout %q, want nothing", out.String())
+	}
+}

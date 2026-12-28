@@ -8,6 +8,7 @@ import (
 
 const (
 	schemaSuffix      = ".00-schema.sql"
+	jsonSchemaSuffix  = ".00-schema.json"
 	dataInfix         = ".10-data."
 	routinesSuffix    = ".15-routines.sql"
 	viewsSuffix       = ".17-views.sql"
@@ -17,6 +18,7 @@ const (
 	// d1Suffix is the suffix of the one file of --target d1 (B-258).
 	d1Suffix = ".d1.sql"
 	sqlExt   = ".sql"
+	jsonlExt = ".jsonl"
 	gzExt    = ".gz"
 )
 
@@ -120,16 +122,17 @@ func DataFileParts(db, table string, n int) []string {
 	return NewPlan(db, []string{table}).DataFileParts(table, n)
 }
 
-// dataFileParts builds the names from the database and table parts.
-func dataFileParts(dbComp, tableComp string, n int) []string {
+// dataFileParts builds the names from the database and table parts; ext is the
+// extension of the data files (sqlExt or jsonlExt).
+func dataFileParts(dbComp, tableComp string, n int, ext string) []string {
 	if n <= 1 {
-		return []string{dbComp + dataInfix + tableComp + sqlExt}
+		return []string{dbComp + dataInfix + tableComp + ext}
 	}
 	width := max(minPartDigits, len(fmt.Sprint(n)))
 	prefix := dbComp + dataInfix + tableComp + "."
 	names := make([]string, n)
 	for i := range names {
-		names[i] = fmt.Sprintf("%s%0*d%s", prefix, width, i+1, sqlExt)
+		names[i] = fmt.Sprintf("%s%0*d%s", prefix, width, i+1, ext)
 	}
 	return names
 }
@@ -137,6 +140,7 @@ func dataFileParts(dbComp, tableComp string, n int) []string {
 // IsOwnedBy reports whether file is the schema file, the routines file, the
 // views file, the triggers file, the events file, the constraints file or a
 // data file of db, by its unshortened name (see Plan.IsOwned for the names of a run).
+// The JSON Lines names (--format jsonl) count too.
 func IsOwnedBy(file, db string) bool {
 	return isOwned(file, EscapeName(db))
 }

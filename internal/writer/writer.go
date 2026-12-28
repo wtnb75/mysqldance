@@ -69,6 +69,14 @@ type SingleFile interface {
 	SingleFileSuffix() string
 }
 
+// JSONLWriter is implemented by the writer of --format jsonl (B-256): the
+// schema file is <db>.00-schema.json and the data files are
+// <db>.10-data.<table>[.NNNN].jsonl. dump names the files by that format and
+// refuses the options not yet supported with it.
+type JSONLWriter interface {
+	JSONL()
+}
+
 // OpenFile opens the next data file of a table. The writer closes every file it
 // opens, and reports the error of the close.
 type OpenFile func() (io.WriteCloser, error)
@@ -158,8 +166,9 @@ func DropUnsupported(w Writer, triggers *[]schemafile.Trigger, routines *[]schem
 // Marked is implemented by a writer that can put the masked-output line (B-175)
 // at the top of every file it writes, right after the header settings (the
 // session settings of the file). mark is the whole line without its newline; ""
-// writes none, which leaves every file as it is without masking. Every writer of
-// this package implements it.
+// writes none, which leaves every file as it is without masking. Every SQL
+// writer of this package implements it; JSONL does not yet (masking is not
+// supported with --format jsonl, B-256).
 type Marked interface {
 	SetMarker(mark string)
 }

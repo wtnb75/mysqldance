@@ -1494,6 +1494,18 @@ CLI の案:
 - 数千万行の表での書き出しの速さ、メモリ、ファイルの大きさ。実験は 20,000 行である。
 - MySQL に実際に接続して読んだ値での確認（この節は、MySQL の型の端の値を Python で作った）。
 
+### 16.9 実装（B-256）
+
+JSON Lines の本体を実装した。CLI は `--format sql|jsonl`（既定 `sql`）。`jsonl` のファイルは `<db>.00-schema.json` と `<db>.10-data.<table>.jsonl` で、`--rows-per-file` は SQL と同じ切れ目（`sqlvalue.Literals` の行文字列に対する、キーの列または行全体のハッシュ）と番号の規則（`.0001` から、4 桁以上）を使う。形式を切り替えると、前の形式のファイル（`.sql` と `.jsonl`、`00-schema.sql` と `00-schema.json`）は同じデータベースの古いファイルとして消える。
+
+- 値の表し方（`schema.json` の `formats` と列の `format`）: `number`（TINYINT〜INT と UNSIGNED、YEAR、FLOAT、DOUBLE、REAL。`-0` は `-0.0`、ZEROFILL と YEAR 0000 の先頭の 0 は落とす）、`decimal-string`（BIGINT、DECIMAL、NUMERIC、BIT。BIT の幅は列の型）、`hex-string`（BINARY、VARBINARY、BLOB 系、GEOMETRY、VECTOR。大文字 16 進）、`date-time`（DATE、DATETIME、TIMESTAMP、TIME。MySQL のテキスト表記）、`string`（CHAR、VARCHAR、TEXT、ENUM、SET、JSON。UTF-8 のまま）。`NULL` は `null`、空文字は `""`。不正な UTF-8 の値と、元のバイト列を持つ値（B-233 の経路）は、値を出さないエラーにする。
+- `schema.json` は表名順・列順で、`database`、`format`（`mysqldance-jsonl-1`）、`formats`、`null`、`text`、`tables` を持つ。列は `name`、`type`（`COLUMN_TYPE`）、`nullable`、`charset`、`format`。生成列は出力せず警告する。ビューは出力せず、1 つずつ警告する。索引・主キー・外部キー・CHECK 制約は `schema.json` に載せない（B-302）。
+- `--git-commit` は併用できる。`--latin1-as` は SQL と同じく値を UTF-8 に復号し、その列の `charset` は `utf8mb4` になる。`--definer` と `--sql-security` は、ほかの非 MySQL target と同じく効かない。
+- 併用できない指定は使い方のエラーにする: `--target` を明示、`--compress gzip`、`--archive tar`、`--summary`、マスク（`--mask-rules`、`--salt-file`、`--mask-context`、`--strict-columns`、`--strict-rules`、`@mask:` タグ）、`--rows-per-insert` を明示、`--max-insert-bytes` を明示、`--no-transaction`、`--replace-unmappable`。
+- `scan --dump-dir` と `scan-k --dump-dir` は JSON Lines のディレクトリをエラーにする（黙って空の結果にしない）。
+- 後続項目: B-299（マスクと `@mask:` タグ）、B-300（`--compress gzip` と `--archive tar`）、B-301（`--summary`）、B-302（`schema.json` に列以外を載せるか）。B-155 と B-156 はこの出力を判断材料にする。
+- 確かめていないこと: 実際の OLAP の DBMS（DuckDB、ClickHouse など）でこの出力を読んだ値。`schema.json` の `format` を読んで取り込む道具は作っていない。
+
 ## 17. git との連携（commit と履歴の整理）の設計案（B-084）
 
 確認日: 2026-11-17。コードは変えていない。**この節は案であり、実装を決めるものではない**（実装は 17.8 の項目）。結論は 17.8。2 節の【決定】（「履歴整理は git 側の仕事でツールは関与しない」）を、実験で確かめ直す。
