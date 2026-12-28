@@ -16,11 +16,12 @@ task fmt                # go fmt と go fix
 
 統合テストは環境変数 `MYSQLDANCE_TEST_DSN` があるときだけ動く。コミット前に `task check` を通す。`internal/` の DB 読み出し・書き出しを変えたときは `task test:integration` も通す。
 
-`task test:integration` に含まれないサーバーは、次の変更をしたときに別のタスクで確かめる（条件と変数の詳細は `Taskfile.yml` のコメント）。
+`task test:integration` に含まれないサーバーや復元先は、次の変更をしたときに別のタスクで確かめる（条件と変数の詳細は `Taskfile.yml` のコメント）。
 
 | 変えたもの | タスク |
 | --- | --- |
 | PostgreSQL 向けのライタ | `task test:integration:postgres`（PostgreSQL 14〜18）、`task test:integration:cockroach`（CockroachDB v26.4.0） |
+| D1 向けの出力（`internal/writer/d1.go`、`internal/datafile` の `CutBeforeRow`、SQLite のスキーマ変換） | `task test:integration:d1`（MySQL 8.4 をソースに、Docker の node イメージ内の `wrangler@4.162.0` でローカルの D1 に復元する） |
 | 方言、セッションの設定、カタログのクエリ | `task test:integration:mariadb`（10.11 / 11.4）、`task test:integration:mysql57`（5.7.44）、`task test:integration:mysql56`（5.6.51）、`task test:integration:mysql55`（5.5.62）、`task test:integration:mysql9`（9.7.4） |
 | 値の書き方と型ごとの扱い（`internal/sqlvalue`） | `task test:integration:mysql9`（9.7.4。`VECTOR`） |
 | TLS の設定（`internal/source/tls.go`、TLS のフラグ） | `task test:integration:tls`（5.5.62 / 5.7.21 / 5.7.44。`openssl` が要る） |

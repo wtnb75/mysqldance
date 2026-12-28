@@ -278,6 +278,10 @@ MySQL ドライバ・CLI ライブラリの選定、パッケージ構成、フ�
   - 結果（D1。通った形）: **スキーマ 1 つとデータ 9 つを 1 つのファイルにつなぎ、`BEGIN;`・`COMMIT;`・`PRAGMA foreign_keys` の行を除き、先頭に `PRAGMA defer_foreign_keys=on;` を足して 1 回で流す**と、24 文がエラーなしに通り、全 9 表と 2 ビューで行数と値が `sqlite3` の復元と一致した（`BLOB`、`NULL`、日本語、`-2.25e-300` を含む）。ファイルを 1 つにしたので、循環した外部キー（`cyc_a` と `cyc_b`）も入った。
   - 確認していないこと（D1）: **実サービスの D1**（`--remote`）。ローカルの `wrangler` は、実サービスとは別の実装なので、`BEGIN` を拒否することは実サービスの挙動の根拠にならない（実サービスの制限は、Cloudflare のドキュメントにある 1 文の長さの上限（100 KB と記憶している。未確認）などを確かめていない）。本ツールの `INSERT` は最大 1 MiB（`MaxInsertBytes` = 1048576）なので、上限があれば、大きい表は通らない可能性がある。ローカルの `wrangler` で 100 KB を超える `INSERT` は試していない。大きい表（行数が多く、`INSERT` が複数に分かれるもの）、`wrangler d1 execute` の `--file` の大きさの上限、`sqld` の認証つきの構成、`libsql` のクライアント（Hrana の WebSocket）と `sqlite3` 互換のシェルからの復元、複数のデータベース（`sample_second` と `サンプル`）、1 表が複数のファイルに分かれる出力は試していない（libSQL に流した大きい `INSERT` は、本ツールの出力ではなく、手で作った 1 MB ずつの `INSERT`）。
   - 方針案（対応するかどうかは別項目で決める）: D1 向けには、出力を `BEGIN` / `COMMIT` と `PRAGMA foreign_keys` なしにし、`defer_foreign_keys` を使い、全体を 1 つのファイルにするモードが要る。実サービスの上限を確かめてから決める。いまの出力を変えると、`sqlite3` と `modernc` への復元の保証が変わるので、`--target` の別の名前（例: `d1`）にするのが安全。
+- 【確認済み】`--target d1` の出力をローカルの Cloudflare D1（`wrangler` 4.162.0）に復元できること（B-259。確認日: 2026-12-28。出力は `mysql:8.4` から取った）。
+  - 方法: `task test:integration:d1`（`task test:integration` には含めない。MySQL は `mysql:8.4` のコンテナ）。テストは `internal/dump/d1_wrangler_test.go` の `TestD1WranglerRestore`。Docker の node 公式イメージ `node:22.24.0-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63` のコンテナの中で `corepack pnpm dlx wrangler@4.162.0 d1 execute DB --local --config <wrangler.json> --persist-to <dir> --file <db>.d1.sql` を実行する（`WRANGLER_SEND_METRICS=false`。リポジトリに `package.json` / lockfile は作らない）。行は `--persist-to` に作られた SQLite ファイルを `modernc.org/sqlite` で開いて読み、同じ `<db>.d1.sql` を `sqlite3` 3.46.1 で復元したものと、全表・全ビューの全行・全値を比べた（`BLOB`、`NULL`、日本語、`-2.25e-300` を含む）。11 節の `sample_main` に加え、99,999 バイトの `INSERT`（1 文）、複数の `INSERT` に分かれる表（`multi_insert` 300 行、2 文）、循環した外部キー（`cyc_a` / `cyc_b`）を流した。
+  - 結果: 2 つのケース（`sample_main` と追加のフィクスチャ）が通り、全表・全ビューの全行・全値が `sqlite3` の復元と一致した。ローカルの D1 が拒否した文や、変わった値は無かった。`--target d1` の MySQL 8.4 の出力はローカルの D1 に通った。
+  - 確認していないこと: 実サービスの D1（`--remote`）、MySQL 8.4 以外のソース、5 GiB を超えるファイル、30 秒の制限。
 - 【確認済み】`--target postgres` の出力を PostgreSQL 14〜18 に復元できること（B-068。確認日: 2026-11-12。出力は `mysql:8.4` から取った）。
   - 方法: `task test:integration:postgres`（`PG_VERSIONS` で版を選べる。既定は `14 15 16 17 18`。`TESTFLAGS` の既定は `-run Postgres`）。版ごとに MySQL 8.4 と PostgreSQL のコンテナを起動し、`TestPostgres*`（`internal/dump/postgres_test.go`。出力を実機に復元して MySQL と行数・値を比べる）を実行する。`task test:integration` の既定は `postgres:17` のまま変えていない（`PG_IMAGE` で差し替えられる）。
   - 結果: 5 つの版すべてで、6 つの統合テスト（`TestPostgresRoundTrip`、`TestPostgresDeterministicAndMinimalDiff`、`TestPostgresSplitsLargeTable`、`TestPostgresThenMySQLDumpRemovesTheConstraintsFile`、`TestPostgresRefusesValuesItCannotHold`、`TestPostgresBooleanRuleOnThisServer`）が通った。通らない版はなかった。確かめた版は 14.24、15.19、16.15、17.11、18.6（Docker の `postgres:14`〜`postgres:18`）。MariaDB と 5.7 の出力を使う 2 つのテストは、この実行では skip される（元のサーバーが違うため）。
@@ -2514,15 +2518,15 @@ Cloudflare のドキュメントによる。確認日は 2026-12-01 と 2026-12-
 2. **1 ファイルへのつなぎ**: `dump` は今、データファイルごとに一時ファイルを書き、最後に差し替える。1 ファイルにするには、(a) 表ごとの一時ファイルを、コミットの前に表名の順につなぐ、(b) `--jobs` のときに表の順序を固定して直列に書く、のどちらかが要る。**(a) を勧める**（`--jobs` の並列を保てる）。つなぎ方、古いファイルの削除、失敗時のファイルの扱いは `README.md` の「Failure handling」と合わせる。
 3. **`--rows-per-file` との関係**: usage エラー、`--max-insert-bytes` が 100,000 より大きいときの扱い（小さいほうを採るか、エラーにするか。**案は小さいほう**）をテストと README に書く。
 4. **README**: 「D1 output」節（24.2 の形、制限、`wrangler` での復元）、`--target` の説明、Compatibility の表（D1 の行を `--target d1` に。**テストか設計書 11 節の記録の裏が取れたマスだけ「Tested」にする**）、「Failure handling」。
-5. **`wrangler` での確認**: `task test:integration:d1`（`wrangler` をローカルで動かす。Node.js 22.12 以上。リポジトリには依存を足さず、`pnpm dlx` を使う）。11 節の `sample_main` に加え、**100,000 バイトに近い `INSERT`、複数の `INSERT` に分かれる表、循環した外部キー**を流し、全行を `sqlite3` の復元と突き合わせる。実サービス（`--remote`）の確認は、アカウントが要るので、利用者の手元での確認とする。
+5. **`wrangler` での確認**（B-259）: `task test:integration:d1`（`task test:integration` には含めない）。Docker の node 公式イメージ（glibc の Debian 系。版とダイジェストを `Taskfile.yml` に固定し、Node.js 22.24.0）の中で、`corepack pnpm dlx wrangler@4.162.0` を `--local` で動かす（`WRANGLER_SEND_METRICS=false`）。リポジトリには依存を足さず、`package.json` / lockfile も作らない。11 節の `sample_main` に加え、**100,000 バイトに近い `INSERT`、複数の `INSERT` に分かれる表、循環した外部キー**を流し、全行を `sqlite3` の復元と突き合わせる。ローカルの D1 の行は `--persist-to` にできる SQLite ファイルから読む。実サービス（`--remote`）の確認は、アカウントが要るので、利用者の手元での確認とする。
 
 ### 24.5 確認していないこと
 
-- **実サービスの D1**（`--remote`）。ローカルの `wrangler` は実装が別で、上限と拒否する文が同じとは限らない。ローカルの `wrangler` で 100,000 バイト近い `INSERT` を流したことはない。
+- **実サービスの D1**（`--remote`）。ローカルの `wrangler` は実装が別で、上限と拒否する文が同じとは限らない。ローカルの `wrangler` 4.162.0 では、11 節の `sample_main`、99,999 バイトの `INSERT`、複数の `INSERT` に分かれる表、循環した外部キーを流せた（11 節の B-259）。
 - `wrangler d1 execute --file` の 5 GB（5 GiB）と 30 秒の関係（大きい 1 ファイルを 1 回で流して、30 秒に収まるか。ドキュメントの「バッチ全体」の意味）。
 - `PRAGMA foreign_keys` についてのドキュメントの食い違い（24.1）。`defer_foreign_keys` が、**1 回の `wrangler d1 execute --file` を 1 つのトランザクションとして扱う**ことは、B-076 の結果（全行一致）から推測しているだけで、ドキュメントで確かめていない。
 - 上限による切れ目で、差分の局所性がどれだけ変わるか（24.2）。
-- 実機の確認に使うスクリプト（11 節の B-076 と同じく）はリポジトリに入れていない。
+- B-076 の実機の確認に使ったスクリプトはリポジトリに入れていない（B-259 の自動テストは `internal/dump/d1_wrangler_test.go`）。
 
 ## 25. マスク済みであることを示す目印（B-175）
 
