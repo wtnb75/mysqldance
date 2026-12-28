@@ -500,15 +500,19 @@ tasks:
   # MySQL 8.4 is the source. The dump is restored into the local D1 of
   # wrangler@4.162.0 in Docker, on the pinned node image (glibc Debian, Node.js
   # 22.12 or later; the digest fixes the image). No dependency is added to the
-  # repository: wrangler runs through `corepack pnpm dlx` inside the container,
-  # with WRANGLER_SEND_METRICS=false. The image and the wrangler package can be
-  # overridden for a single run (D1_NODE_IMAGE, D1_WRANGLER).
+  # repository: the test runs `npm install` inside the container, with
+  # WRANGLER_SEND_METRICS=false, and overrides the workerd that wrangler pins
+  # (1.20261113.1, which crashes in TCMalloc's MmapAligned on a host with a
+  # 39-bit virtual address space) to workerd@1.20261223.1. The image and the
+  # wrangler and workerd versions can be overridden for a single run
+  # (D1_NODE_IMAGE, D1_WRANGLER, D1_WORKERD).
   test:integration:d1:
     desc: Restore --target d1 output into local Cloudflare D1 with wrangler@4.162.0 (MySQL 8.4, Docker)
     vars:
       TESTFLAGS: '{{.TESTFLAGS | default "-run TestD1Wrangler"}}'
       D1_NODE_IMAGE: '{{.D1_NODE_IMAGE | default "node:22.24.0-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63"}}'
       D1_WRANGLER: '{{.D1_WRANGLER | default "wrangler@4.162.0"}}'
+      D1_WORKERD: '{{.D1_WORKERD | default "1.20261223.1"}}'
     cmds:
       - task: test:integration:one
         vars:
@@ -516,6 +520,7 @@ tasks:
           TESTFLAGS: "{{.TESTFLAGS}}"
           D1_NODE_IMAGE: "{{.D1_NODE_IMAGE}}"
           D1_WRANGLER: "{{.D1_WRANGLER}}"
+          D1_WORKERD: "{{.D1_WORKERD}}"
 
   # TLS to old servers (--tls-min-version, --tls-legacy-ciphers) is not part of
   # test:integration: run it when internal/source/tls.go or the TLS flags
@@ -658,10 +663,11 @@ tasks:
       # The container that restores the *.sql.gz files (TestGzipDumpRestores)
       # where CLIENT_CONTAINER is empty. Set for MariaDB.
       GZIP_CONTAINER: '{{if .GZIP_IN_SERVER}}{{.NAME}}{{end}}'
-      # Set only by test:integration:d1: the node image and the wrangler
-      # package that TestD1WranglerRestore uses.
+      # Set only by test:integration:d1: the node image, the wrangler package
+      # and the workerd version that TestD1WranglerRestore uses.
       D1_NODE_IMAGE: '{{.D1_NODE_IMAGE | default ""}}'
       D1_WRANGLER: '{{.D1_WRANGLER | default ""}}'
+      D1_WORKERD: '{{.D1_WORKERD | default ""}}'
     cmds:
       # Registered first so the container is removed whether a later step
       # fails or the run is interrupted.
@@ -731,4 +737,4 @@ tasks:
         fi
         # -p 1: packages share one server, and FLUSH TABLES WITH READ LOCK in one
         # package stalls the writers of another.
-        env MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.TLS_MIN_VERSION}}' MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS='{{.TLS_LEGACY_CIPHERS}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_GZIP_CONTAINER='{{.GZIP_CONTAINER}}' MYSQLDANCE_TEST_D1_NODE_IMAGE='{{.D1_NODE_IMAGE}}' MYSQLDANCE_TEST_D1_WRANGLER='{{.D1_WRANGLER}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' MYSQLDANCE_TEST_PG_TARGET='{{.PG_TARGET}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...
+        env MYSQLDANCE_TEST_SSL_MODE='{{.SSL_MODE}}' MYSQLDANCE_TEST_TLS_MIN_VERSION='{{.TLS_MIN_VERSION}}' MYSQLDANCE_TEST_TLS_LEGACY_CIPHERS='{{.TLS_LEGACY_CIPHERS}}' MYSQLDANCE_TEST_DSN='{{.DSN_USER}}@tcp({{.HOST}}:{{.PORT}})/' MYSQLDANCE_TEST_CONTAINER='{{.CLIENT_CONTAINER}}' MYSQLDANCE_TEST_GZIP_CONTAINER='{{.GZIP_CONTAINER}}' MYSQLDANCE_TEST_D1_NODE_IMAGE='{{.D1_NODE_IMAGE}}' MYSQLDANCE_TEST_D1_WRANGLER='{{.D1_WRANGLER}}' MYSQLDANCE_TEST_D1_WORKERD='{{.D1_WORKERD}}' MYSQLDANCE_TEST_RESTORE_DSN="$restore_dsn" MYSQLDANCE_TEST_PG_DSN='{{.PG_DSN}}' MYSQLDANCE_TEST_PG_TARGET='{{.PG_TARGET}}' go test -p 1 -count=1 {{.TESTFLAGS}} ./...

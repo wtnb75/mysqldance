@@ -24,9 +24,10 @@ import (
 // TestD1WranglerRestore restores the --target d1 output into the local
 // Cloudflare D1 of wrangler in Docker and compares every table and view with
 // the sqlite3 restore of the same <db>.d1.sql. It runs in
-// task test:integration:d1 (not in task test:integration): the node image and
-// the wrangler package come from MYSQLDANCE_TEST_D1_NODE_IMAGE and
-// MYSQLDANCE_TEST_D1_WRANGLER, and without them the test is skipped.
+// task test:integration:d1 (not in task test:integration): the node image,
+// the wrangler package and the workerd version come from
+// MYSQLDANCE_TEST_D1_NODE_IMAGE, MYSQLDANCE_TEST_D1_WRANGLER and
+// MYSQLDANCE_TEST_D1_WORKERD, and without them the test is skipped.
 //
 // Besides the sample_main fixture it streams a row so large that its single
 // INSERT statement is just under the 100,000-byte limit of D1, a table split
@@ -36,13 +37,15 @@ func TestD1WranglerRestore(t *testing.T) {
 	e := newEnv(t)
 	nodeImage := os.Getenv("MYSQLDANCE_TEST_D1_NODE_IMAGE")
 	wrangler := os.Getenv("MYSQLDANCE_TEST_D1_WRANGLER")
-	if nodeImage == "" || wrangler == "" {
-		t.Skip("MYSQLDANCE_TEST_D1_NODE_IMAGE or MYSQLDANCE_TEST_D1_WRANGLER is not set")
+	workerd := os.Getenv("MYSQLDANCE_TEST_D1_WORKERD")
+	if nodeImage == "" || wrangler == "" || workerd == "" {
+		t.Skip("MYSQLDANCE_TEST_D1_NODE_IMAGE, MYSQLDANCE_TEST_D1_WRANGLER or MYSQLDANCE_TEST_D1_WORKERD is not set")
 	}
 	if _, err := exec.LookPath("sqlite3"); err != nil {
 		t.Fatalf("sqlite3 is needed to compare the D1 restore: %v", err)
 	}
 	docker := newD1Docker(t, nodeImage)
+	wranglerExe := docker.installWrangler(t, wrangler, workerd)
 
 	t.Run("sample_main", func(t *testing.T) {
 		t.Cleanup(func() {
@@ -51,7 +54,7 @@ func TestD1WranglerRestore(t *testing.T) {
 			}
 		})
 		loadSampleMain(t, e)
-		d1WranglerCheck(t, e, docker, wrangler, "sample_main")
+		d1WranglerCheck(t, e, docker, wranglerExe, "sample_main")
 	})
 
 	t.Run("near limit, split INSERT and cycle", func(t *testing.T) {
@@ -74,7 +77,7 @@ func TestD1WranglerRestore(t *testing.T) {
 			"ALTER TABLE cyc_a ADD CONSTRAINT cyc_a_b_fk FOREIGN KEY (b_id) REFERENCES cyc_b (id)",
 			"ALTER TABLE cyc_b ADD CONSTRAINT cyc_b_a_fk FOREIGN KEY (a_id) REFERENCES cyc_a (id)",
 		)
-		text := d1WranglerCheck(t, e, docker, wrangler, db)
+		text := d1WranglerCheck(t, e, docker, wranglerExe, db)
 		// The fixture must really reach the cases the test is for: a statement
 		// just under the D1 limit, two INSERT statements, and the cycle present
 		// in the schema.
@@ -129,7 +132,7 @@ func loadSampleMain(t *testing.T, e *env) {
 // d1WranglerCheck dumps db with --target d1, restores <db>.d1.sql into the
 // local D1 and into SQLite with the sqlite3 command, compares every table and
 // view, and returns the dumped file.
-func d1WranglerCheck(t *testing.T, e *env, docker *d1Docker, wrangler, db string) string {
+func d1WranglerCheck(t *testing.T, e *env, docker *d1Docker, wranglerExe, db string) string {
 	t.Helper()
 	dir := t.TempDir()
 	e.dumpD1(t, dir, datafile.Options{}, db)
@@ -140,7 +143,7 @@ func d1WranglerCheck(t *testing.T, e *env, docker *d1Docker, wrangler, db string
 		t.Fatalf("d1 output = %v, want only %s", keys(files), name)
 	}
 	lite := restoreSQLiteCLI(t, dir)
-	d1 := docker.restore(t, wrangler, db, filepath.Join(dir, name))
+	d1 := docker.restore(t, wranglerExe, db, filepath.Join(dir, name))
 	compareAllSQLiteRows(t, db, lite, d1)
 	return text
 }
@@ -180,6 +183,56 @@ func (d *d1Docker) run(args ...string) (string, error) {
 	return string(out), err
 }
 
+// installWrangler installs wrangler with the workerd version pinned by workerd
+// into the container with npm and returns the wrangler command path. wrangler
+// 4.162.0 pins workerd 1.20261113.1, which fails in TCMalloc's MmapAligned on
+// a host with a 39-bit virtual address space, so the test overrides it.
+func (d *d1Docker) installWrangler(t *testing.T, wrangler, workerd string) string {
+	t.Helper()
+	name, version, ok := strings.Cut(wrangler, "@")
+	if !ok || name == "" || version == "" {
+		t.Fatalf("MYSQLDANCE_TEST_D1_WRANGLER = %q, want name@version", wrangler)
+	}
+	if workerd == "" {
+		t.Fatal("MYSQLDANCE_TEST_D1_WORKERD is empty")
+	}
+	const dir = "/tool"
+	if out, err := d.run("exec", d.id, "mkdir", "-p", dir); err != nil {
+		t.Fatalf("mkdir %s: %v\n%s", dir, err, out)
+	}
+	pkg := struct {
+		Name         string            `json:"name"`
+		Private      bool              `json:"private"`
+		Dependencies map[string]string `json:"dependencies"`
+		Overrides    map[string]string `json:"overrides"`
+	}{
+		Name:         "mysqldance-test-d1",
+		Private:      true,
+		Dependencies: map[string]string{name: version},
+		Overrides:    map[string]string{"workerd": workerd},
+	}
+	body, err := json.MarshalIndent(pkg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), "package.json")
+	if err := os.WriteFile(local, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := d.run("cp", local, d.id+":"+dir+"/package.json"); err != nil {
+		t.Fatalf("copy package.json: %v\n%s", err, out)
+	}
+	out, err := d.run("exec", "-w", dir, d.id, "npm", "install", "--no-audit", "--no-fund", "--no-progress")
+	if err != nil {
+		t.Fatalf("npm install %s with workerd %s: %v\n%s", wrangler, workerd, err, out)
+	}
+	exe := dir + "/node_modules/.bin/wrangler"
+	if out, err := d.run("exec", d.id, "test", "-x", exe); err != nil {
+		t.Fatalf("wrangler not found at %s: %v\n%s", exe, err, out)
+	}
+	return exe
+}
+
 // d1WranglerConfig returns the wrangler.json for one local D1 database.
 func d1WranglerConfig(db string) ([]byte, error) {
 	type d1Database struct {
@@ -205,7 +258,7 @@ func d1WranglerConfig(db string) ([]byte, error) {
 
 // restore streams sqlFile into one local D1 database through wrangler, copies
 // the SQLite file wrangler kept under --persist-to back, and returns it open.
-func (d *d1Docker) restore(t *testing.T, wrangler, db, sqlFile string) *sql.DB {
+func (d *d1Docker) restore(t *testing.T, wranglerExe, db, sqlFile string) *sql.DB {
 	t.Helper()
 	d.seq++
 	work := "/work/" + strconv.Itoa(d.seq)
@@ -227,7 +280,7 @@ func (d *d1Docker) restore(t *testing.T, wrangler, db, sqlFile string) *sql.DB {
 		t.Fatalf("copy %s: %v\n%s", filepath.Base(sqlFile), err, out)
 	}
 	out, err := d.run("exec", "-w", work, "-e", "WRANGLER_SEND_METRICS=false", d.id,
-		"corepack", "pnpm", "dlx", wrangler, "d1", "execute", "DB", "--local",
+		wranglerExe, "d1", "execute", "DB", "--local",
 		"--config", work+"/wrangler.json", "--persist-to", work+"/state",
 		"--file", work+"/"+filepath.Base(sqlFile))
 	if err != nil {
