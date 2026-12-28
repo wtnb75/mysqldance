@@ -83,6 +83,15 @@ const (
 	targetD1          = "d1"
 )
 
+// The values of --format: the file format of the output.
+const (
+	formatSQL   = "sql"
+	formatJSONL = "jsonl"
+)
+
+// validFormat tells whether format is a value of --format.
+func validFormat(format string) bool { return format == formatSQL || format == formatJSONL }
+
 // validTarget tells whether target is a value of --target.
 func validTarget(target string) bool {
 	return target == targetMySQL || target == targetSQLite || target == targetPostgres || target == targetCockroachDB || target == targetD1
@@ -365,25 +374,34 @@ rule of a column). They count only as the first argument.
                              indexes, data and the views that convert; d1
                              writes one <db>.d1.sql for Cloudflare D1; see the
                              README
+      --format FORMAT        sql (default) or jsonl: the format of the output.
+                             sql writes the SQL files of --target; jsonl writes
+                             <db>.00-schema.json and <db>.10-data.<table>.jsonl
+                             (JSON Lines; see the README). With jsonl, --target,
+                             --compress gzip, --archive tar, --summary, the
+                             masking flags, --rows-per-insert, --max-insert-bytes,
+                             --no-transaction and --replace-unmappable are usage
+                             errors; --rows-per-file and --git-commit work
       --no-transaction       with --target mysql, do not put START TRANSACTION
                              and COMMIT around the INSERT statements of a data
                              file. By default each file restores as one
                              transaction. An error with --target sqlite,
-                             postgres, cockroachdb or d1
+                             postgres, cockroachdb or d1, and with --format
+                             jsonl
       --definer MODE         strip (default) or keep. strip removes the DEFINER
                              clause of views, triggers, routines and events, so
                              they belong to the user who restores; keep writes
                              it as the server returned it, and the restore
                              fails (error 1449) unless that user exists. No
                              effect with --target sqlite, postgres, cockroachdb
-                             or d1
+                             or d1, or with --format jsonl
       --sql-security MODE    keep (default) or invoker. keep writes SQL SECURITY
                              of views and routines as the server returned it;
                              invoker makes them SQL SECURITY INVOKER, so they
                              run with the privileges of the caller, not of the
                              definer. It changes what a view shows and what a
                              routine may do. No effect with --target sqlite,
-                             postgres, cockroachdb or d1
+                             postgres, cockroachdb or d1, or with --format jsonl
       --pg-schema DB=SCHEMA  with --target postgres or cockroachdb, name the
                              schema a database becomes (default: the database's
                              own name). For a database whose name starts with
@@ -396,7 +414,8 @@ rule of a column). They count only as the first argument.
                              (cp932, sjis, ujis, gbk, big5 and others) as the "?"
                              the server returns, with a warning per column,
                              instead of stopping. No effect with --target mysql,
-                             which writes those bytes as hex literals
+                             which writes those bytes as hex literals. An error
+                             with --format jsonl
       --latin1-as SPEC=ENC   read a column declared latin1 whose bytes hold text
                              in ENC (utf8, cp932 or eucjp) as its bytes, decode
                              them, and write the UTF-8 text they are. SPEC is
@@ -426,8 +445,9 @@ rule of a column). They count only as the first argument.
                              row that would reach the limit, and the limit is
                              the smaller of N and D1's 100,000 bytes
       --rows-per-file N      split a table into files of N rows on average,
-                             named TABLE.0001.sql, ... (default 0 = no split;
-                             an error with --target d1)
+                             named TABLE.0001.sql, ... (TABLE.0001.jsonl with
+                             --format jsonl; default 0 = no split; an error
+                             with --target d1)
       --compress METHOD      none (default) or gzip: write every file as
                              FILE.sql.gz. Cannot be combined with --git-commit;
                              see the README
@@ -595,6 +615,7 @@ rule of a column). They count only as the first argument.
 		summaryOn                                              bool
 		summaryFormat                                          string
 		compress, archive                                      string
+		format                                                 string
 	)
 	fs.StringVar(&host, "h", "127.0.0.1", "")
 	fs.StringVar(&host, "host", "127.0.0.1", "")
@@ -614,6 +635,7 @@ rule of a column). They count only as the first argument.
 	fs.StringVar(&output, "o", "", "")
 	fs.StringVar(&output, "output", "", "")
 	fs.StringVar(&target, "target", targetMySQL, "")
+	fs.StringVar(&format, "format", formatSQL, "")
 	fs.BoolVar(&noTransaction, "no-transaction", false, "")
 	fs.StringVar(&definer, "definer", definerStrip, "")
 	fs.StringVar(&sqlSecurity, "sql-security", sqlSecurityKeep, "")
@@ -687,11 +709,18 @@ rule of a column). They count only as the first argument.
 	// An empty --git-path is not "unset": it is not an absolute path, and falling
 	// back to PATH would run a git the user did not mean.
 	gitPathGiven := false
+	// --target and the flags below cannot be combined with --format jsonl: even
+	// a value that changes nothing is refused when the flag was given.
+	targetGiven, rowsPerInsertGiven, maxInsertBytesGiven, maskContextGiven := false, false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		keepDailyGiven = keepDailyGiven || f.Name == "keep-daily"
 		keepWeeklyGiven = keepWeeklyGiven || f.Name == "keep-weekly"
 		summaryFormatGiven = summaryFormatGiven || f.Name == "summary-format"
 		gitPathGiven = gitPathGiven || f.Name == "git-path"
+		targetGiven = targetGiven || f.Name == "target"
+		rowsPerInsertGiven = rowsPerInsertGiven || f.Name == "rows-per-insert"
+		maxInsertBytesGiven = maxInsertBytesGiven || f.Name == "max-insert-bytes"
+		maskContextGiven = maskContextGiven || f.Name == "mask-context"
 	})
 	usage := func(format string, a ...any) (dump.Options, error) {
 		_, _ = fmt.Fprintf(stderr, "mysqldance: "+format+"\n", a...)
@@ -701,8 +730,12 @@ rule of a column). They count only as the first argument.
 	switch {
 	case output == "":
 		return usage("-o/--output is required")
+	case !validFormat(format):
+		return usage("--format must be %s or %s, not %q", formatSQL, formatJSONL, format)
 	case !validTarget(target):
 		return usage("%s", targetUsage(target))
+	case format == formatJSONL && targetGiven:
+		return usage("--target cannot be combined with --format %s", formatJSONL)
 	case definer != definerStrip && definer != definerKeep:
 		return usage("--definer must be %s or %s, not %q", definerStrip, definerKeep, definer)
 	case sqlSecurity != sqlSecurityKeep && sqlSecurity != sqlSecurityInvoker:
@@ -722,6 +755,26 @@ rule of a column). They count only as the first argument.
 		return usage("--archive tar cannot be combined with --compress gzip")
 	case archive == archiveTar && summaryOn:
 		return usage("--archive tar cannot be combined with --summary")
+	case format == formatJSONL && compress == compressGzip:
+		return usage("--format %s cannot be combined with --compress %s", formatJSONL, compressGzip)
+	case format == formatJSONL && archive == archiveTar:
+		return usage("--format %s cannot be combined with --archive %s", formatJSONL, archiveTar)
+	case format == formatJSONL && summaryOn:
+		return usage("--format %s cannot be combined with --summary", formatJSONL)
+	case format == formatJSONL && maskRules != "":
+		return usage("--format %s cannot be combined with --mask-rules", formatJSONL)
+	case format == formatJSONL && saltFile != "":
+		return usage("--format %s cannot be combined with --salt-file", formatJSONL)
+	case format == formatJSONL && maskContextGiven:
+		return usage("--format %s cannot be combined with --mask-context", formatJSONL)
+	case format == formatJSONL && rowsPerInsertGiven:
+		return usage("--format %s cannot be combined with --rows-per-insert", formatJSONL)
+	case format == formatJSONL && maxInsertBytesGiven:
+		return usage("--format %s cannot be combined with --max-insert-bytes", formatJSONL)
+	case format == formatJSONL && noTransaction:
+		return usage("--format %s cannot be combined with --no-transaction", formatJSONL)
+	case format == formatJSONL && replaceUnmappable:
+		return usage("--format %s cannot be combined with --replace-unmappable", formatJSONL)
 	case strictColumns && maskRules == "":
 		// Without rules every column would be undecided; asking for the check
 		// with nothing to check is a mistake, not a request to refuse the dump.
@@ -910,14 +963,16 @@ rule of a column). They count only as the first argument.
 	}
 	// dump builds the MySQL writer from Data; another writer takes the options
 	// itself, and dump refuses both.
-	switch target {
-	case targetSQLite:
+	switch {
+	case format == formatJSONL:
+		opt.Writer = writer.NewJSONL(data)
+	case target == targetSQLite:
 		opt.Writer = writer.NewSQLite(data).WithReplaceUnmappable(replaceUnmappable)
-	case targetD1:
+	case target == targetD1:
 		opt.Writer = writer.NewD1(data).WithReplaceUnmappable(replaceUnmappable)
-	case targetPostgres:
+	case target == targetPostgres:
 		opt.Writer = writer.NewPostgres(data).WithSchemaNames(schemaNames).WithReplaceUnmappable(replaceUnmappable)
-	case targetCockroachDB:
+	case target == targetCockroachDB:
 		opt.Writer = writer.NewCockroachDB(data).WithSchemaNames(schemaNames).WithReplaceUnmappable(replaceUnmappable)
 	default:
 		opt.Data = data
@@ -955,12 +1010,13 @@ rule of a column). They count only as the first argument.
 			}
 			opt.MaskSalt = &salt
 		}
-	} else if saltFile != "" || getenv(mask.SaltEnv) != "" {
+	} else if format != formatJSONL && (saltFile != "" || getenv(mask.SaltEnv) != "") {
 		// Without rules the salt is for the masking tags of column COMMENTs
 		// (B-194), which Run finds in the database. A salt that is only in the
 		// environment may be set for every run of a machine, so a bad one is not
 		// an error: it is as if there was none. A --salt-file is asked for, and
-		// Run refuses it when nothing uses it.
+		// Run refuses it when nothing uses it. JSON Lines refuses masking, and
+		// no tag can use the salt there, so the environment salt is ignored.
 		salt, err := mask.LoadSalt(saltFile, getenv)
 		switch {
 		case err == nil:

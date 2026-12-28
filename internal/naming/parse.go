@@ -15,6 +15,10 @@ const (
 	KindEvents      Kind = "events"
 	KindConstraints Kind = "constraints"
 	KindD1          Kind = "d1"
+	// KindSchemaJSON and KindDataJSONL are the files of --format jsonl (B-256):
+	// <db>.00-schema.json and <db>.10-data.<table>[.NNNN].jsonl.
+	KindSchemaJSON Kind = "schema-json"
+	KindDataJSONL  Kind = "data-jsonl"
 )
 
 // ParsedFile is a file name taken apart.
@@ -37,6 +41,7 @@ var fixedSuffixes = []struct {
 	kind   Kind
 }{
 	{schemaSuffix, KindSchema},
+	{jsonSchemaSuffix, KindSchemaJSON},
 	{routinesSuffix, KindRoutines},
 	{viewsSuffix, KindViews},
 	{triggersSuffix, KindTriggers},
@@ -69,10 +74,19 @@ func ParseFile(file string) (p ParsedFile, ok bool) {
 	}
 	// The infix and the extension must not overlap: "x.10-data.sql" has both,
 	// sharing the last '.', and no table part.
-	if len(rest) < len(dataInfix)+len(sqlExt) || !strings.HasPrefix(rest, dataInfix) || !strings.HasSuffix(rest, sqlExt) {
+	if p, ok := parseDataName(db, rest, sqlExt, KindData); ok {
+		return p, true
+	}
+	return parseDataName(db, rest, jsonlExt, KindDataJSONL)
+}
+
+// parseDataName reads the name of a data file with extension ext and kind:
+// the data infix, the escaped table part, an optional part number and ext.
+func parseDataName(db, rest, ext string, kind Kind) (ParsedFile, bool) {
+	if len(rest) < len(dataInfix)+len(ext) || !strings.HasPrefix(rest, dataInfix) || !strings.HasSuffix(rest, ext) {
 		return ParsedFile{}, false
 	}
-	body := rest[len(dataInfix) : len(rest)-len(sqlExt)]
+	body := rest[len(dataInfix) : len(rest)-len(ext)]
 	if body == "" {
 		return ParsedFile{}, false
 	}
@@ -80,7 +94,7 @@ func ParseFile(file string) (p ParsedFile, ok bool) {
 	if table == "" {
 		return ParsedFile{}, false
 	}
-	p = ParsedFile{DB: db, Kind: KindData, Table: table}
+	p := ParsedFile{DB: db, Kind: kind, Table: table}
 	if !split {
 		return p, true
 	}
