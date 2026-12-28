@@ -78,6 +78,32 @@ func TestParseArgsFormatJSONLAllowed(t *testing.T) {
 	}
 }
 
+// --format jsonl ignores MYSQLDANCE_SALT: masking is refused with JSON Lines,
+// and the environment salt must not turn a valid run into a masking error.
+func TestParseArgsFormatJSONLIgnoresEnvSalt(t *testing.T) {
+	env := func(k string) string {
+		if k == "MYSQLDANCE_SALT" {
+			return "0123456789abcdef"
+		}
+		return ""
+	}
+	got, err := parseArgs([]string{"--format", "jsonl", "-o", "out", "db1"}, env)
+	if err != nil {
+		t.Fatalf("parseArgs: %v", err)
+	}
+	if got.MaskSalt != nil || got.MaskSaltGiven {
+		t.Errorf("MaskSalt = %v, given = %v; want none with --format jsonl", got.MaskSalt, got.MaskSaltGiven)
+	}
+	// The SQL format still takes the environment salt for the column tags.
+	got, err = parseArgs([]string{"-o", "out", "db1"}, env)
+	if err != nil {
+		t.Fatalf("parseArgs without --format: %v", err)
+	}
+	if got.MaskSalt == nil {
+		t.Error("MaskSalt = nil without --format, want the environment salt")
+	}
+}
+
 func TestUsageShowsFormat(t *testing.T) {
 	var out, errOut bytes.Buffer
 	run([]string{"--help"}, noEnv, &out, &errOut)

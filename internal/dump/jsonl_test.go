@@ -245,6 +245,69 @@ func TestJSONLOutputFilesAndValues(t *testing.T) {
 	}
 }
 
+// --latin1-as with --format jsonl decodes the named columns to UTF-8 in the
+// data files and declares them utf8mb4 in schema.json; the column not named
+// keeps its latin1 charset.
+func TestJSONLLatin1AsDecodesValuesAndSchema(t *testing.T) {
+	e := newEnv(t)
+	db := e.latin1EncodingsFixture(t)
+	dir := t.TempDir()
+	if err := Run(context.Background(), Options{
+		Source: e.cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&bytes.Buffer{}),
+		Writer:   writer.NewJSONL(datafile.Options{}),
+		Latin1As: []string{db + ".t.cp=cp932", db + ".t.eu=eucjp"},
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	files := readFiles(t, dir)
+	plan := naming.NewPlanWith(db, []string{"t"}, naming.PlanOptions{JSONL: true})
+
+	var doc struct {
+		Tables []struct {
+			Columns []struct {
+				Name    string `json:"name"`
+				Charset string `json:"charset"`
+			} `json:"columns"`
+		} `json:"tables"`
+	}
+	if err := json.Unmarshal([]byte(files[plan.SchemaFile()]), &doc); err != nil {
+		t.Fatalf("schema.json: %v\n%s", err, files[plan.SchemaFile()])
+	}
+	if len(doc.Tables) != 1 {
+		t.Fatalf("schema.json tables = %+v, want 1 table", doc.Tables)
+	}
+	var charsets []string
+	for _, c := range doc.Tables[0].Columns {
+		charsets = append(charsets, c.Name+","+c.Charset)
+	}
+	if want := []string{"id,", "cp,utf8mb4", "eu,utf8mb4", "plain,latin1"}; !reflect.DeepEqual(charsets, want) {
+		t.Errorf("schema.json charsets = %q, want %q", charsets, want)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(files[plan.DataFile("t")], "\n"), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("got %d data lines, want 5:\n%s", len(lines), files[plan.DataFile("t")])
+	}
+	want := []struct {
+		cp, eu any
+	}{
+		{"日本語のテキスト", "日本語のテキスト"},
+		{"①②③㈱㌔", "ﾃｽﾄ"},
+		{"髙﨑", nil},
+		{"～", nil},
+		{nil, nil},
+	}
+	for i, line := range lines {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatalf("line %d is not JSON: %v\n%s", i+1, err, line)
+		}
+		if row["cp"] != want[i].cp || row["eu"] != want[i].eu {
+			t.Errorf("row %d cp, eu = %#v, %#v; want %#v, %#v", i+1, row["cp"], row["eu"], want[i].cp, want[i].eu)
+		}
+	}
+}
+
 // --rows-per-file splits the jsonl files and numbers them like the SQL files,
 // and --jobs does not change the output.
 func TestJSONLRowsPerFileAndJobs(t *testing.T) {

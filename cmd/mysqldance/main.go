@@ -1010,12 +1010,13 @@ rule of a column). They count only as the first argument.
 			}
 			opt.MaskSalt = &salt
 		}
-	} else if saltFile != "" || getenv(mask.SaltEnv) != "" {
+	} else if format != formatJSONL && (saltFile != "" || getenv(mask.SaltEnv) != "") {
 		// Without rules the salt is for the masking tags of column COMMENTs
 		// (B-194), which Run finds in the database. A salt that is only in the
 		// environment may be set for every run of a machine, so a bad one is not
 		// an error: it is as if there was none. A --salt-file is asked for, and
-		// Run refuses it when nothing uses it.
+		// Run refuses it when nothing uses it. JSON Lines refuses masking, and
+		// no tag can use the salt there, so the environment salt is ignored.
 		salt, err := mask.LoadSalt(saltFile, getenv)
 		switch {
 		case err == nil:
