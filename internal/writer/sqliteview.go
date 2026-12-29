@@ -227,11 +227,11 @@ func convertView(d *viewDialect, env *pgViewEnv, defs map[string]source.TableDef
 	// After convert, so that its reasons come first.
 	var mayRefuse []string
 	if d.postgresql {
-		if reason, mayRefuse = checkPGMixed(toks, c.resolved); reason != "" {
+		if reason, mayRefuse = checkPGMixed(toks, c.resolved, env); reason != "" {
 			return "", nil, reason
 		}
 		if d.cockroach {
-			reason, more := checkCockroachDBInList(toks, c.resolved)
+			reason, more := checkCockroachDBInList(toks, c.resolved, env)
 			if reason != "" {
 				return "", nil, reason
 			}

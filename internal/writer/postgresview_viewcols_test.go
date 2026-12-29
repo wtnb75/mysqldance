@@ -104,24 +104,22 @@ func TestPostgresViewThroughTwoViews(t *testing.T) {
 	}
 }
 
-// A boolean column is refused next to IN, BETWEEN, COALESCE, IFNULL and NULLIF
-// whatever the other operands are, through a view as in a table. PostgreSQL
-// would accept most of these (design section 21.6).
-func TestPostgresViewBooleanRefusedWithBooleans(t *testing.T) {
+// A boolean column is output next to IN, BETWEEN, COALESCE, IFNULL and NULLIF
+// when every other operand is boolean, through a view as in a table (B-289).
+func TestPostgresViewBooleanWithBooleans(t *testing.T) {
 	const base = "select `t`.`flag` AS `active` from `t`"
-	const list = "is used with IN or BETWEEN, whose other operands are not checked for their type"
-	for _, tt := range []struct{ name, body, want string }{
-		{"IN", "select (`z`.`active` in (true,false)) AS `v` from `z`", list},
-		{"NOT IN a subquery", "select (`z`.`active` not in (select `t`.`ok` from `t`)) AS `v` from `z`", list},
-		{"BETWEEN", "select (`z`.`active` between false and true) AS `v` from `z`", list},
-		{"COALESCE", "select coalesce(`z`.`active`,false) AS `v` from `z`", "is used as an argument of COALESCE()"},
-		{"IFNULL", "select ifnull(`z`.`active`,false) AS `v` from `z`", "is used as an argument of COALESCE()"},
-		{"NULLIF", "select nullif(`z`.`active`,false) AS `v` from `z`", "is used as an argument of NULLIF()"},
+	for _, tt := range []struct{ name, body string }{
+		{"IN", "select (`z`.`active` in (true,false)) AS `v` from `z`"},
+		{"NOT IN a subquery", "select (`z`.`active` not in (select `t`.`ok` from `t`)) AS `v` from `z`"},
+		{"BETWEEN", "select (`z`.`active` between false and true) AS `v` from `z`"},
+		{"COALESCE", "select coalesce(`z`.`active`,false) AS `v` from `z`"},
+		{"IFNULL", "select ifnull(`z`.`active`,false) AS `v` from `z`"},
+		{"NULLIF", "select nullif(`z`.`active`,false) AS `v` from `z`"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			out, warnings := writePGViews([][2]string{{"a", tt.body}, {"z", base}}, map[string][]string{"a": {"z"}})
-			if strings.Contains(out, `CREATE VIEW "a" AS`) || !strings.Contains(warnings, tt.want) {
-				t.Errorf("want a refusal with %q\nout: %s\nwarnings: %s", tt.want, out, warnings)
+			if !strings.Contains(out, `CREATE VIEW "a" AS`) || strings.Contains(warnings, "may refuse") {
+				t.Errorf("want output without a caution\nout: %s\nwarnings: %s", out, warnings)
 			}
 		})
 	}
