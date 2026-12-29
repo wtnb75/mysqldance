@@ -39,20 +39,98 @@ func (e *env) dumpJSONLWith(t *testing.T, dir string, opt Options, dbs ...string
 	return log.String()
 }
 
-// The JSON Lines writer refuses --summary until B-301, before anything is read.
-func TestJSONLRunRefusesUnsupportedOptions(t *testing.T) {
-	sum := func(Summary) {}
-	opt := Options{
-		Source: source.Config{Host: "127.0.0.1", Port: 1, User: "nobody"},
-		DBs:    []string{"d"}, OutDir: t.TempDir(), Summary: sum,
-		Writer: writer.NewJSONL(datafile.Options{}),
+// --summary works with the JSON Lines writer and with --compress gzip, its
+// table counts are those of the SQL output for the same change, and --summary
+// does not change the output files (B-301).
+func TestJSONLRunSummary(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY)",
+		"INSERT INTO a VALUES (1),(2),(3)", "INSERT INTO b VALUES (1)",
+	)
+	run := func(dir string, gzip, summary bool) Summary {
+		t.Helper()
+		opt := Options{Source: e.cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&strings.Builder{}), Gzip: gzip}
+		var got Summary
+		if summary {
+			opt.Summary = func(s Summary) { got = s }
+		}
+		if err := Run(context.Background(), opt); err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
-	err := Run(context.Background(), opt)
-	if err == nil {
-		t.Fatal("Run accepted Summary")
+	jsonl := func(dir string, gzip, summary bool) Summary {
+		t.Helper()
+		opt := Options{Gzip: gzip}
+		var got Summary
+		if summary {
+			opt.Summary = func(s Summary) { got = s }
+		}
+		e.dumpJSONLWith(t, dir, opt, db)
+		return got
 	}
-	if !strings.Contains(err.Error(), "JSON Lines") {
-		t.Errorf("err = %v, want it to name the JSON Lines writer", err)
+	plainDir := filepath.Join(t.TempDir(), "plain")
+	plainNoSummary := filepath.Join(t.TempDir(), "plain-nosummary")
+	gzDir := filepath.Join(t.TempDir(), "gz")
+	gzNoSummary := filepath.Join(t.TempDir(), "gz-nosummary")
+	sqlDir := filepath.Join(t.TempDir(), "sql")
+	for _, d := range []struct {
+		dir  string
+		gzip bool
+	}{{plainDir, false}, {plainNoSummary, false}, {gzDir, true}, {gzNoSummary, true}} {
+		jsonl(d.dir, d.gzip, true)
+	}
+	run(sqlDir, false, true)
+
+	e.exec(t, "INSERT INTO a VALUES (4)", "DELETE FROM b")
+	plainSum := jsonl(plainDir, false, true)
+	gzSum := jsonl(gzDir, true, true)
+	jsonl(plainNoSummary, false, false)
+	jsonl(gzNoSummary, true, false)
+	sqlSum := run(sqlDir, false, true)
+
+	if !reflect.DeepEqual(plainSum, gzSum) {
+		t.Errorf("gzip summary differs from uncompressed:\ngzip  %+v\nplain %+v", gzSum, plainSum)
+	}
+	if plain, noSummary := readFiles(t, plainDir), readFiles(t, plainNoSummary); !reflect.DeepEqual(plain, noSummary) {
+		t.Error("the files of a plain JSON Lines run differ with and without --summary")
+	}
+	if gz, noSummary := readFiles(t, gzDir), readFiles(t, gzNoSummary); !reflect.DeepEqual(gz, noSummary) {
+		t.Error("the files of a gzip JSON Lines run differ with and without --summary")
+	}
+
+	units := map[string]UnitSummary{}
+	for _, u := range plainSum.Units {
+		units[string(u.Kind)+"/"+u.Table] = u
+	}
+	if u := units[string(naming.KindSchemaJSON)+"/"]; u.Status != StatusUnchanged {
+		t.Errorf("schema.json unit = %+v, want unchanged", u)
+	}
+	want := map[string][3]any{
+		"a": {StatusChanged, int64(1), int64(0)},
+		"b": {StatusChanged, int64(0), int64(1)},
+	}
+	sqlCounts := map[string][3]any{}
+	for _, u := range sqlSum.Units {
+		if u.Kind == naming.KindData {
+			sqlCounts[u.Table] = [3]any{u.Status, u.Added, u.Removed}
+		}
+	}
+	for table, w := range want {
+		u, ok := units[string(naming.KindDataJSONL)+"/"+table]
+		if !ok {
+			t.Errorf("no data-jsonl unit for table %s: %+v", table, plainSum.Units)
+			continue
+		}
+		if got := [3]any{u.Status, u.Added, u.Removed}; got != w {
+			t.Errorf("table %s: JSON Lines = %v, want %v", table, got, w)
+		}
+		if got := sqlCounts[table]; got != w {
+			t.Errorf("table %s: SQL = %v, JSON Lines = %v; want the same counts", table, got, w)
+		}
 	}
 }
 
