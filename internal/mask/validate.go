@@ -3,6 +3,7 @@ package mask
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -213,7 +214,15 @@ func (r *Rules) Validate(cat Catalog, reg *Registry) error {
 // transform on a column of a key that it cannot be used on, a transform that
 // needs a salt when salt is nil, and what the transform itself finds wrong
 // with its arguments or its column.
-func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
+//
+// The optional logger (at most one; nil or none drops the warnings) receives a
+// warning when a filter expression of a scan_replace rule fails to evaluate.
+// The warning is logged once per rule id and filter kind in one Resolve.
+func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt, logs ...*slog.Logger) (*Plan, error) {
+	var log *slog.Logger
+	if len(logs) > 0 && logs[0] != nil {
+		log = scanWarnOnce(logs[0])
+	}
 	var errs []error
 	plan := &Plan{tables: map[string][]plannedRule{}, checked: map[string]*checkedTable{}}
 	seen := map[string]string{} // normalized key -> spec of the first rule
@@ -346,7 +355,7 @@ func (r *Rules) Resolve(cat Catalog, reg *Registry, salt *Salt) (*Plan, error) {
 		}
 		cols := tableColumns(tbl)
 		c := columnOf(cols, col.Name)
-		fn, err := buildRule(e, t, c, cols, salt, ruleSite{db: dbName, table: tbl.Name, dir: r.Dir, scans: scans})
+		fn, err := buildRule(e, t, c, cols, salt, ruleSite{db: dbName, table: tbl.Name, dir: r.Dir, scans: scans, log: log})
 		if err != nil {
 			bad("%v", err)
 			continue
@@ -728,6 +737,7 @@ func buildRule(e Entry, t Transform, col Column, cols []Column, salt *Salt, wher
 		Table:    where.table,
 		Dir:      where.dir,
 		scans:    where.scans,
+		log:      where.log,
 	})
 }
 
@@ -740,6 +750,7 @@ func siteOf(db, table, column string) string { return db + "." + table + "." + c
 type ruleSite struct {
 	db, table, dir string
 	scans          *scanConfigs
+	log            *slog.Logger
 }
 
 // tableColumns returns the columns of a table that are in a row (the generated

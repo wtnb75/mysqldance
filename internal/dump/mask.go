@@ -50,7 +50,7 @@ func reportMaskUsage(log *slog.Logger, plan *mask.Plan, strict bool) error {
 // database to dump (Snapshot.MaskCatalog), and returns the plan that transforms
 // the rows.
 func resolveMask(opt Options, cat mask.Catalog) (*mask.Plan, error) {
-	plan, err := opt.Mask.Resolve(cat, mask.DefaultRegistry(), opt.MaskSalt)
+	plan, err := opt.Mask.Resolve(cat, mask.DefaultRegistry(), opt.MaskSalt, opt.Log)
 	if err != nil {
 		return nil, fmt.Errorf("mask rules: %w", err)
 	}

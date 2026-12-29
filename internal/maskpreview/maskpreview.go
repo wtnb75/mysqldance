@@ -165,6 +165,20 @@ type Options struct {
 	Log  *slog.Logger
 }
 
+// snapshot is what Execute needs from a server; *source.Snapshot implements it.
+type snapshot interface {
+	Use(ctx context.Context, db string) error
+	Tables(ctx context.Context) ([]source.TableInfo, []source.Warning, error)
+	EachRow(ctx context.Context, t source.TableInfo, fn func(row []sqlvalue.Value) error) error
+	MaskCatalog(ctx context.Context, dbs []string) (mask.Catalog, error)
+	Close() error
+}
+
+// openSnapshot opens the snapshot of Execute; a test replaces it.
+var openSnapshot = func(ctx context.Context, cfg source.Config, dbs ...string) (snapshot, error) {
+	return source.Open(ctx, cfg, dbs...)
+}
+
 // Execute reads the tables in one snapshot, as a dump would, and returns what
 // Preview returns. The rules are checked against the catalog of the databases of
 // the tables and of the rules, as a dump checks them.
@@ -194,7 +208,7 @@ func Execute(ctx context.Context, opt Options) (_ []TablePreview, err error) {
 	dbs = append(dbs, more...)
 	cfg := opt.Source
 	cfg.Log = opt.Log
-	snap, err := source.Open(ctx, cfg, dbs...)
+	snap, err := openSnapshot(ctx, cfg, dbs...)
 	if err != nil {
 		return nil, err
 	}
@@ -203,15 +217,15 @@ func Execute(ctx context.Context, opt Options) (_ []TablePreview, err error) {
 	if err != nil {
 		return nil, err
 	}
-	plan, err := opt.Rules.Resolve(cat, mask.DefaultRegistry(), opt.Salt)
+	plan, err := opt.Rules.Resolve(cat, mask.DefaultRegistry(), opt.Salt, opt.Log)
 	if err != nil {
 		return nil, fmt.Errorf("mask rules: %w", err)
 	}
 	return Preview(ctx, snapshotReader{snap}, plan, opt.Tables, opt.Rows)
 }
 
-// snapshotReader adapts a Snapshot to Reader.
-type snapshotReader struct{ snap *source.Snapshot }
+// snapshotReader adapts a snapshot to Reader.
+type snapshotReader struct{ snap snapshot }
 
 func (r snapshotReader) Use(ctx context.Context, db string) error { return r.snap.Use(ctx, db) }
 
