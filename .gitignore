@@ -12,6 +12,11 @@
 # Default betterleaks.toml downloaded by `task fetch:betterleaks-config`.
 /internal/scan/betterleaks/betterleaks.toml
 /internal/scan/betterleaks/betterleaks.toml.tmp
+# Rule test inputs extracted by `task fetch:betterleaks-rules`.
+/internal/scan/betterleaks/tests.json
+/internal/scan/betterleaks/tests.json.tmp
+/internal/scan/betterleaks/tests.json.version
+/internal/scan/betterleaks/tests.json.version.tmp
 # Scratch notes and reports of agent sessions.
 .superpowers/
 # Run state of the deskil flow engine (.claude/scripts/flow.py).

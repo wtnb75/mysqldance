@@ -11,6 +11,7 @@
 package scan
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -45,6 +46,16 @@ type Config struct {
 	// log receives a warning when a filter expression fails to evaluate. A
 	// finding whose filter fails is kept.
 	log *slog.Logger
+	// byID and pos index the final rules: byID resolves a component reference,
+	// pos gives a rule's place in c.rules for the order of the results.
+	byID map[string]*rule
+	pos  map[*rule]int
+	// hasSpecificity, hasComponents and needsLoc skip the betterleaks
+	// overlap work for configs that cannot use it (most are user/built-in
+	// rules with no betterleaks rule).
+	hasSpecificity bool
+	hasComponents  bool
+	needsLoc       bool
 }
 
 type rule struct {
@@ -58,6 +69,21 @@ type rule struct {
 	shape       ruleShape
 	allow       []*allowlist
 	filter      *filterExpr
+
+	// Betterleaks default-set keys (unsupported in a file of the user):
+	// betterleaks marks a rule of the imported default set, where valueGroup
+	// has betterleaks' meaning and newlines around a match are trimmed.
+	betterleaks bool
+	valueGroup  int // 0: first non-empty group, else whole match
+	skipReport  bool
+	specificity int
+	components  []ruleComponent
+}
+
+type ruleComponent struct {
+	id       string
+	optional bool
+	window   componentWindow
 }
 
 type allowlist struct {
@@ -102,7 +128,7 @@ type extendDoc struct {
 }
 
 // componentDoc is one entry of a rule's components list of the betterleaks
-// default set. It is read and dropped (B-298 implements components).
+// default set.
 type componentDoc struct {
 	ID       string `toml:"id"`
 	Optional bool   `toml:"optional"`
@@ -203,10 +229,10 @@ type parseOpts struct {
 	// noExtend is set for a rule set of this package, which cannot extend
 	// anything.
 	noExtend bool
-	// betterleaks is set for the betterleaks default set: its validate,
-	// analyze, revoke, components, specificity, skipReport, valueGroup and
-	// confidence keys are read and dropped, its prefilter is ignored, and
-	// tokenRatio is bound in its filter expressions.
+	// betterleaks is set for the betterleaks default set: its components,
+	// specificity, skipReport and valueGroup keys are applied, its validate,
+	// analyze, revoke and confidence keys are read and dropped, its prefilter
+	// is ignored, and tokenRatio is bound in its filter expressions.
 	betterleaks bool
 }
 
@@ -273,10 +299,39 @@ func parseWith(data []byte, opts parseOpts) (*Config, error) {
 	if len(c.rules) == 0 && !p.defaultFailed {
 		p.errorf("the config has no rules")
 	}
+	c.buildIndex()
+	if opts.betterleaks {
+		for _, r := range c.rules {
+			for _, comp := range r.components {
+				if _, ok := c.byID[comp.id]; !ok {
+					p.errorf("%s: component %q: no rule has that id", r.id, comp.id)
+				}
+			}
+		}
+	}
 	if err := errors.Join(p.errs...); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+func (c *Config) buildIndex() {
+	c.byID = make(map[string]*rule, len(c.rules))
+	c.pos = make(map[*rule]int, len(c.rules))
+	c.hasSpecificity, c.hasComponents, c.needsLoc = false, false, false
+	for i, r := range c.rules {
+		c.byID[r.id] = r
+		c.pos[r] = i
+		if r.specificity != 0 {
+			c.hasSpecificity = true
+		}
+		if len(r.components) > 0 {
+			c.hasComponents = true
+		}
+		if r.betterleaks || r.specificity != 0 || len(r.components) > 0 {
+			c.needsLoc = true
+		}
+	}
 }
 
 type parser struct {
@@ -299,7 +354,7 @@ func (p *parser) compile(expr, what string) *regexp.Regexp {
 }
 
 func (p *parser) rule(rd ruleDoc, label string, betterleaks bool) *rule {
-	r := &rule{id: rd.ID, entropy: rd.Entropy, secretGroup: rd.SecretGroup}
+	r := &rule{id: rd.ID, entropy: rd.Entropy, secretGroup: rd.SecretGroup, betterleaks: betterleaks}
 	if rd.Regex != "" {
 		r.regex = p.compile(rd.Regex, label+": regex")
 		if r.regex != nil {
@@ -332,9 +387,55 @@ func (p *parser) rule(rd ruleDoc, label string, betterleaks bool) *rule {
 			r.filter = f
 		}
 	}
+	if betterleaks {
+		if rd.ValueGroup != nil {
+			vg := *rd.ValueGroup
+			switch {
+			case vg < 0:
+				p.errorf("%s: valueGroup %d must not be negative", label, vg)
+			case r.regex == nil && vg != 0:
+				p.errorf("%s: valueGroup needs a regex", label)
+			case vg > groups:
+				p.errorf("%s: valueGroup %d is out of range (the regex has %d capture groups)", label, vg, groups)
+			default:
+				r.valueGroup = vg
+			}
+		}
+		if rd.SkipReport != nil {
+			r.skipReport = *rd.SkipReport
+		}
+		if rd.Specificity != nil {
+			r.specificity = *rd.Specificity
+		}
+		if rd.Components != nil {
+			seen := map[string]bool{}
+			for i, cd := range *rd.Components {
+				clabel := fmt.Sprintf("%s: component #%d", label, i+1)
+				if cd.ID == "" {
+					p.errorf("%s: id is required", clabel)
+					continue
+				}
+				clabel = fmt.Sprintf("%s component %q", label, cd.ID)
+				if cd.ID == rd.ID {
+					p.errorf("%s: a rule cannot reference itself as a component", clabel)
+				}
+				if seen[cd.ID] {
+					p.errorf("%s: duplicate component", clabel)
+					continue
+				}
+				seen[cd.ID] = true
+				w, err := parseComponentWindow(cd.Within)
+				if err != nil {
+					p.errorf("%s: %v", clabel, err)
+					continue
+				}
+				r.components = append(r.components, ruleComponent{id: cd.ID, optional: cd.Optional, window: w})
+			}
+		}
+	}
 	if !betterleaks {
-		// Keys that only the betterleaks default set reads and drops are
-		// unsupported in a file of the user.
+		// Keys that only the betterleaks default set reads are unsupported in a
+		// file of the user.
 		if rd.Confidence != nil {
 			p.errorf("%s: unsupported key %q", label, "confidence")
 		}
@@ -460,119 +561,440 @@ func (c *Config) ScanColumn(path, value string) []Match { return c.scan(path, va
 // ScanValue: see ScanColumn.
 func (c *Config) ScanValue(path, value string) []Match { return c.scan(path, value, true, false) }
 
+type rawMatch struct {
+	fullStart, fullEnd int
+	start, end         int
+	secret             string
+	matchText          string
+}
+
+// finding is one candidate match inside a scan. fullStart/fullEnd are the
+// regex match (the location betterleaks uses for overlap and component
+// distance); start/end are the secret span after secretGroup/valueGroup and
+// matchText is the full match text seen by filters.
+type finding struct {
+	rule       *rule
+	ruleIndex  int
+	fullStart  int
+	fullEnd    int
+	start      int
+	end        int
+	secret     string
+	matchText  string
+	loc        matchLoc
+	components []*finding
+}
+
+type scanCtx struct {
+	c        *Config
+	path     string
+	value    string
+	lower    string
+	lowerSet bool
+	lines    []int
+	comp     map[*rule][]*finding
+}
+
+func (s *scanCtx) lowerValue() string {
+	if !s.lowerSet {
+		s.lower = strings.ToLower(s.value)
+		s.lowerSet = true
+	}
+	return s.lower
+}
+
+func (s *scanCtx) lineOffsets() []int {
+	if s.lines == nil {
+		s.lines = appendLineOffsets(s.value)
+	}
+	return s.lines
+}
+
 func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 	if value == "" {
 		return nil
 	}
-	var lower string
-	var out []Match
-	for _, r := range c.rules {
+	s := &scanCtx{c: c, path: path, value: value}
+	order := make([]int, 0, len(c.rules))
+	for i, r := range c.rules {
+		if r.skipReport {
+			continue
+		}
 		if (r.regex == nil && !pathRules) || (r.regex != nil && !regexRules) {
 			continue
 		}
-		// The path is short and the cheapest test, so it goes before the
-		// keywords, which lower-case the whole value.
-		if r.path != nil && !r.path.MatchString(path) {
-			continue
-		}
-		if len(r.keywords) > 0 {
-			if lower == "" {
-				lower = strings.ToLower(value)
+		order = append(order, i)
+	}
+	if c.needsLoc {
+		// betterleaks scans rules from the highest specificity down, keeping
+		// the file order for equal specificity.
+		slices.SortStableFunc(order, func(a, b int) int {
+			return cmp.Compare(c.rules[b].specificity, c.rules[a].specificity)
+		})
+	}
+	var accepted []*finding
+	for _, ri := range order {
+		r := c.rules[ri]
+		raws := s.detectRaw(r)
+		var ruleAccepted []*finding
+		for _, rm := range raws {
+			f := s.newFinding(r, ri, rm)
+			if c.hasSpecificity || c.hasComponents {
+				if s.suppressedByHigher(f, accepted) {
+					continue
+				}
 			}
-			if !slices.ContainsFunc(r.keywords, func(k string) bool { return strings.Contains(lower, k) }) {
+			if s.filteredAndAllowed(f) {
 				continue
 			}
+			ruleAccepted = append(ruleAccepted, f)
 		}
-		if r.regex == nil {
-			// A rule with only a path flags the whole column.
-			if c.filtered(r, value, value, 0, len(value)) {
+		if len(r.components) > 0 {
+			ruleAccepted = s.processComponents(r, ruleAccepted)
+		}
+		accepted = append(accepted, ruleAccepted...)
+	}
+	var kept []*finding
+	if c.hasComponents || c.hasSpecificity {
+		used := map[componentIdentity]bool{}
+		for _, f := range accepted {
+			for _, comp := range f.components {
+				used[componentKey(comp)] = true
+			}
+		}
+		for _, f := range accepted {
+			if used[componentKey(f)] {
 				continue
 			}
-			if !c.allowed(r, path, value, value, func() string { return value }) {
-				out = append(out, Match{RuleID: r.id, Start: 0, Length: len(value)})
+			if s.suppressedByOwner(f, accepted) {
+				continue
 			}
-			continue
+			kept = append(kept, f)
 		}
-		// handle judges one match and returns the end of what it used: the
-		// place where a search for the next match of a rule with a secret
-		// group goes on.
-		handle := func(loc []int) int {
-			start, end := loc[0], loc[1]
-			resume := loc[1]
-			// The secret is the chosen group, else the first non-empty group.
-			// A group that is absent or empty never hides a finding: the
-			// whole match is reported instead.
-			if g := r.secretGroup; g > 0 {
-				if loc[2*g] >= 0 && loc[2*g+1] > loc[2*g] {
-					start, end = loc[2*g], loc[2*g+1]
-					resume = end
-				}
-			} else {
-				for i := 2; i+1 < len(loc); i += 2 {
-					if loc[i] >= 0 && loc[i+1] > loc[i] {
-						start, end = loc[i], loc[i+1]
-						break
-					}
-				}
-			}
-			if end <= start {
-				return resume
-			}
-			secret := value[start:end]
-			if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
-				return resume
-			}
-			if r.validate != nil && !r.validate(secret) {
-				// The regex takes the longest run, which may reach into digits
-				// that follow a separator. Take the longest start of it that
-				// passes instead, and go on from there.
-				e := shorten(value, start, end, r.shape.minDigits, r.validate)
-				if e < 0 {
-					return resume
-				}
-				if r.secretGroup > 0 {
-					resume = e
-				}
-				end = e
-				secret = value[start:end]
-				loc = []int{loc[0], min(loc[1], end)}
-				// The entropy was read on the longer text; the shorter secret has
-				// to pass it too.
-				if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
-					return resume
-				}
-			}
-			if c.filtered(r, value, secret, loc[0], loc[1]) {
-				return resume
-			}
-			if c.allowed(r, path, secret, value[loc[0]:loc[1]], func() string { return matchLines(value, loc[0], loc[1]) }) {
-				return resume
-			}
-			out = append(out, Match{RuleID: r.id, Start: start, Length: end - start})
-			return resume
-		}
-		if r.secretGroup == 0 {
-			for _, loc := range r.regex.FindAllStringSubmatchIndex(value, -1) {
-				handle(loc)
-			}
-			continue
-		}
-		// A rule with a secret group goes on from the end of the secret, not of
-		// the match, so that the character that bounds it on the right can
-		// bound the next value on the left.
-		for from := 0; from <= len(value); {
-			loc := r.find(value, from)
-			if loc == nil {
-				break
-			}
-			next := handle(loc)
-			if next <= from {
-				next = from + nextRune(value[from:])
-			}
-			from = next
-		}
+	} else {
+		kept = accepted
+	}
+	// The results stay in the order of the rules in the file, and within a
+	// rule in the order of position.
+	slices.SortStableFunc(kept, func(a, b *finding) int {
+		return cmp.Compare(a.ruleIndex, b.ruleIndex)
+	})
+	out := make([]Match, len(kept))
+	for i, f := range kept {
+		out[i] = Match{RuleID: f.rule.id, Start: f.start, Length: f.end - f.start}
 	}
 	return out
+}
+
+func (s *scanCtx) detectRaw(r *rule) []rawMatch {
+	// The path is short and the cheapest test, so it goes before the
+	// keywords, which lower-case the whole value.
+	if r.path != nil && !r.path.MatchString(s.path) {
+		return nil
+	}
+	if len(r.keywords) > 0 {
+		lower := s.lowerValue()
+		if !slices.ContainsFunc(r.keywords, func(k string) bool { return strings.Contains(lower, k) }) {
+			return nil
+		}
+	}
+	if r.regex == nil {
+		// A rule with only a path flags the whole column.
+		return []rawMatch{{fullEnd: len(s.value), end: len(s.value), secret: s.value, matchText: s.value}}
+	}
+	var out []rawMatch
+	add := func(loc []int) {
+		rm, _, ok := s.rawForMatch(r, loc)
+		if ok {
+			out = append(out, rm)
+		}
+	}
+	if r.secretGroup == 0 {
+		for _, loc := range r.regex.FindAllStringSubmatchIndex(s.value, -1) {
+			add(loc)
+		}
+		return out
+	}
+	// A rule with a secret group goes on from the end of the secret, not of
+	// the match, so that the character that bounds it on the right can bound
+	// the next value on the left.
+	for from := 0; from <= len(s.value); {
+		loc := r.find(s.value, from)
+		if loc == nil {
+			break
+		}
+		rm, next, ok := s.rawForMatch(r, loc)
+		if ok {
+			out = append(out, rm)
+		}
+		if next <= from {
+			next = from + nextRune(s.value[from:])
+		}
+		from = next
+	}
+	return out
+}
+
+func (s *scanCtx) rawForMatch(r *rule, loc []int) (rawMatch, int, bool) {
+	value := s.value
+	if r.betterleaks {
+		resume := loc[1]
+		fullRaw := value[loc[0]:loc[1]]
+		trimmed := strings.TrimLeft(fullRaw, "\n")
+		secretFull := strings.TrimRight(trimmed, "\n")
+		trimmedStart := loc[0] + len(fullRaw) - len(trimmed)
+		start, end := trimmedStart, trimmedStart+len(secretFull)
+		if r.valueGroup > 0 {
+			g := r.valueGroup
+			if loc[2*g] < 0 {
+				start, end = 0, 0
+			} else {
+				start, end = loc[2*g], loc[2*g+1]
+			}
+		} else {
+			for i := 2; i+1 < len(loc); i += 2 {
+				if loc[i+1] > loc[i] {
+					start, end = loc[i], loc[i+1]
+					break
+				}
+			}
+		}
+		secret := value[start:end]
+		if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
+			return rawMatch{}, resume, false
+		}
+		return rawMatch{
+			fullStart: loc[0], fullEnd: loc[1],
+			start: start, end: end,
+			secret: secret, matchText: secretFull,
+		}, resume, true
+	}
+	// A group that is absent or empty never hides a finding: the whole match
+	// is reported instead.
+	start, end := loc[0], loc[1]
+	resume := loc[1]
+	if g := r.secretGroup; g > 0 {
+		if loc[2*g] >= 0 && loc[2*g+1] > loc[2*g] {
+			start, end = loc[2*g], loc[2*g+1]
+			resume = end
+		}
+	} else {
+		for i := 2; i+1 < len(loc); i += 2 {
+			if loc[i] >= 0 && loc[i+1] > loc[i] {
+				start, end = loc[i], loc[i+1]
+				break
+			}
+		}
+	}
+	if end <= start {
+		return rawMatch{}, resume, false
+	}
+	secret := value[start:end]
+	if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
+		return rawMatch{}, resume, false
+	}
+	if r.validate != nil && !r.validate(secret) {
+		// The regex takes the longest run, which may reach into digits that
+		// follow a separator for a user rule. Take the longest start of it
+		// that passes instead, and go on from there.
+		e := shorten(value, start, end, r.shape.minDigits, r.validate)
+		if e < 0 {
+			return rawMatch{}, resume, false
+		}
+		if r.secretGroup > 0 {
+			resume = e
+		}
+		end = e
+		secret = value[start:end]
+		loc = []int{loc[0], min(loc[1], end)}
+		if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
+			return rawMatch{}, resume, false
+		}
+	}
+	return rawMatch{
+		fullStart: loc[0], fullEnd: loc[1],
+		start: start, end: end,
+		secret: secret, matchText: value[loc[0]:loc[1]],
+	}, resume, true
+}
+
+func (s *scanCtx) newFinding(r *rule, ruleIndex int, rm rawMatch) *finding {
+	f := &finding{
+		rule:      r,
+		ruleIndex: ruleIndex,
+		fullStart: rm.fullStart,
+		fullEnd:   rm.fullEnd,
+		start:     rm.start,
+		end:       rm.end,
+		secret:    rm.secret,
+		matchText: rm.matchText,
+	}
+	if s.c.needsLoc {
+		f.loc = locationAt(s.lineOffsets(), rm.fullStart, rm.fullEnd)
+	}
+	return f
+}
+
+// filteredAndAllowed applies the global and rule filters, then the allowlists.
+func (s *scanCtx) filteredAndAllowed(f *finding) bool {
+	c := s.c
+	r := f.rule
+	if len(c.filters) > 0 || r.filter != nil {
+		finding := filterFinding(r, s.value, f.secret, f.matchText, f.fullStart, f.fullEnd)
+		for _, filter := range c.filters {
+			skip, err := filter.skip(finding)
+			if err != nil {
+				c.warnFilter(r.id, "global")
+				continue
+			}
+			if skip {
+				return true
+			}
+		}
+		if r.filter != nil {
+			skip, err := r.filter.skip(finding)
+			if err != nil {
+				c.warnFilter(r.id, "rule")
+			} else if skip {
+				return true
+			}
+		}
+	}
+	if len(r.allow) == 0 && len(c.global) == 0 {
+		return false
+	}
+	line := func() string {
+		if r.regex == nil {
+			// A rule without a regex has no match line: the whole value
+			// (spec 20.2, R-204).
+			return s.value
+		}
+		return matchLines(s.value, f.fullStart, f.fullEnd)
+	}
+	return c.allowed(r, s.path, f.secret, f.matchText, line)
+}
+
+// processComponents pairs each primary match with its component matches and
+// drops primaries whose required components are missing.
+func (s *scanCtx) processComponents(r *rule, primaries []*finding) []*finding {
+	if len(primaries) == 0 || len(r.components) == 0 {
+		return primaries
+	}
+	componentMatches := make([][]*finding, len(r.components))
+	for i, comp := range r.components {
+		target := s.c.byID[comp.id]
+		if target == nil {
+			continue
+		}
+		componentMatches[i] = s.detectComponent(target)
+	}
+	offsets := s.lineOffsets()
+	var out []*finding
+	for _, p := range primaries {
+		var matched []*finding
+		ok := true
+		for i, comp := range r.components {
+			var sel []*finding
+			for _, cf := range componentMatches[i] {
+				if withinComponent(offsets, s.value, p.loc, cf.loc, comp.window) {
+					sel = append(sel, cf)
+				}
+			}
+			if len(sel) == 0 && !comp.optional {
+				ok = false
+				break
+			}
+			matched = append(matched, sel...)
+		}
+		if !ok {
+			continue
+		}
+		p.components = matched
+		out = append(out, p)
+	}
+	return out
+}
+
+// detectComponent returns the matches of a component rule inside the scanned
+// value. A skipReport rule is evaluated here, and its own components are not
+// expanded (as in betterleaks).
+func (s *scanCtx) detectComponent(r *rule) []*finding {
+	if s.comp == nil {
+		s.comp = map[*rule][]*finding{}
+	}
+	if cached, ok := s.comp[r]; ok {
+		return cached
+	}
+	var out []*finding
+	for _, rm := range s.detectRaw(r) {
+		f := s.newFinding(r, s.c.pos[r], rm)
+		if s.filteredAndAllowed(f) {
+			continue
+		}
+		out = append(out, f)
+	}
+	s.comp[r] = out
+	return out
+}
+
+type componentIdentity struct {
+	ruleID    string
+	startLine int
+	startCol  int
+	endLine   int
+	endCol    int
+	secret    string
+}
+
+func componentKey(f *finding) componentIdentity {
+	return componentIdentity{
+		ruleID:    f.rule.id,
+		startLine: f.loc.startLine,
+		startCol:  f.loc.startCol,
+		endLine:   f.loc.endLine,
+		endCol:    f.loc.endCol,
+		secret:    f.secret,
+	}
+}
+
+func (s *scanCtx) suppresses(owner, f *finding) bool {
+	if f.rule.id == owner.rule.id {
+		return false
+	}
+	return owner.rule.specificity > f.rule.specificity &&
+		locOverlap(f.loc, owner.loc) &&
+		strings.Contains(owner.secret, f.secret)
+}
+
+func (s *scanCtx) suppressedByHigher(f *finding, owners []*finding) bool {
+	if !s.c.hasSpecificity && !s.c.hasComponents {
+		return false
+	}
+	for _, o := range owners {
+		if s.suppresses(o, f) {
+			return true
+		}
+		for _, comp := range o.components {
+			if s.suppresses(comp, f) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *scanCtx) suppressedByOwner(f *finding, owners []*finding) bool {
+	for _, o := range owners {
+		if s.suppresses(o, f) {
+			return true
+		}
+		for _, comp := range o.components {
+			if s.suppresses(comp, f) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // matchLines is the "line" an allowlist with regexTarget = "line" sees: every
@@ -604,36 +1026,6 @@ func (c *Config) allowed(r *rule, path, secret, match string, line func() string
 	return false
 }
 
-// filtered reports whether a global filter or the rule's filter drops the
-// finding. A filter that fails to evaluate is reported as a warning and the
-// finding is kept; the warning never carries the value or the evaluator's
-// error (which may embed it). Without a filter nothing is allocated.
-func (c *Config) filtered(r *rule, value, secret string, start, end int) bool {
-	if len(c.filters) == 0 && r.filter == nil {
-		return false
-	}
-	finding := filterFinding(r, value, secret, start, end)
-	for _, f := range c.filters {
-		skip, err := f.skip(finding)
-		if err != nil {
-			c.warnFilter(r.id, "global")
-			continue
-		}
-		if skip {
-			return true
-		}
-	}
-	if r.filter == nil {
-		return false
-	}
-	skip, err := r.filter.skip(finding)
-	if err != nil {
-		c.warnFilter(r.id, "rule")
-		return false
-	}
-	return skip
-}
-
 func (c *Config) warnFilter(ruleID, scope string) {
 	if c.log == nil {
 		return
@@ -643,8 +1035,9 @@ func (c *Config) warnFilter(ruleID, scope string) {
 
 // filterFinding is the fixed-shape map that a filter expression sees as
 // `finding`. start and end delimit the full match (the whole value for a rule
-// that has only a path); secret is what the rule reports.
-func filterFinding(r *rule, value, secret string, start, end int) map[string]any {
+// that has only a path); secret is what the rule reports; match is the full
+// match text (trimmed of surrounding newlines for betterleaks rules).
+func filterFinding(r *rule, value, secret, match string, start, end int) map[string]any {
 	lineStart := strings.LastIndexByte(value[:start], '\n') + 1
 	lineEnd := len(value)
 	if i := strings.IndexByte(value[end:], '\n'); i >= 0 {
@@ -652,7 +1045,7 @@ func filterFinding(r *rule, value, secret string, start, end int) map[string]any
 	}
 	return map[string]any{
 		"secret":               secret,
-		"match":                value[start:end],
+		"match":                match,
 		"line":                 value[lineStart:lineEnd],
 		"rule_id":              r.id,
 		"description":          "",

@@ -24,6 +24,7 @@ jobs:
       run: |
         scripts/fetch-gitleaks-config.sh
         scripts/fetch-betterleaks-config.sh
+        scripts/fetch-betterleaks-rules.sh
         go test -tags gitleaks_default,betterleaks_default ./...
     # Collects the coverage HTML into publish/coverage and uploads it as the Pages artifact.
     - uses: wtnb75/actions/merge-pages@v1

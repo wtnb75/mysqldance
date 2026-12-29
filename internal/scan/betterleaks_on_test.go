@@ -50,10 +50,6 @@ filter = '''setConfidence("high") == "high" && false'''
 validate = '''true'''
 analyze = '''true'''
 revoke = '''true'''
-components = [{ id = "b-drop", optional = true, within = "5L" }]
-specificity = -10
-skipReport = true
-valueGroup = 1
 [[rules]]
 id = "b-ratio"
 regex = '''RATIO[0-9]+'''
@@ -340,6 +336,158 @@ regex = '''OWN-SHARED'''
 	}
 	if got := c.Scan("db.t.c", "BETTER-SHARED"); len(got) != 0 {
 		t.Errorf("the betterleaks shared still fires: %v", got)
+	}
+}
+
+func TestBetterleaksSkipReportIsNotReportedStandalone(t *testing.T) {
+	useBetterleaks(t, `
+[[rules]]
+id = "hidden"
+regex = '''HIDDEN[0-9]+'''
+skipReport = true
+[[rules]]
+id = "shown"
+regex = '''SHOWN[0-9]+'''
+`)
+	c := mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	if got := c.Scan("db.t.c", "HIDDEN123"); len(got) != 0 {
+		t.Errorf("HIDDEN123 = %v, want nothing (skipReport)", got)
+	}
+	if got := c.Scan("db.t.c", "SHOWN123"); len(got) != 1 || got[0].RuleID != "shown" {
+		t.Errorf("SHOWN123 = %v, want shown", got)
+	}
+}
+
+func TestBetterleaksComponentsRequiredOptionalAndAcrossLines(t *testing.T) {
+	useBetterleaks(t, `
+[[rules]]
+id = "owner"
+regex = '''OWNER[0-9]+'''
+components = [
+  { id = "part-req" },
+  { id = "part-opt", optional = true, within = "2L" },
+]
+[[rules]]
+id = "part-req"
+regex = '''REQ[0-9]+'''
+skipReport = true
+[[rules]]
+id = "part-opt"
+regex = '''OPT[0-9]+'''
+skipReport = true
+`)
+	c := mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	// The required component is in the whole value.
+	if got := c.Scan("db.t.c", "REQ1\nOWNER1"); len(got) != 1 || got[0].RuleID != "owner" {
+		t.Errorf("required component present: %v, want owner", got)
+	}
+	// Without the required component the owner is dropped.
+	if got := c.Scan("db.t.c", "OWNER1\nOPT1"); len(got) != 0 {
+		t.Errorf("required component missing: %v, want nothing", got)
+	}
+	// The optional component is within 2 lines (the next line); it does not
+	// gate the owner and is not reported itself.
+	if got := c.Scan("db.t.c", "OWNER1\nREQ1 OPT1"); len(got) != 1 || got[0].RuleID != "owner" {
+		t.Errorf("optional component within lines: %v, want owner only", got)
+	}
+	// An optional component two lines away is not paired, but the owner stays.
+	if got := c.Scan("db.t.c", "OWNER1\nREQ1\nOPT1"); len(got) != 1 || got[0].RuleID != "owner" {
+		t.Errorf("optional component outside lines: %v, want owner only", got)
+	}
+	// A required component outside its column window drops the owner.
+	useBetterleaks(t, `
+[[rules]]
+id = "owner"
+regex = '''OWNER[0-9]+'''
+components = [{ id = "part", within = "3C" }]
+[[rules]]
+id = "part"
+regex = '''PART[0-9]+'''
+skipReport = true
+`)
+	c = mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	// OWNER1 is columns 1-6 (end column 6); 3C after reaches column 9.
+	if got := c.Scan("db.t.c", "OWNER1 PART1"); len(got) != 1 || got[0].RuleID != "owner" {
+		t.Errorf("PART1 within 3C: %v, want owner", got)
+	}
+	if got := c.Scan("db.t.c", "OWNER1 xxPART1"); len(got) != 0 {
+		t.Errorf("PART1 outside 3C: %v, want nothing", got)
+	}
+}
+
+func TestBetterleaksSpecificitySuppressesLowerFinding(t *testing.T) {
+	useBetterleaks(t, `
+[[rules]]
+id = "low"
+regex = '''LOW[0-9]+'''
+[[rules]]
+id = "high"
+regex = '''HIGH-LOW[0-9]+'''
+specificity = 10
+[[rules]]
+id = "same-a"
+regex = '''SAME[0-9]+'''
+[[rules]]
+id = "same-b"
+regex = '''SAME[0-9]+'''
+`)
+	c := mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	// high (HIGH-LOW123) contains the overlapping low match (LOW123) and its
+	// specificity is higher, so only high and same-a/same-b are reported.
+	if got := c.Scan("db.t.c", "HIGH-LOW123"); len(got) != 1 || got[0].RuleID != "high" {
+		t.Errorf("HIGH-LOW123 = %v, want only high", got)
+	}
+	// A lower finding outside the high match stays.
+	if got := c.Scan("db.t.c", "HIGH-LOW123 LOW456"); len(got) != 2 || got[0].RuleID != "low" || got[1].RuleID != "high" {
+		t.Errorf("HIGH-LOW123 LOW456 = %v, want low and high", got)
+	}
+	// Equal specificity does not suppress.
+	if got := c.Scan("db.t.c", "SAME1"); len(got) != 2 {
+		t.Errorf("SAME1 = %v, want same-a and same-b (equal specificity)", got)
+	}
+}
+
+func TestBetterleaksValueGroupSelectsTheSecret(t *testing.T) {
+	useBetterleaks(t, `
+[[rules]]
+id = "vg"
+regex = '''key=(a)?(b+)-(c+)'''
+valueGroup = 2
+`)
+	c := mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	if got := c.Scan("db.t.c", "key=bb-ccc"); len(got) != 1 || got[0].Start != 4 || got[0].Length != 2 {
+		t.Errorf("valueGroup 2: %+v, want bb at 4", got)
+	}
+	// valueGroup 1 is optional and absent: the value is empty.
+	useBetterleaks(t, `
+[[rules]]
+id = "vg"
+regex = '''key=(a)?(b+)'''
+valueGroup = 1
+`)
+	c = mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	if got := c.Scan("db.t.c", "key=bb"); len(got) != 1 || got[0].Start != 0 || got[0].Length != 0 {
+		t.Errorf("absent valueGroup: %+v, want an empty value", got)
+	}
+	// valueGroup 0 (absent) takes the first non-empty group.
+	useBetterleaks(t, `
+[[rules]]
+id = "first"
+regex = '''x:(a)?(b+)'''
+`)
+	c = mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	if got := c.Scan("db.t.c", "x:bb"); len(got) != 1 || got[0].Start != 2 || got[0].Length != 2 {
+		t.Errorf("first non-empty group: %+v, want bb at 2", got)
+	}
+	// Newlines around the match are trimmed from the full match.
+	useBetterleaks(t, `
+[[rules]]
+id = "trimmed"
+regex = '''TRIMMED[0-9]+\n'''
+`)
+	c = mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	if got := c.Scan("db.t.c", "TRIMMED12\n"); len(got) != 1 || got[0].Start != 0 || got[0].Length != 9 {
+		t.Errorf("trailing newline: %+v, want 9 bytes", got)
 	}
 }
 
