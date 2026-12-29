@@ -300,12 +300,22 @@ func parseWith(data []byte, opts parseOpts) (*Config, error) {
 		p.errorf("the config has no rules")
 	}
 	c.buildIndex()
-	if opts.betterleaks {
-		for _, r := range c.rules {
-			for _, comp := range r.components {
-				if _, ok := c.byID[comp.id]; !ok {
-					p.errorf("%s: component %q: no rule has that id", r.id, comp.id)
-				}
+	// Component references are checked on the final rules: an imported set is
+	// checked before [extend] removes rules, and disabledRules can remove a
+	// component rule. betterleaks validates the merged configuration and
+	// rejects a missing, path-only or nested component.
+	for _, r := range c.rules {
+		for _, comp := range r.components {
+			target, ok := c.byID[comp.id]
+			if !ok {
+				p.errorf("%s: component %q: no rule has that id", r.id, comp.id)
+				continue
+			}
+			if len(target.components) > 0 {
+				p.errorf("%s: component %q must not itself have components", r.id, comp.id)
+			}
+			if target.regex == nil {
+				p.errorf("%s: component %q: a path-only rule cannot be a component", r.id, comp.id)
 			}
 		}
 	}
@@ -563,20 +573,24 @@ func (c *Config) ScanValue(path, value string) []Match { return c.scan(path, val
 
 type rawMatch struct {
 	fullStart, fullEnd int
+	filterEnd          int
 	start, end         int
 	secret             string
 	matchText          string
 }
 
 // finding is one candidate match inside a scan. fullStart/fullEnd are the
-// regex match (the location betterleaks uses for overlap and component
-// distance); start/end are the secret span after secretGroup/valueGroup and
-// matchText is the full match text seen by filters.
+// match location betterleaks uses for overlap and component distance (for a
+// betterleaks rule the end is computed after trimming newlines); filterEnd is
+// the end of the full regex match that filters see; start/end are the secret
+// span after secretGroup/valueGroup and matchText is the full match text seen
+// by filters.
 type finding struct {
 	rule       *rule
 	ruleIndex  int
 	fullStart  int
 	fullEnd    int
+	filterEnd  int
 	start      int
 	end        int
 	secret     string
@@ -635,7 +649,7 @@ func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 	var accepted []*finding
 	for _, ri := range order {
 		r := c.rules[ri]
-		raws := s.detectRaw(r)
+		raws := s.detectRaw(r, true)
 		var ruleAccepted []*finding
 		for _, rm := range raws {
 			f := s.newFinding(r, ri, rm)
@@ -686,13 +700,16 @@ func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 	return out
 }
 
-func (s *scanCtx) detectRaw(r *rule) []rawMatch {
+// detectRaw finds the raw matches of r in the value. checkKeywords is false
+// for a rule evaluated as a component: betterleaks invokes component rules
+// directly, without the keyword dispatch that selects top-level rules.
+func (s *scanCtx) detectRaw(r *rule, checkKeywords bool) []rawMatch {
 	// The path is short and the cheapest test, so it goes before the
 	// keywords, which lower-case the whole value.
 	if r.path != nil && !r.path.MatchString(s.path) {
 		return nil
 	}
-	if len(r.keywords) > 0 {
+	if checkKeywords && len(r.keywords) > 0 {
 		lower := s.lowerValue()
 		if !slices.ContainsFunc(r.keywords, func(k string) bool { return strings.Contains(lower, k) }) {
 			return nil
@@ -700,7 +717,7 @@ func (s *scanCtx) detectRaw(r *rule) []rawMatch {
 	}
 	if r.regex == nil {
 		// A rule with only a path flags the whole column.
-		return []rawMatch{{fullEnd: len(s.value), end: len(s.value), secret: s.value, matchText: s.value}}
+		return []rawMatch{{fullEnd: len(s.value), filterEnd: len(s.value), end: len(s.value), secret: s.value, matchText: s.value}}
 	}
 	var out []rawMatch
 	add := func(loc []int) {
@@ -764,7 +781,7 @@ func (s *scanCtx) rawForMatch(r *rule, loc []int) (rawMatch, int, bool) {
 			return rawMatch{}, resume, false
 		}
 		return rawMatch{
-			fullStart: loc[0], fullEnd: loc[1],
+			fullStart: loc[0], fullEnd: loc[0] + len(secretFull), filterEnd: loc[1],
 			start: start, end: end,
 			secret: secret, matchText: secretFull,
 		}, resume, true
@@ -812,7 +829,7 @@ func (s *scanCtx) rawForMatch(r *rule, loc []int) (rawMatch, int, bool) {
 		}
 	}
 	return rawMatch{
-		fullStart: loc[0], fullEnd: loc[1],
+		fullStart: loc[0], fullEnd: loc[1], filterEnd: loc[1],
 		start: start, end: end,
 		secret: secret, matchText: value[loc[0]:loc[1]],
 	}, resume, true
@@ -824,6 +841,7 @@ func (s *scanCtx) newFinding(r *rule, ruleIndex int, rm rawMatch) *finding {
 		ruleIndex: ruleIndex,
 		fullStart: rm.fullStart,
 		fullEnd:   rm.fullEnd,
+		filterEnd: rm.filterEnd,
 		start:     rm.start,
 		end:       rm.end,
 		secret:    rm.secret,
@@ -840,7 +858,7 @@ func (s *scanCtx) filteredAndAllowed(f *finding) bool {
 	c := s.c
 	r := f.rule
 	if len(c.filters) > 0 || r.filter != nil {
-		finding := filterFinding(r, s.value, f.secret, f.matchText, f.fullStart, f.fullEnd)
+		finding := filterFinding(r, s.value, f.secret, f.matchText, f.fullStart, f.filterEnd, f.fullEnd)
 		for _, filter := range c.filters {
 			skip, err := filter.skip(finding)
 			if err != nil {
@@ -926,7 +944,7 @@ func (s *scanCtx) detectComponent(r *rule) []*finding {
 		return cached
 	}
 	var out []*finding
-	for _, rm := range s.detectRaw(r) {
+	for _, rm := range s.detectRaw(r, false) {
 		f := s.newFinding(r, s.c.pos[r], rm)
 		if s.filteredAndAllowed(f) {
 			continue
@@ -1034,14 +1052,21 @@ func (c *Config) warnFilter(ruleID, scope string) {
 }
 
 // filterFinding is the fixed-shape map that a filter expression sees as
-// `finding`. start and end delimit the full match (the whole value for a rule
-// that has only a path); secret is what the rule reports; match is the full
-// match text (trimmed of surrounding newlines for betterleaks rules).
-func filterFinding(r *rule, value, secret, match string, start, end int) map[string]any {
+// `finding`. start and end delimit the full regex match (the whole value for a
+// rule that has only a path); lineEndAt is the match location end, which for
+// a betterleaks rule is trimmed of surrounding newlines (so `line` follows
+// the trimmed location while the offsets keep the full match);
+// secret is what the rule reports; match is the full match text (trimmed of
+// surrounding newlines for betterleaks rules).
+func filterFinding(r *rule, value, secret, match string, start, end, lineEndAt int) map[string]any {
 	lineStart := strings.LastIndexByte(value[:start], '\n') + 1
 	lineEnd := len(value)
+	if i := strings.IndexByte(value[lineEndAt:], '\n'); i >= 0 {
+		lineEnd = lineEndAt + i
+	}
+	matchLineEnd := len(value)
 	if i := strings.IndexByte(value[end:], '\n'); i >= 0 {
-		lineEnd = end + i
+		matchLineEnd = end + i
 	}
 	return map[string]any{
 		"secret":               secret,
@@ -1057,7 +1082,7 @@ func filterFinding(r *rule, value, secret, match string, start, end int) map[str
 		"match_start_idx":      start,
 		"match_end_idx":        end,
 		"match_line_start_idx": lineStart,
-		"match_line_end_idx":   lineEnd,
+		"match_line_end_idx":   matchLineEnd,
 	}
 }
 

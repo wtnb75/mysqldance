@@ -415,6 +415,79 @@ skipReport = true
 	}
 }
 
+func TestBetterleaksComponentRuleIsNotGatedByKeywords(t *testing.T) {
+	useBetterleaks(t, `
+[[rules]]
+id = "owner"
+regex = '''OWNER[0-9]+'''
+components = [{ id = "part" }]
+[[rules]]
+id = "part"
+regex = '''PART[0-9]+'''
+keywords = ["absent-keyword"]
+skipReport = true
+`)
+	c := mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	if got := c.Scan("db.t.c", "OWNER1 PART1"); len(got) != 1 || got[0].RuleID != "owner" {
+		t.Errorf("component with an absent keyword: %v, want owner", got)
+	}
+}
+
+func TestBetterleaksTrimsNewlinesForComponentWindow(t *testing.T) {
+	// betterleaks locates the match end after trimming newlines (start +
+	// len(trimmed match)): the owner is on line 1, not line 3.
+	const sample = `
+[[rules]]
+id = "owner"
+regex = '''OWNER\n\n'''
+components = [{ id = "part", within = "%s" }]
+[[rules]]
+id = "part"
+regex = '''PART[0-9]+'''
+skipReport = true
+`
+	useBetterleaks(t, strings.Replace(sample, "%s", "2L", 1))
+	c := mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	if got := c.Scan("db.t.c", "OWNER\n\nPART1"); len(got) != 0 {
+		t.Errorf("component two lines from the trimmed end: %v, want nothing", got)
+	}
+	useBetterleaks(t, strings.Replace(sample, "%s", "3L", 1))
+	c = mustParse(t, "[extend]\nuseBetterleaks = true\n")
+	if got := c.Scan("db.t.c", "OWNER\n\nPART1"); len(got) != 1 || got[0].RuleID != "owner" {
+		t.Errorf("component three lines from the trimmed end: %v, want owner", got)
+	}
+}
+
+func TestBetterleaksComponentReferencesAreValidatedOnTheMergedConfig(t *testing.T) {
+	useBetterleaks(t, `
+[[rules]]
+id = "owner"
+regex = '''OWNER[0-9]+'''
+components = [{ id = "part" }]
+[[rules]]
+id = "part"
+regex = '''PART[0-9]+'''
+skipReport = true
+`)
+	wantContains(t, parseErr(t, "[extend]\nuseBetterleaks = true\ndisabledRules = ['part']\n"), "owner", "part")
+	// Disabling the owner too leaves no dangling reference.
+	mustParse(t, "[extend]\nuseBetterleaks = true\ndisabledRules = ['owner', 'part']\n[[rules]]\nid = 'own'\nregex = '''OWN'''\n")
+}
+
+func TestBetterleaksRejectsAPathOnlyComponent(t *testing.T) {
+	useBetterleaks(t, `
+[[rules]]
+id = "owner"
+regex = '''OWNER[0-9]+'''
+components = [{ id = "part" }]
+[[rules]]
+id = "part"
+path = '''\.p12$'''
+skipReport = true
+`)
+	wantContains(t, parseErr(t, "[extend]\nuseBetterleaks = true\n"), "owner", "part", "path-only")
+}
+
 func TestBetterleaksSpecificitySuppressesLowerFinding(t *testing.T) {
 	useBetterleaks(t, `
 [[rules]]
