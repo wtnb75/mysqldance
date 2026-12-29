@@ -105,16 +105,30 @@ func schemaJsonWith(mark string) []byte {
 	return fmt.Appendf(nil, "{\"database\":\"a\",\"format\":\"mysqldance-jsonl-1\",\"masked\":{\"rules\":%q,\"salt\":%q}}\n", rules, salt)
 }
 
-// earlierSchema is the earlier schema file of a database for markerRunFormat.
+// earlierSchema is the earlier schema file of a database for markerRunFormat:
+// the schema file of the SQL or JSON Lines format, or the single file of
+// --target d1 (d1).
 type earlierSchema struct {
 	jsonl bool
+	d1    bool
 	gz    bool
 	text  []byte
 }
 
 // markerRunFormat is markerRun for either current format and an earlier schema
-// file of either format (B-299). now is the mark of the run.
+// file of either format or --target d1 (B-299). now is the mark of the run.
 func markerRunFormat(t *testing.T, earlier map[string]earlierSchema, currentJSONL, gz bool, now string) string {
+	t.Helper()
+	var w writer.Writer = writer.NewMySQL(datafile.Options{})
+	if currentJSONL {
+		w = writer.NewJSONL(datafile.Options{})
+	}
+	return markerRunWith(t, earlier, currentJSONL, w, gz, now)
+}
+
+// markerRunWith is markerRunFormat with the writer currentJSONL stands for:
+// markerRunFormat for SQL or JSON Lines, or the D1 writer.
+func markerRunWith(t *testing.T, earlier map[string]earlierSchema, currentJSONL bool, w writer.Writer, gz bool, now string) string {
 	t.Helper()
 	dir := t.TempDir()
 	var dbs []string
@@ -135,14 +149,14 @@ func markerRunFormat(t *testing.T, earlier map[string]earlierSchema, currentJSON
 			_ = zw.Close()
 			text = b.Bytes()
 		}
-		name := naming.NewPlanWith(db, nil, naming.PlanOptions{Gzip: e.gz, JSONL: e.jsonl}).SchemaFile()
+		earlierPlan := naming.NewPlanWith(db, nil, naming.PlanOptions{Gzip: e.gz, JSONL: e.jsonl})
+		name := earlierPlan.SchemaFile()
+		if e.d1 {
+			name = earlierPlan.D1File()
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), text, 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	var w writer.Writer = writer.NewMySQL(datafile.Options{})
-	if currentJSONL {
-		w = writer.NewJSONL(datafile.Options{})
 	}
 	var log bytes.Buffer
 	warnMarkerChange(testLogger(&log), Options{OutDir: dir, DBs: dbs, Writer: w}, now, plans)
@@ -177,9 +191,51 @@ func TestWarnMarkerChangeAcrossFormats(t *testing.T) {
 		{"sql after jsonl unmasked", earlierSchema{jsonl: true, text: schemaJsonWith("")}, false, false, markA, true},
 		{"sql gzip after jsonl same mark", earlierSchema{jsonl: true, text: schemaJsonWith(markA)}, false, true, markA, false},
 		{"sql gzip after jsonl other mark", earlierSchema{jsonl: true, text: schemaJsonWith(markB)}, false, true, markA, true},
+		{"jsonl after d1 same mark", earlierSchema{d1: true, text: schemaWith(markA)}, true, false, markA, false},
+		{"jsonl after d1 other mark", earlierSchema{d1: true, text: schemaWith(markB)}, true, false, markA, true},
+		{"jsonl after d1 unmasked", earlierSchema{d1: true, text: []byte(datafile.Header("a"))}, true, false, markA, true},
+		{"jsonl after d1 gzip same mark", earlierSchema{d1: true, gz: true, text: schemaWith(markA)}, true, false, markA, false},
+		{"jsonl after d1 gzip other mark", earlierSchema{d1: true, gz: true, text: schemaWith(markB)}, true, false, markA, true},
+		{"sql after d1 other mark", earlierSchema{d1: true, text: schemaWith(markB)}, false, false, markA, true},
+		{"sql after d1 gzip same mark", earlierSchema{d1: true, gz: true, text: schemaWith(markA)}, false, true, markA, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			log := markerRunFormat(t, map[string]earlierSchema{"a": c.earlier}, c.current, c.gz, c.now)
+			want := 0
+			if c.wantsWarn {
+				want = 1
+			}
+			if n := strings.Count(log, "level=WARN"); n != want {
+				t.Errorf("%d warnings, want %d:\n%s", n, want, log)
+			}
+			if c.wantsWarn && !strings.Contains(log, "every row") {
+				t.Errorf("the warning does not say that every row changes:\n%s", log)
+			}
+		})
+	}
+}
+
+// A run with --target d1 compares against an earlier D1 file, an earlier SQL
+// schema file or an earlier JSON Lines schema file (B-299).
+func TestWarnMarkerChangeAfterD1(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		earlier   earlierSchema
+		gz        bool
+		now       string
+		wantsWarn bool
+	}{
+		{"d1 same mark", earlierSchema{d1: true, text: schemaWith(markA)}, false, markA, false},
+		{"d1 other mark", earlierSchema{d1: true, text: schemaWith(markB)}, false, markA, true},
+		{"d1 gzip same mark", earlierSchema{d1: true, gz: true, text: schemaWith(markA)}, true, markA, false},
+		{"d1 gzip other mark", earlierSchema{d1: true, gz: true, text: schemaWith(markB)}, true, markA, true},
+		{"sql earlier other mark", earlierSchema{text: schemaWith(markB)}, false, markA, true},
+		{"sql earlier unmasked", earlierSchema{text: []byte(datafile.Header("a"))}, false, markA, true},
+		{"jsonl earlier other mark", earlierSchema{jsonl: true, text: schemaJsonWith(markB)}, false, markA, true},
+		{"jsonl earlier unmasked", earlierSchema{jsonl: true, text: schemaJsonWith("")}, false, markA, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log := markerRunWith(t, map[string]earlierSchema{"a": c.earlier}, false, writer.NewD1(datafile.Options{}), c.gz, c.now)
 			want := 0
 			if c.wantsWarn {
 				want = 1

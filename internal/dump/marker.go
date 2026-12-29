@@ -80,9 +80,10 @@ func previousJSONMarker(r io.Reader) (string, bool) {
 
 // previousSchemaMarker returns the earlier marker of db, reading this run's
 // schema file (the schema file name in current) or, when that file is not
-// there, the schema file of the other format (after --format was switched),
-// with or without ".gz" (B-299). ok is false when no earlier schema file can be
-// read.
+// there, the schema files of the earlier dump of any format or target, with or
+// without ".gz" (B-299): the SQL schema file, the JSON Lines schema file, and
+// the single D1 file of --target d1. ok is false when no earlier schema file
+// can be read.
 func previousSchemaMarker(dir string, plan *naming.Plan, current string) (string, bool) {
 	path := filepath.Join(dir, current)
 	if line, ok := previousMarker(path); ok {
@@ -91,13 +92,15 @@ func previousSchemaMarker(dir string, plan *naming.Plan, current string) (string
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		return "", false
 	}
-	other := strings.TrimSuffix(plan.OtherSchemaFile(), ".gz")
-	for _, name := range []string{other, other + ".gz"} {
-		if name == current {
-			continue
-		}
-		if line, ok := previousMarker(filepath.Join(dir, name)); ok {
-			return line, true
+	for _, earlier := range []string{plan.SchemaFile(), plan.OtherSchemaFile(), plan.D1File()} {
+		name := strings.TrimSuffix(earlier, ".gz")
+		for _, candidate := range []string{name, name + ".gz"} {
+			if candidate == current {
+				continue
+			}
+			if line, ok := previousMarker(filepath.Join(dir, candidate)); ok {
+				return line, true
+			}
 		}
 	}
 	return "", false
@@ -108,8 +111,9 @@ func previousSchemaMarker(dir string, plan *naming.Plan, current string) (string
 // place, and logs one warning when any differs (a file without a line differs
 // too): the rules or the salt changed, or the earlier dump was not masked, so
 // every row of the output differs from before. An earlier dump of the other
-// format is compared when --format was switched (B-299). A database with no
-// earlier schema file, or one that cannot be read, is not compared. It never
+// format or target is compared when --format or --target was switched
+// (B-299). A database with no earlier schema file, or one that cannot be read,
+// is not compared. It never
 // fails the run, and the warning holds only the lines (the hash of the rules
 // and the fingerprint of the salt), never a value or the salt. An archive
 // replaces its file whole and is not compared.
