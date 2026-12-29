@@ -187,6 +187,11 @@ func buildScanReplace(c BuildContext) (Func, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.log != nil {
+		// The scan.Config of scanConfigs is shared by the rules of this
+		// Resolve, so set the logger on a copy.
+		cfg = cfg.WithLogger(c.log)
+	}
 	// Copy what the Func needs, so that it does not keep all of c alive.
 	charset := c.Column.CharacterSet
 	wideOK := wideCharset(charset)

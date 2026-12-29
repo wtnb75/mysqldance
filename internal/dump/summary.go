@@ -37,15 +37,16 @@ const (
 type UnitSummary struct {
 	// DB is the database name.
 	DB string
-	// Kind is the kind of the unit's files. For naming.KindData the unit is all
-	// the files of one table.
+	// Kind is the kind of the unit's files. For naming.KindData and
+	// naming.KindDataJSONL the unit is all the files of one table.
 	Kind naming.Kind
 	// Table is the table part of the file names of a data unit, as the names
 	// spell it (escaped, and possibly shortened). For a file whose name has no
 	// known form it is the file name. Empty for the other kinds.
 	Table  string
 	Status UnitStatus
-	// Added and Removed count rows for a data unit and lines for the others.
+	// Added and Removed count rows for a data unit (for KindDataJSONL one line
+	// is one row) and lines for the others.
 	Added, Removed int64
 	// Exact is false when a difference was wider than the search window of
 	// summary.Compare: the counts are then an overstatement (design 15.4). It is
@@ -317,6 +318,8 @@ func summarizeUnit(ctx context.Context, db string, k unitKey, table string, befo
 // files of each side read in order as one stream. No path is an empty stream.
 func compareFiles(ctx context.Context, before, after []fileRef, kind naming.Kind) (summary.Result, error) {
 	br, ar := &chainReader{ctx: ctx, files: before}, &chainReader{ctx: ctx, files: after}
+	// A JSON Lines row is one line that does not start with "(", so the Rows
+	// mode must not count it (B-301).
 	mode := summary.Lines
 	if kind == naming.KindData {
 		mode = summary.Rows

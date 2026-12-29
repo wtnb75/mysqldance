@@ -86,6 +86,43 @@ func TestWriteSummaryJSON(t *testing.T) {
 	}
 }
 
+// JSON Lines units are the schema (lines) and a table's data (rows, one line
+// per record) (B-301).
+func TestWriteSummaryJSONLUnits(t *testing.T) {
+	s := dump.Summary{Units: []dump.UnitSummary{
+		{DB: "shop", Kind: naming.KindDataJSONL, Table: "orders", Status: dump.StatusChanged, Added: 2, Removed: 1, Exact: true, FilesBefore: 1, FilesAfter: 2},
+		{DB: "shop", Kind: naming.KindSchemaJSON, Status: dump.StatusChanged, Added: 1, Removed: 0, Exact: true, FilesBefore: 1, FilesAfter: 1},
+	}}
+	if got := unitOf(s.Units[0]); got != "rows" {
+		t.Errorf("unitOf(data-jsonl) = %q, want rows", got)
+	}
+	if got := unitOf(s.Units[1]); got != "lines" {
+		t.Errorf("unitOf(schema-json) = %q, want lines", got)
+	}
+	var out bytes.Buffer
+	if err := writeSummary(&out, summaryTable, s); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"shop.data-jsonl.orders", "+2 -1 rows", "(1 -> 2 files)",
+		"shop.schema-json", "+1 -0 lines",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("table = %q, want it to contain %q", out.String(), want)
+		}
+	}
+	out.Reset()
+	if err := writeSummary(&out, summaryJSON, s); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"kind":"unit","db":"shop","unit":"data-jsonl","table":"orders","status":"changed","added":2,"removed":1,"unit_of":"rows","files_before":1,"files_after":2,"exact":true}` + "\n" +
+		`{"kind":"unit","db":"shop","unit":"schema-json","status":"changed","added":1,"removed":0,"unit_of":"lines","files_before":1,"files_after":1,"exact":true}` + "\n" +
+		`{"kind":"total","units":{"changed":2,"added":0,"removed":0,"unchanged":0},"files":{"changed":2,"added":1,"removed":0,"unchanged":0},"added":3,"removed":1,"exact":true}` + "\n"
+	if out.String() != want {
+		t.Errorf("json =\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
 func TestWriteSummaryJSONTotalIsInexactIfAnyUnitIs(t *testing.T) {
 	s := dump.Summary{Units: []dump.UnitSummary{
 		{DB: "a", Kind: naming.KindData, Table: "t", Status: dump.StatusChanged, Added: 1, Removed: 1, Exact: false, FilesBefore: 1, FilesAfter: 1},

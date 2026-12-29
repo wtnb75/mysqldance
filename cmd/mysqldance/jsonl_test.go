@@ -43,10 +43,6 @@ func TestParseArgsFormatJSONLUsageErrors(t *testing.T) {
 		{"empty format", []string{"--format", ""}, "--format must be sql or jsonl"},
 		{"explicit target", []string{"--target", "mysql"}, "--target cannot be combined with --format jsonl"},
 		{"other target", []string{"--target", "sqlite"}, "--target cannot be combined with --format jsonl"},
-		{"gzip", []string{"--compress", "gzip"}, "--compress"},
-		{"archive", []string{"--archive", "tar"}, "--archive"},
-		{"summary", []string{"--summary"}, "--summary"},
-		{"summary format", []string{"--summary", "--summary-format", "json"}, "--summary"},
 		{"rows per insert", []string{"--rows-per-insert", "100"}, "--rows-per-insert"},
 		{"max insert bytes", []string{"--max-insert-bytes", "1000"}, "--max-insert-bytes"},
 		{"no transaction", []string{"--no-transaction"}, "--no-transaction"},
@@ -73,6 +69,97 @@ func TestParseArgsFormatJSONLAllowed(t *testing.T) {
 	if _, err := parseArgs(args, noEnv); err != nil {
 		t.Errorf("parseArgs(%q): %v", args, err)
 	}
+}
+
+// --summary and --summary-format work with --format jsonl (B-301).
+func TestParseArgsFormatJSONLSummary(t *testing.T) {
+	for _, tt := range []struct {
+		args   []string
+		format string
+	}{
+		{[]string{"--summary"}, summaryTable},
+		{[]string{"--summary", "--summary-format", "table"}, summaryTable},
+		{[]string{"--summary", "--summary-format", "json"}, summaryJSON},
+	} {
+		args := append([]string{"--format", "jsonl"}, append(tt.args, "-o", "out", "db1")...)
+		var stderr bytes.Buffer
+		var cfg summaryConfig
+		got, err := parseArgsInto(args, noEnv, &stderr, &cfg)
+		if err != nil {
+			t.Errorf("parseArgsInto(%q): %v\n%s", args, err, stderr.String())
+			continue
+		}
+		if !cfg.enabled || cfg.format != tt.format {
+			t.Errorf("parseArgsInto(%q): cfg = %+v, want enabled format %q", args, cfg, tt.format)
+		}
+		if _, ok := got.Writer.(*writer.JSONL); !ok {
+			t.Errorf("parseArgsInto(%q): Writer = %T, want *writer.JSONL", args, got.Writer)
+		}
+	}
+	// --summary-format still needs --summary with JSON Lines too.
+	var stderr bytes.Buffer
+	var cfg summaryConfig
+	if _, err := parseArgsInto([]string{"--format", "jsonl", "--summary-format", "json", "-o", "out", "db1"}, noEnv, &stderr, &cfg); !errors.Is(err, errUsage) {
+		t.Errorf("--summary-format without --summary: err = %v, want errUsage", err)
+	}
+}
+
+// --compress gzip and --archive tar work with --format jsonl (B-300).
+func TestParseArgsFormatJSONLCompressAndArchive(t *testing.T) {
+	for _, tt := range []struct {
+		args        []string
+		wantGzip    bool
+		wantArchive bool
+	}{
+		{[]string{"--compress", "gzip"}, true, false},
+		{[]string{"--archive", "tar"}, false, true},
+	} {
+		args := append([]string{"--format", "jsonl"}, append(tt.args, "-o", "out", "db1")...)
+		got, err := parseArgs(args, noEnv)
+		if err != nil {
+			t.Errorf("parseArgs(%q): %v", args, err)
+			continue
+		}
+		if got.Gzip != tt.wantGzip || got.Archive != tt.wantArchive {
+			t.Errorf("parseArgs(%q): Gzip = %v, Archive = %v; want %v, %v", args, got.Gzip, got.Archive, tt.wantGzip, tt.wantArchive)
+		}
+		if _, ok := got.Writer.(*writer.JSONL); !ok {
+			t.Errorf("parseArgs(%q): Writer = %T, want *writer.JSONL", args, got.Writer)
+		}
+	}
+}
+
+// The combinations refused with --format jsonl are the same as with SQL.
+func TestParseArgsFormatJSONLCombinationsLikeSQL(t *testing.T) {
+	for _, args := range [][]string{
+		{"--compress", "gzip", "--git-commit"},
+		{"--archive", "tar", "--git-commit"},
+		{"--archive", "tar", "--compress", "gzip"},
+		{"--archive", "tar", "--summary"},
+	} {
+		run := func(format string) error {
+			var stderr bytes.Buffer
+			a := append([]string{"--format", format}, append(args, "-o", "out", "db1")...)
+			_, err := parseArgsTo(a, noEnv, &stderr)
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, errUsage) {
+				t.Fatalf("%s %q: err = %v, want errUsage", format, args, err)
+			}
+			return errors.New(stderr.String())
+		}
+		sqlErr, jsonlErr := run("sql"), run("jsonl")
+		if (sqlErr == nil) != (jsonlErr == nil) || (sqlErr != nil && firstLine(sqlErr.Error()) != firstLine(jsonlErr.Error())) {
+			t.Errorf("%q: sql error = %v, jsonl error = %v; want the same refusal", args, sqlErr, jsonlErr)
+		}
+	}
+}
+
+// firstLine returns the first line of a usage message (the message itself).
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return line
 }
 
 // --format jsonl takes the environment salt for the @mask: tags of column

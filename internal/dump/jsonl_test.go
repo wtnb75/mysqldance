@@ -21,38 +21,116 @@ import (
 // dumpJSONL dumps dbs with the JSON Lines writer and returns what was logged.
 func (e *env) dumpJSONL(t *testing.T, dir string, data datafile.Options, dbs ...string) string {
 	t.Helper()
+	return e.dumpJSONLWith(t, dir, Options{Writer: writer.NewJSONL(data)}, dbs...)
+}
+
+// dumpJSONLWith runs opt with the JSON Lines writer (unless opt.Writer is set)
+// and returns what was logged.
+func (e *env) dumpJSONLWith(t *testing.T, dir string, opt Options, dbs ...string) string {
+	t.Helper()
 	var log bytes.Buffer
-	err := Run(context.Background(), Options{
-		Source: e.cfg, DBs: dbs, OutDir: dir, Log: testLogger(&log), Writer: writer.NewJSONL(data),
-	})
-	if err != nil {
+	opt.Source, opt.DBs, opt.OutDir, opt.Log = e.cfg, dbs, dir, testLogger(&log)
+	if opt.Writer == nil {
+		opt.Writer = writer.NewJSONL(datafile.Options{})
+	}
+	if err := Run(context.Background(), opt); err != nil {
 		t.Fatalf("Run(%v): %v", dbs, err)
 	}
 	return log.String()
 }
 
-// The JSON Lines writer refuses the options not yet supported with it, before
-// anything is read.
-func TestJSONLRunRefusesUnsupportedOptions(t *testing.T) {
-	sum := func(Summary) {}
-	for name, opt := range map[string]Options{
-		"gzip":    {Gzip: true},
-		"archive": {Archive: true},
-		"summary": {Summary: sum},
-	} {
-		t.Run(name, func(t *testing.T) {
-			opt.Source = source.Config{Host: "127.0.0.1", Port: 1, User: "nobody"}
-			opt.DBs = []string{"d"}
-			opt.OutDir = t.TempDir()
-			opt.Writer = writer.NewJSONL(datafile.Options{})
-			err := Run(context.Background(), opt)
-			if err == nil {
-				t.Fatal("Run accepted the option")
-			}
-			if !strings.Contains(err.Error(), "JSON Lines") {
-				t.Errorf("err = %v, want it to name the JSON Lines writer", err)
-			}
-		})
+// --summary works with the JSON Lines writer and with --compress gzip, its
+// table counts are those of the SQL output for the same change, and --summary
+// does not change the output files (B-301).
+func TestJSONLRunSummary(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t,
+		"CREATE TABLE a (id INT PRIMARY KEY)", "CREATE TABLE b (id INT PRIMARY KEY)",
+		"INSERT INTO a VALUES (1),(2),(3)", "INSERT INTO b VALUES (1)",
+	)
+	run := func(dir string, gzip, summary bool) Summary {
+		t.Helper()
+		opt := Options{Source: e.cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&strings.Builder{}), Gzip: gzip}
+		var got Summary
+		if summary {
+			opt.Summary = func(s Summary) { got = s }
+		}
+		if err := Run(context.Background(), opt); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	jsonl := func(dir string, gzip, summary bool) Summary {
+		t.Helper()
+		opt := Options{Gzip: gzip}
+		var got Summary
+		if summary {
+			opt.Summary = func(s Summary) { got = s }
+		}
+		e.dumpJSONLWith(t, dir, opt, db)
+		return got
+	}
+	plainDir := filepath.Join(t.TempDir(), "plain")
+	plainNoSummary := filepath.Join(t.TempDir(), "plain-nosummary")
+	gzDir := filepath.Join(t.TempDir(), "gz")
+	gzNoSummary := filepath.Join(t.TempDir(), "gz-nosummary")
+	sqlDir := filepath.Join(t.TempDir(), "sql")
+	for _, d := range []struct {
+		dir  string
+		gzip bool
+	}{{plainDir, false}, {plainNoSummary, false}, {gzDir, true}, {gzNoSummary, true}} {
+		jsonl(d.dir, d.gzip, true)
+	}
+	run(sqlDir, false, true)
+
+	e.exec(t, "INSERT INTO a VALUES (4)", "DELETE FROM b")
+	plainSum := jsonl(plainDir, false, true)
+	gzSum := jsonl(gzDir, true, true)
+	jsonl(plainNoSummary, false, false)
+	jsonl(gzNoSummary, true, false)
+	sqlSum := run(sqlDir, false, true)
+
+	if !reflect.DeepEqual(plainSum, gzSum) {
+		t.Errorf("gzip summary differs from uncompressed:\ngzip  %+v\nplain %+v", gzSum, plainSum)
+	}
+	if plain, noSummary := readFiles(t, plainDir), readFiles(t, plainNoSummary); !reflect.DeepEqual(plain, noSummary) {
+		t.Error("the files of a plain JSON Lines run differ with and without --summary")
+	}
+	if gz, noSummary := readFiles(t, gzDir), readFiles(t, gzNoSummary); !reflect.DeepEqual(gz, noSummary) {
+		t.Error("the files of a gzip JSON Lines run differ with and without --summary")
+	}
+
+	units := map[string]UnitSummary{}
+	for _, u := range plainSum.Units {
+		units[string(u.Kind)+"/"+u.Table] = u
+	}
+	if u := units[string(naming.KindSchemaJSON)+"/"]; u.Status != StatusUnchanged {
+		t.Errorf("schema.json unit = %+v, want unchanged", u)
+	}
+	want := map[string][3]any{
+		"a": {StatusChanged, int64(1), int64(0)},
+		"b": {StatusChanged, int64(0), int64(1)},
+	}
+	sqlCounts := map[string][3]any{}
+	for _, u := range sqlSum.Units {
+		if u.Kind == naming.KindData {
+			sqlCounts[u.Table] = [3]any{u.Status, u.Added, u.Removed}
+		}
+	}
+	for table, w := range want {
+		u, ok := units[string(naming.KindDataJSONL)+"/"+table]
+		if !ok {
+			t.Errorf("no data-jsonl unit for table %s: %+v", table, plainSum.Units)
+			continue
+		}
+		if got := [3]any{u.Status, u.Added, u.Removed}; got != w {
+			t.Errorf("table %s: JSON Lines = %v, want %v", table, got, w)
+		}
+		if got := sqlCounts[table]; got != w {
+			t.Errorf("table %s: SQL = %v, JSON Lines = %v; want the same counts", table, got, w)
+		}
 	}
 }
 
@@ -478,6 +556,195 @@ func TestJSONLWithGitCommit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		t.Errorf("no git repository: %v", err)
+	}
+}
+
+// --format jsonl --compress gzip writes <db>.00-schema.json.gz and
+// <db>.10-data.<table>[.NNNN].jsonl.gz whose decompressed contents are the
+// plain output, byte for byte (B-300).
+func TestJSONLGzipMatchesPlainDump(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t, "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20))",
+		"INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e'), (6, 'f')")
+	data := datafile.Options{RowsPerFile: 2}
+	plainDir, gzDir := t.TempDir(), t.TempDir()
+	e.dumpJSONLWith(t, plainDir, Options{Writer: writer.NewJSONL(data)}, db)
+	plain := readFiles(t, plainDir)
+	e.dumpJSONLWith(t, gzDir, Options{Gzip: true, Writer: writer.NewJSONL(data)}, db)
+	gz := readFiles(t, gzDir)
+
+	plan := naming.NewPlanWith(db, []string{"t"}, naming.PlanOptions{JSONL: true, Gzip: true})
+	if _, ok := gz[plan.SchemaFile()]; !ok {
+		t.Errorf("schema file %s is missing: %q", plan.SchemaFile(), sortedNames(gz))
+	}
+	if want := db + ".00-schema.json.gz"; plan.SchemaFile() != want {
+		t.Errorf("schema file = %q, want %q", plan.SchemaFile(), want)
+	}
+	var wantNames []string
+	for _, name := range sortedNames(plain) {
+		wantNames = append(wantNames, name+".gz")
+	}
+	if got := sortedNames(gz); !reflect.DeepEqual(got, wantNames) {
+		t.Fatalf("gzip files = %q, want %q", got, wantNames)
+	}
+	for name, body := range gz {
+		base := strings.TrimSuffix(name, ".gz")
+		if !strings.HasSuffix(base, ".json") && !strings.HasSuffix(base, ".jsonl") {
+			t.Errorf("compressed file %s does not have a JSON Lines name", name)
+		}
+		if got := gunzipBytes(t, []byte(body)); got != plain[base] {
+			t.Errorf("%s does not decompress to the plain file:\n%q", name, got)
+		}
+	}
+
+	again := t.TempDir()
+	e.dumpJSONLWith(t, again, Options{Gzip: true, Writer: writer.NewJSONL(data)}, db)
+	if got := readFiles(t, again); !reflect.DeepEqual(got, gz) {
+		t.Error("two gzip JSON Lines dumps of the same data differ")
+	}
+}
+
+// --format jsonl --archive tar writes one uncompressed tar holding the plain
+// JSON Lines names and contents (B-300).
+func TestJSONLArchiveDump(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t, "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20))", "INSERT INTO t VALUES (1, 'a'), (2, 'b')")
+	data := datafile.Options{RowsPerFile: 1}
+	plain := t.TempDir()
+	e.dumpJSONLWith(t, plain, Options{Writer: writer.NewJSONL(data)}, db)
+	want := readFiles(t, plain)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dump.tar")
+	opt := Options{Archive: true, Writer: writer.NewJSONL(data)}
+	e.dumpJSONLWith(t, path, opt, db)
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, entry := range readTar(t, path) {
+		if strings.HasSuffix(entry.hdr.Name, ".gz") {
+			t.Errorf("archive entry %s is compressed", entry.hdr.Name)
+		}
+		got[entry.hdr.Name] = entry.body
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("archive differs from the directory output:\n got %q\nwant %q", sortedNames(got), sortedNames(want))
+	}
+	e.dumpJSONLWith(t, path, opt, db)
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Error("two JSON Lines archive dumps of the same data differ")
+	}
+	if names := dirEntries(t, dir); !reflect.DeepEqual(names, []string{"dump.tar", "dump.tar.lock"}) {
+		t.Errorf("the directory holds %q", names)
+	}
+}
+
+// Switching --compress and --format in one directory removes the files of the
+// earlier names (B-300).
+func TestJSONLStaleFilesSwitchedFormatAndCompression(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t, "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20))", "INSERT INTO t VALUES (1, 'a')")
+	dir := t.TempDir()
+	jsonl := func(gz bool) {
+		e.dumpJSONLWith(t, dir, Options{Gzip: gz}, db)
+	}
+	sql := func(gz bool) {
+		var log bytes.Buffer
+		if err := Run(context.Background(), Options{Source: e.cfg, DBs: []string{db}, OutDir: dir, Gzip: gz, Log: testLogger(&log)}); err != nil {
+			t.Fatalf("SQL dump (gzip %v): %v", gz, err)
+		}
+	}
+	only := func(files map[string]string, wantJSON, wantGz bool) {
+		t.Helper()
+		for name := range files {
+			isSQL := strings.HasSuffix(name, ".sql") || strings.HasSuffix(name, ".sql.gz")
+			if wantJSON == isSQL {
+				t.Errorf("unexpected file %s in the directory", name)
+			}
+			if isGz := naming.IsCompressed(name); isGz != wantGz {
+				t.Errorf("file %s has compressed=%v, want %v", name, isGz, wantGz)
+			}
+		}
+	}
+
+	jsonl(false)
+	plain := readFiles(t, dir)
+	only(plain, true, false)
+	jsonl(true)
+	gz := readFiles(t, dir)
+	only(gz, true, true)
+	var wantGz []string
+	for _, n := range sortedNames(plain) {
+		wantGz = append(wantGz, n+".gz")
+	}
+	if got := sortedNames(gz); !reflect.DeepEqual(got, wantGz) {
+		t.Errorf("after switching to gzip, files = %q, want %q", got, wantGz)
+	}
+	sql(false)
+	only(readFiles(t, dir), false, false)
+	sql(true)
+	only(readFiles(t, dir), false, true)
+	jsonl(true)
+	back := readFiles(t, dir)
+	only(back, true, true)
+	if !reflect.DeepEqual(back, gz) {
+		t.Errorf("after switching back to gzip JSON Lines, files = %q", sortedNames(back))
+	}
+	jsonl(false)
+	if got := readFiles(t, dir); !reflect.DeepEqual(got, plain) {
+		t.Errorf("after switching back to plain JSON Lines, files = %q", sortedNames(got))
+	}
+}
+
+// A long table name gives names within the limit with gzip too, and two dumps
+// of the same data are identical (B-300).
+func TestJSONLGzipLongTableNameIsWithinLimitAndDeterministic(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	table := strings.Repeat("表", 40) // 40 characters, 360 escaped bytes
+	q := "`" + table + "`"
+	e.exec(t,
+		"CREATE TABLE "+q+" (id INT PRIMARY KEY, s VARCHAR(20))",
+		"INSERT INTO "+q+" VALUES (1, 'a'), (2, 'b')",
+	)
+	data := datafile.Options{RowsPerFile: 1}
+	plan := naming.NewPlanWith(db, []string{table}, naming.PlanOptions{JSONL: true, Gzip: true})
+	if !plan.TableShortened(table, 2) {
+		t.Fatal("the table part was not shortened; the test does not cover it")
+	}
+	dir1, dir2 := t.TempDir(), t.TempDir()
+	e.dumpJSONLWith(t, dir1, Options{Gzip: true, Writer: writer.NewJSONL(data)}, db)
+	e.dumpJSONLWith(t, dir2, Options{Gzip: true, Writer: writer.NewJSONL(data)}, db)
+	files := readFiles(t, dir1)
+	if got := readFiles(t, dir2); !reflect.DeepEqual(got, files) {
+		t.Error("two gzip JSON Lines dumps of the same data differ")
+	}
+	if len(files) < 3 {
+		t.Fatalf("got %d files, want a schema file and split data files: %q", len(files), sortedNames(files))
+	}
+	for name := range files {
+		if len(name) > naming.MaxFileNameBytes {
+			t.Errorf("%q is %d bytes, over the %d-byte limit", name, len(name), naming.MaxFileNameBytes)
+		}
+		if !strings.HasSuffix(name, ".jsonl.gz") && !strings.HasSuffix(name, ".json.gz") {
+			t.Errorf("%q is not a gzip JSON Lines name", name)
+		}
+	}
+	if _, ok := files[plan.SchemaFile()]; !ok {
+		t.Errorf("schema file %s is missing: %q", plan.SchemaFile(), sortedNames(files))
 	}
 }
 

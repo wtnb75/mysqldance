@@ -119,7 +119,7 @@ func unitName(u dump.UnitSummary) string {
 }
 
 func unitOf(u dump.UnitSummary) string {
-	if u.Kind == naming.KindData {
+	if u.Kind == naming.KindData || u.Kind == naming.KindDataJSONL {
 		return "rows"
 	}
 	return "lines"

@@ -376,13 +376,6 @@ func Run(ctx context.Context, opt Options) (err error) {
 	if opt.Archive && (opt.Git != nil || opt.Gzip || opt.Summary != nil) {
 		return errors.New("option Archive cannot be combined with Git, Gzip or Summary")
 	}
-	if isJSONL(opt.Writer) {
-		// The combinations are refused before anything connects or touches
-		// OutDir, as the usage checks of the command do (B-256).
-		if opt.Gzip || opt.Archive || opt.Summary != nil {
-			return errors.New("the JSON Lines writer cannot be combined with Gzip, Archive or Summary")
-		}
-	}
 	// The git settings are checked before anything connects or touches OutDir: a
 	// directory that cannot hold generations is a usage error, not a dump that
 	// is written and then cannot be recorded.
