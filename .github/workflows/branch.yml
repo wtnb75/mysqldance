@@ -22,6 +22,7 @@ jobs:
       run: |
         scripts/fetch-gitleaks-config.sh
         scripts/fetch-betterleaks-config.sh
+        scripts/fetch-betterleaks-rules.sh
         go test -tags gitleaks_default,betterleaks_default ./...
 
   integration:

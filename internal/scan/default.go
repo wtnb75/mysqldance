@@ -68,6 +68,7 @@ func (c *Config) dropRulePaths() {
 	for _, r := range c.rules {
 		r.path = nil
 	}
+	c.buildIndex()
 }
 
 // dropAllowlistPaths removes the file-oriented paths from the allowlists of an

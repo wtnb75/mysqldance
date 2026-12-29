@@ -15,12 +15,16 @@ vars:
   # if the downloaded file differs. scripts/fetch-betterleaks-config.sh also
   # reads these two lines when it runs without task: keep their shape.
   BETTERLEAKS_SHA256: '{{.BETTERLEAKS_SHA256 | default "6c675adc3afd513c5a2b613d3ad6a20784a823809a2c0bc750d2c05d03c3d6de"}}'
+  # SHA-256 of the betterleaks source tarball at BETTERLEAKS_VERSION, from
+  # https://github.com/betterleaks/betterleaks/archive/refs/tags/<tag>.tar.gz.
+  # scripts/fetch-betterleaks-rules.sh extracts the rule test inputs from it.
+  BETTERLEAKS_RULES_SHA256: '{{.BETTERLEAKS_RULES_SHA256 | default "ed864ac46d9a660fdc2e5d1c71887aff337cf69fce283bd60ad8321ce46963e5"}}'
   # Build tag that embeds the standard gitleaks rules ([extend] useDefault).
   # Without it `go build` still works, and useDefault = true is an error.
   GO_TAGS: gitleaks_default
   # Tags of the full scan test build: the betterleaks default rules and the
   # Expr filter evaluator are behind betterleaks_default (B-293), which is not
-  # in GO_TAGS or the release builds yet (B-298).
+  # in GO_TAGS or the release builds yet (B-305).
   BETTERLEAKS_TAGS: gitleaks_default,betterleaks_default
   COMPAT_TIDB_IMAGE: '{{.COMPAT_TIDB_IMAGE | default "pingcap/tidb:v8.5.7"}}'
   COMPAT_COCKROACH_IMAGE: '{{.COMPAT_COCKROACH_IMAGE | default "cockroachdb/cockroach:v26.4.0"}}'
@@ -70,6 +74,18 @@ tasks:
     cmds:
       - scripts/fetch-betterleaks-config.sh
 
+  # Downloads the source tarball of betterleaks at the pinned tag and extracts
+  # its rule test inputs into internal/scan/betterleaks/tests.json (ignored).
+  # The scan tests compare those inputs with the expected findings in
+  # internal/scan/betterleaks/expected.json.
+  fetch:betterleaks-rules:
+    desc: Download the betterleaks source and extract its rule test inputs (pinned version and SHA-256)
+    env:
+      BETTERLEAKS_VERSION: '{{.BETTERLEAKS_VERSION}}'
+      BETTERLEAKS_RULES_SHA256: '{{.BETTERLEAKS_RULES_SHA256}}'
+    cmds:
+      - scripts/fetch-betterleaks-rules.sh
+
   # The three builds are tested: without tags, with gitleaks_default, and with
   # both gitleaks_default and betterleaks_default.
   test:
@@ -77,6 +93,7 @@ tasks:
     cmds:
       - task: fetch:gitleaks-config
       - task: fetch:betterleaks-config
+      - task: fetch:betterleaks-rules
       - go test ./...
       - go test -tags {{.GO_TAGS}} ./...
       - go test -tags {{.BETTERLEAKS_TAGS}} ./...
@@ -87,6 +104,7 @@ tasks:
     cmds:
       - task: fetch:gitleaks-config
       - task: fetch:betterleaks-config
+      - task: fetch:betterleaks-rules
       - go test -race ./...
       - go test -race -tags {{.GO_TAGS}} ./...
       - go test -race -tags {{.BETTERLEAKS_TAGS}} ./...
@@ -100,6 +118,7 @@ tasks:
     cmds:
       - task: fetch:gitleaks-config
       - task: fetch:betterleaks-config
+      - task: fetch:betterleaks-rules
       - go test -tags {{.BETTERLEAKS_TAGS}} -coverprofile={{.COVER}} ./...
       - go tool cover -func={{.COVER}}
 

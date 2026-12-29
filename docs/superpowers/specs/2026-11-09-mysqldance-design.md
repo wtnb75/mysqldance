@@ -1893,7 +1893,8 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | ルール | `regex`、`path`、`keywords`、`entropy`、`secretGroup` | 検出の条件 |
 | ルール | `filter` | 最上位の `filter` と同じく、そのルールの一致ごとに評価する（20.8.8） |
 | ルール | `validate`（`luhn`、`my_number`。gitleaks のキーではない） | 正規表現が見つけた秘密の値が検査を通ったときだけ検出とする（20.5）。betterleaks の既定設定では Expr の式で、読んで捨てる（20.8.3） |
-| ルール | `confidence`、`analyze`、`revoke`、`components`、`specificity`、`skipReport`、`valueGroup` | betterleaks の既定設定でだけ読み捨てる（B-298 まで未実装。20.8.8）。利用者のファイルではエラー |
+| ルール | `confidence`、`analyze`、`revoke` | betterleaks の既定設定でだけ読み捨てる（20.8.8）。利用者のファイルではエラー |
+| ルール | `components`、`specificity`、`skipReport`、`valueGroup` | betterleaks の既定設定でだけ扱う（B-298。20.8.9）。利用者のファイルではエラー |
 | ルール | `[rules.allowlist]`（旧形式）、`[[rules.allowlists]]` | ルールごとの許可リスト |
 | ルール | `description`、`tags` | 読んで捨てる |
 | 許可リスト | `regexes`、`regexTarget`（`secret`、`match`、`line`）、`stopwords`、`paths`、`condition`（`OR`、`AND`） | 検出の除外 |
@@ -2009,10 +2010,10 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | --- | --- | --- |
 | `prefilter`（最上位） | 入力（ファイル）を、中身を読む前に**捨てる**式（真で捨てる）。`scan.Scanner` は使わず、入力を作る側（`sources`）が適用する | 対応するものが無い。中身は `attributes["path"]` のファイル名の一覧 1 つだけ |
 | `filter`（最上位、ルール） | 正規表現の一致ごとに評価し、**真ならその検出を捨てる**。最上位、ルールの順。評価が失敗したら警告して検出を**残す** | 許可リストと同じ向き（捨てる条件） |
-| `components` | 別のルールの一致を、`within`（行・桁の窓。省略は入力全体）の中で組にする。`optional` でない部品が 1 つも見つからなければ、**本体の検出を捨てる**。45 ルール、参照 52（`optional` 9、必須を持つルール 36）。参照される 51 ルールは `skipReport`（単独では報告しない）。組にした検出と同じ値の単独の検出は落ちる | 無い |
+| `components` | 別のルールの一致を、`within`（行・桁の窓。省略は入力全体）の中で組にする。`optional` でない部品が 1 つも見つからなければ、**本体の検出を捨てる**。45 ルール、参照 52（`optional` 9、必須を持つルール 36）。参照される 51 ルールは `skipReport`（単独では報告しない）。組にした検出と同じ値の単独の検出は落ちる | B-298 で実装（20.8.9）。`path` は捨てる |
 | `confidence` | `low`・`medium`・`high`（`high` 417、`medium` 86、`low` 3）。既定の最小値は未設定で、**何も捨てない**。`filter` の `setConfidence` が書き換える（3 ルール: `generic-api-key`、`generic-password`、`generic-credential-uri`） | 無い。捨てないので、読み捨てても検出は変わらない |
-| `valueGroup` | 秘密の値にする捕捉グループ（1 始まり）。0 は最初の空でないグループ、無ければ一致の全体。指定したグループが加わらなければ値は空（4 ルール） | `secretGroup` に当たる。ただし本ツールは、空なら一致の全体にする（20.2。検出が増える向き） |
-| `specificity` | 位置が重なり、相手の値がこちらの値を含むとき、**値の高いルールが低いルールの検出を消す**。`generic-api-key` -100、`generic-password` -80、`generic-credential-uri` -70、`gitlab-incoming-mail-address-token` -50、`monday-api-token.1` 10、他は 0 | 無い |
+| `valueGroup` | 秘密の値にする捕捉グループ（1 始まり）。0 は最初の空でないグループ、無ければ一致の全体。指定したグループが加わらなければ値は空（4 ルール） | B-298 で betterleaks の既定ルール集だけに実装（20.8.9）。利用者のルールは `secretGroup` のまま（20.2） |
+| `specificity` | 位置が重なり、相手の値がこちらの値を含むとき、**値の高いルールが低いルールの検出を消す**。`generic-api-key` -100、`generic-password` -80、`generic-credential-uri` -70、`gitlab-incoming-mail-address-token` -50、`monday-api-token.1` 10、他は 0 | B-298 で実装（20.8.9） |
 
 `filter` で使う関数は、`entropy`（450 ルール）、`tokenRatio`（124）、`matchesAny`（25）、`findMatch`・`setConfidence`・`containsAny`（各 3）、`startsWithAny`（1）と、Expr の組み込み（`len`、`split`、`max`、`min`、`replace`、`fromBase64`、`join`、`lower`、`repeat`、`map`）。変数は、`finding["secret"]`（456）、`finding["match"]`（8）、`attributes["path"]`（6）、`finding["fragment_raw"]`・`finding["match_start_idx"]`（各 5）、`finding["match_end_idx"]`（4）、`finding["match_line_start_idx"]`（2）、`finding["match_line_end_idx"]`・`finding["line"]`（各 1）。
 
@@ -2103,7 +2104,7 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 #### 20.8.7 確認していないこと
 
-- (a) の実装と、本体との検出の突き合わせ。上の表は betterleaks のエンジンで設定を削って測ったもの。
+- (a) の実装と本体との突き合わせは、B-298 で betterleaks のルールテストの入力 2507 件について行った（20.8.9）。上の表は betterleaks のエンジンで設定を削って測ったもの。
 - DB のセルの実データでの検出と誤検出、走査の速さ（今のエンジンとの比較を含む）。
 - `tokenRatio` が使う `cl100k_base` の表のライセンス（実装しないので調べていない）。
 - darwin と windows の大きさ。
@@ -2112,11 +2113,24 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 案 (a) のうち、取得、ビルドタグ、`[extend]` のキーと `filter` の評価までを実装した。`components`・`specificity`・`skipReport`・`valueGroup`、本体との突き合わせ、リリースへの組み込みは B-298。
 
-- **取り込み**: `[extend] useBetterleaks = true` は betterleaks `v2.0.3` の既定設定を足す。ファイルは `scripts/fetch-betterleaks-config.sh`（`task fetch:betterleaks-config`）が `internal/scan/betterleaks/betterleaks.toml` へ取得し、`Taskfile.yml` の `BETTERLEAKS_VERSION` と `BETTERLEAKS_SHA256` を確かめる（SHA-256 の違いと一致の両方を `internal/scan/fetch_betterleaks_test.go` で確かめる）。`path` だけの `pkcs12-file` は取り込まず（`disabledRules` で名指せる）、他のルールの `path` は捨てて全列に当てる（505 ルール）。`prefilter` は読み捨てる。`validate`・`analyze`・`revoke`・`confidence` は評価せず読み捨て、`components`・`specificity`・`skipReport`・`valueGroup` も読み捨てる（これらは利用者のファイルではキー名つきのエラー）。`disabledRules` は取り込んだルールの `id` も指せる。
+- **取り込み**: `[extend] useBetterleaks = true` は betterleaks `v2.0.3` の既定設定を足す。ファイルは `scripts/fetch-betterleaks-config.sh`（`task fetch:betterleaks-config`）が `internal/scan/betterleaks/betterleaks.toml` へ取得し、`Taskfile.yml` の `BETTERLEAKS_VERSION` と `BETTERLEAKS_SHA256` を確かめる（SHA-256 の違いと一致の両方を `internal/scan/fetch_betterleaks_test.go` で確かめる）。`path` だけの `pkcs12-file` は取り込まず（`disabledRules` で名指せる）、他のルールの `path` は捨てて全列に当てる（505 ルール）。`prefilter` は読み捨てる。`validate`・`analyze`・`revoke`・`confidence` は評価せず読み捨て、`components`・`specificity`・`skipReport`・`valueGroup` も B-293 の時点では読み捨てた（B-298 で扱う。20.8.9。これらは利用者のファイルではキー名つきのエラー）。`disabledRules` は取り込んだルールの `id` も指せる。未実装だった 4 キーは、20.8.8 の時点では本体と検出が違っていた。
 - **ビルドタグ**: 設定と評価器は `betterleaks_default` タグのビルドだけに入る（`betterleaks_on.go` / `betterleaks_off.go`、`filter_on.go` / `filter_off.go`）。タグなしのビルドは `expr` をリンクせず（`go list -deps` で `expr` が無いことを `betterleaks_off_test.go` が確かめる）、`useBetterleaks = true` と利用者の `filter` はタグ名を含むエラーになる。`task test` と `task lint` はタグなし、`gitleaks_default` だけ、`gitleaks_default,betterleaks_default` の 3 つで通す。`task build`・`task install`・GoReleaser・コンテナ・リリースは `gitleaks_default` のまま変えていない。
 - **優先順位**: 同じ `id` は強いほうが弱いほうを置き換え、強いほうの位置に並ぶ。低い順に gitleaks 標準（`useDefault`）、betterleaks、組み込みセット（`useBuiltin`）、利用者のルール（20.7 と同じく、標準の並び、betterleaks の並び、組み込みの並び、利用者の並び）。
 - **`filter`**: 取り込むルール集の最上位とルールに加え、利用者のファイルの最上位とルールにも書ける。`filter` は一致ごとに評価し、真ならその検出を捨てる（利用者の許可リスト・ルールの許可リストの前に見る）。betterleaks の最上位の `filter` は設定全体の `filter` になり、組み込みと利用者のルールを含む全ルールの検出に効く。利用者の最上位の `filter` も全ルールに効く。コンパイルの失敗は読み込み時のエラー、評価の失敗は検出を残して `WARN` を出す。警告はルールの `id` と `filter` の種類だけを持ち、値も、値を含みうる評価器のエラーも出さない（`Config.WithLogger` で受け取り、`scanrun` は実行のロガーを渡す）。`tokenRatio` は取り込むルール集では束縛して常に 0 を返し（`>= 2.5` の条件は偽）、利用者のファイルでは束縛しないのでコンパイルエラーになる。有効にする Expr の組み込みは 20.8 の一覧（`len`、`split`、`max`、`min`、`replace`、`fromBase64`、`join`、`lower`、`repeat`、`map`）だけで、`now`・`date`・`env` などは無効。`entropy` はバイト単位（`filterEntropy`）で、ルールの `entropy` の `shannonEntropy` は流用しない。`attributes` は空、`finding` は `secret`・`match`・`line`・`rule_id`・`description`・`confidence`・`context`・`captures`・`entropy`・`fragment_raw`・`match_start_idx`・`match_end_idx`・`match_line_start_idx`・`match_line_end_idx` を持つ（20.8.1 の一覧に加え、固定の形を揃えた）。`prefilter` は利用者のファイルでも今まで通りエラー。
-- **残る違い**: 上のとおり `components`・`specificity`・`skipReport`・`valueGroup` は未実装、`valueGroup` のルール（4 件）は 20.2 の捕捉グループの選び方のまま、`validate` / `analyze` / `revoke` は評価しない、base64 などの復号と allow 印は扱わない、`prefilter` と `path` だけのルールは取り込まない。README の「The betterleaks rules (experimental)」に書いた。
+- **残る違い（B-293 の時点）**: `components`・`specificity`・`skipReport`・`valueGroup` は未実装、`valueGroup` のルール（4 件）は 20.2 の捕捉グループの選び方のまま、`validate` / `analyze` / `revoke` は評価しない、base64 などの復号と allow 印は扱わない、`prefilter` と `path` だけのルールは取り込まない。README の「The betterleaks rules (experimental)」に書いた。
+
+#### 20.8.9 実装（B-298）
+
+betterleaks の既定ルール集の `components`・`specificity`・`skipReport`・`valueGroup` を実装し、betterleaks `v2.0.3` の本体とそのルールテストの入力 2507 件で突き合わせた。利用者のファイルではこの 4 キーは引き続きキー名つきのエラーで、タグなしのビルドの動きも変わらない。リリースへの組み込みは B-305 のまま。
+
+- **`valueGroup`**: 1 始まりの捕捉グループを秘密の値にする。0 か未指定は最初の空でないグループ、無ければ一致の全体。指定したグループが一致に加わらなければ値は空で、検出は残す。betterleaks の既定ルール集では、一致の全体の前後の `\n` をトリムし、`filter` の `finding["match"]` にもそのトリムした一致を渡す（`internal/scan/scan.go` の `rawForMatch`）。利用者のルールの `secretGroup` と 20.2 の挙動は変えない。
+- **`skipReport`**: そのルールの一致は単独では報告せず、部品としてだけ評価する。`components` の部品のルールは、そのルール自身の `components` をさらに展開しない（本体と同じ）。
+- **`components`**: `within` は本体と同じ行・桁の文法（`L`/`C`、`+`/`-`、`,` 区切り、省略で入力全体。`5L` は前後 4 行ずつ、単独の数字は桁）。`optional` でない部品が窓の中に 1 つも無ければ本体の検出を捨て、`optional` の部品はあれば組にする。組に使った部品と同じルール・位置・値の単独の検出は落とす。部品の `filter` と許可リストも本体と同じく当てる。
+- **`specificity`**: 位置が重なり、こちらの秘密の値が相手の秘密の値を含み、specificity が高いほうが低いほうの検出を消す（本体と、本体の部品の両方から）。同じ specificity では消さない。取り込んだ設定では specificity の高い順に走査し、結果の並びはルールの並び（ファイル順）に戻す。
+- **テスト入力の取得**: `scripts/fetch-betterleaks-rules.sh`（`task fetch:betterleaks-rules`）が betterleaks `v2.0.3` のソース tarball を `Taskfile.yml` に固定した `BETTERLEAKS_RULES_SHA256` で確かめて展開し、`rules/` の `rulebuilder` のテスト入力（2507 件、属性を含む）を `internal/scan/betterleaks/tests.json` へ書き出す。SHA-256 の違い・一致と、別の版を SHA-256 なしで指定したときの失敗を `internal/scan/fetch_betterleaks_rules_test.go` で確かめる。
+- **期待値ファイル**: `scripts/gen-betterleaks-expectations.py` が、固定した版の betterleaks 本体（`betterleaks fs`）に、既定設定から取り込みで落とす `path` と `prefilter` を除き（`path` だけのルールも除く）、復号と allow 印を切った設定（`--max-decode-depth=0`、`--no-allow-signatures`）で上の入力を走査させ、その結果（入力のテストごとのルール ID と秘密の値の SHA-256。値そのものはファイルに置かない）を `internal/scan/betterleaks/expected.json` に書く。版と生成手順はスクリプトとファイルに書いてあり、ファイルはコミットしてある。betterleaks の実体は `betterleaks v2.0.3` で、版が違えばスクリプトは失敗する。
+- **突き合わせ**: `internal/scan/betterleaks_compare_test.go`（`betterleaks_default` タグつき）が、取得した入力に `useBetterleaks = true` の設定を当てた結果を期待値ファイルと比べる。順序に依らない「ルール ID と秘密の値」の集合で比べ、betterleaks のバイナリなしで `task check` の中で動く。違いは理由付きの既知の一覧（`knownBetterleaksDiffs`）にあるものだけ許し、一覧にない違いと、もう起きない一覧の項目はテストを失敗させる。
+- **残る違い**: `tokenRatio` は取り込むルール集で常に 0 のため、`tokenRatio(...) >= 2.5` を含む `filter` が betterleaks 本体では捨てる 23 件の一致を `mysqldance` は残す（上の一覧に 1 件ずつ理由付きで挙げた。20.8.4 の表の 23 件と同じ）。`validate` / `analyze` / `revoke` は評価しない、base64 などの復号と allow 印は扱わない、`prefilter` と `path` だけのルールは取り込まない、`path` 属性は `filter` に渡さない。README の「The betterleaks rules (experimental)」に書いた。
 
 ## 21. PostgreSQL 向けのビューの静的検査の方針（B-115）
 

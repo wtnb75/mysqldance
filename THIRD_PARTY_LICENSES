@@ -39,7 +39,7 @@ betterleaks default configuration (config/betterleaks.toml)
 -----------------------------------------------------------
 
 The binaries built with the betterleaks_default tag (not the releases yet;
-B-298 adds it) embed config/betterleaks.toml of betterleaks v2.0.3,
+B-305 adds it) embed config/betterleaks.toml of betterleaks v2.0.3,
 https://github.com/betterleaks/betterleaks, as the rule set of
 `[extend] useBetterleaks = true`. It is not kept in this repository: it is
 fetched at build time (`task fetch:betterleaks-config`). When

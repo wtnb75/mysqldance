@@ -28,12 +28,12 @@ func init() {
 // parseBetterleaks reads the betterleaks default configuration (v2.0.3). It is
 // read as the rule set of this program ([extend] is not allowed in it). The
 // file-name paths of its rules are dropped (dropRulePaths, dropAllowlistPaths),
-// and a rule that has only a path (pkcs12-file) is left out. The keys of
-// betterleaks that this build does not implement yet (components, specificity,
-// skipReport, valueGroup), and validate, analyze, revoke and confidence, are
-// read and dropped here only. Its prefilter is ignored. Its filter expressions
-// are compiled with the functions of the filter evaluator; tokenRatio is
-// always false in this rule set.
+// and a rule that has only a path (pkcs12-file) is left out. Its components,
+// specificity, skipReport and valueGroup keys are read and applied by the
+// scanner. Its validate, analyze, revoke and confidence keys are read and
+// dropped here only. Its prefilter is ignored. Its filter expressions are
+// compiled with the functions of the filter evaluator; tokenRatio is always
+// false in this rule set.
 func parseBetterleaks(data []byte) (*Config, error) {
 	c, err := parseWith(data, parseOpts{noExtend: true, betterleaks: true})
 	if err != nil {
