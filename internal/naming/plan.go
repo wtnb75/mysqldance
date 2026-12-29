@@ -49,13 +49,14 @@ func shorten(esc string, maxLen int) string {
 // in every file of the database (so the files still sort together, schema
 // first), and is decided by the database and its tables alone.
 type Plan struct {
-	db         string
-	escape     func(string) string // EscapeName, or EscapeNameCaseSafe
-	dbEsc      string              // escape(db)
-	dbComp     string              // the database part used in file names
-	ownedComps []string            // every form of the database part IsOwned accepts
-	gz         string              // gzExt for a gzip run, else empty
-	jsonl      bool                // the JSON Lines names of --format jsonl
+	db              string
+	escape          func(string) string // EscapeName, or EscapeNameCaseSafe
+	dbEsc           string              // escape(db)
+	dbComp          string              // the database part used in file names
+	ownedComps      []string            // every form of the database part IsOwned accepts
+	gz              string              // gzExt for a gzip run, else empty
+	jsonl           bool                // the JSON Lines names of --format jsonl
+	otherSchemaFile string              // the schema file name of the other format (B-299)
 }
 
 // NewPlan returns the plan for db with the given tables. The database part is
@@ -85,11 +86,19 @@ type PlanOptions struct {
 
 // NewPlanWith is NewPlan with options.
 func NewPlanWith(db string, tables []string, opt PlanOptions) *Plan {
+	p := newPlanWithFormat(db, tables, opt, opt.JSONL)
+	p.otherSchemaFile = newPlanWithFormat(db, tables, opt, !opt.JSONL).SchemaFile()
+	return p
+}
+
+// newPlanWithFormat builds a Plan for the names of the format jsonl, with the
+// other options in opt.
+func newPlanWithFormat(db string, tables []string, opt PlanOptions, jsonl bool) *Plan {
 	esc := EscapeName
 	if opt.CaseSafe {
 		esc = EscapeNameCaseSafe
 	}
-	p := &Plan{db: db, escape: esc, dbEsc: esc(db), ownedComps: ownedComps(db), jsonl: opt.JSONL}
+	p := &Plan{db: db, escape: esc, dbEsc: esc(db), ownedComps: ownedComps(db), jsonl: jsonl}
 	if opt.Gzip {
 		p.gz = gzExt
 	}
@@ -172,6 +181,12 @@ func partLen(n int) int {
 
 // SchemaFile returns the schema file name of the database.
 func (p *Plan) SchemaFile() string { return p.dbComp + p.schemaSuffixOf() + p.gz }
+
+// OtherSchemaFile returns the schema file name of the other output format: the
+// JSON Lines schema file for a SQL plan, and the SQL schema file for a JSON
+// Lines plan, with the other options of the plan (B-299). An earlier dump of
+// the other format is compared when --format was switched.
+func (p *Plan) OtherSchemaFile() string { return p.otherSchemaFile }
 
 // RoutinesFile returns the name of the file that holds the routines of the
 // database (see RoutinesFile).

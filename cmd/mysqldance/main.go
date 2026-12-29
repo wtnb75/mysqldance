@@ -378,10 +378,11 @@ rule of a column). They count only as the first argument.
                              sql writes the SQL files of --target; jsonl writes
                              <db>.00-schema.json and <db>.10-data.<table>.jsonl
                              (JSON Lines; see the README). With jsonl, --target,
-                             --compress gzip, --archive tar, --summary, the
-                             masking flags, --rows-per-insert, --max-insert-bytes,
+                             --compress gzip, --archive tar, --summary,
+                             --rows-per-insert, --max-insert-bytes,
                              --no-transaction and --replace-unmappable are usage
-                             errors; --rows-per-file and --git-commit work
+                             errors; the masking flags, --rows-per-file and
+                             --git-commit work
       --no-transaction       with --target mysql, do not put START TRANSACTION
                              and COMMIT around the INSERT statements of a data
                              file. By default each file restores as one
@@ -711,7 +712,7 @@ rule of a column). They count only as the first argument.
 	gitPathGiven := false
 	// --target and the flags below cannot be combined with --format jsonl: even
 	// a value that changes nothing is refused when the flag was given.
-	targetGiven, rowsPerInsertGiven, maxInsertBytesGiven, maskContextGiven := false, false, false, false
+	targetGiven, rowsPerInsertGiven, maxInsertBytesGiven := false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		keepDailyGiven = keepDailyGiven || f.Name == "keep-daily"
 		keepWeeklyGiven = keepWeeklyGiven || f.Name == "keep-weekly"
@@ -720,7 +721,6 @@ rule of a column). They count only as the first argument.
 		targetGiven = targetGiven || f.Name == "target"
 		rowsPerInsertGiven = rowsPerInsertGiven || f.Name == "rows-per-insert"
 		maxInsertBytesGiven = maxInsertBytesGiven || f.Name == "max-insert-bytes"
-		maskContextGiven = maskContextGiven || f.Name == "mask-context"
 	})
 	usage := func(format string, a ...any) (dump.Options, error) {
 		_, _ = fmt.Fprintf(stderr, "mysqldance: "+format+"\n", a...)
@@ -761,12 +761,6 @@ rule of a column). They count only as the first argument.
 		return usage("--format %s cannot be combined with --archive %s", formatJSONL, archiveTar)
 	case format == formatJSONL && summaryOn:
 		return usage("--format %s cannot be combined with --summary", formatJSONL)
-	case format == formatJSONL && maskRules != "":
-		return usage("--format %s cannot be combined with --mask-rules", formatJSONL)
-	case format == formatJSONL && saltFile != "":
-		return usage("--format %s cannot be combined with --salt-file", formatJSONL)
-	case format == formatJSONL && maskContextGiven:
-		return usage("--format %s cannot be combined with --mask-context", formatJSONL)
 	case format == formatJSONL && rowsPerInsertGiven:
 		return usage("--format %s cannot be combined with --rows-per-insert", formatJSONL)
 	case format == formatJSONL && maxInsertBytesGiven:
@@ -1010,13 +1004,12 @@ rule of a column). They count only as the first argument.
 			}
 			opt.MaskSalt = &salt
 		}
-	} else if format != formatJSONL && (saltFile != "" || getenv(mask.SaltEnv) != "") {
+	} else if saltFile != "" || getenv(mask.SaltEnv) != "" {
 		// Without rules the salt is for the masking tags of column COMMENTs
 		// (B-194), which Run finds in the database. A salt that is only in the
 		// environment may be set for every run of a machine, so a bad one is not
 		// an error: it is as if there was none. A --salt-file is asked for, and
-		// Run refuses it when nothing uses it. JSON Lines refuses masking, and
-		// no tag can use the salt there, so the environment salt is ignored.
+		// Run refuses it when nothing uses it.
 		salt, err := mask.LoadSalt(saltFile, getenv)
 		switch {
 		case err == nil:

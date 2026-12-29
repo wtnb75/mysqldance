@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 )
 
 // MarkerPrefix starts the comment line that every output file of a masked run
@@ -30,5 +31,31 @@ func Fingerprint(salt *Salt) string {
 // was masked with rules (their hash) and a salt (its fingerprint). It holds no
 // time and no random value, so equal inputs give equal bytes.
 func Marker(rules *Rules, salt *Salt) string {
-	return MarkerPrefix + "rules=" + rules.Hash + " salt=" + Fingerprint(salt)
+	return MarkerLine(rules.Hash, Fingerprint(salt))
+}
+
+// MarkerLine returns the marker line for a rules hash and a salt fingerprint,
+// as Marker writes them.
+func MarkerLine(rulesHash, saltFingerprint string) string {
+	return MarkerPrefix + "rules=" + rulesHash + " salt=" + saltFingerprint
+}
+
+// MarkerParts takes a marker line apart into the rules hash and the salt
+// fingerprint that MarkerLine wrote. ok is false when mark is not a marker
+// line of that form (B-299).
+func MarkerParts(mark string) (rulesHash, saltFingerprint string, ok bool) {
+	rest, ok := strings.CutPrefix(mark, MarkerPrefix)
+	if !ok {
+		return "", "", false
+	}
+	rest, ok = strings.CutPrefix(rest, "rules=")
+	if !ok {
+		return "", "", false
+	}
+	rulesHash, saltFingerprint, ok = strings.Cut(rest, " salt=")
+	if !ok || rulesHash == "" || saltFingerprint == "" ||
+		strings.ContainsAny(rulesHash+saltFingerprint, " \t\r\n") {
+		return "", "", false
+	}
+	return rulesHash, saltFingerprint, true
 }

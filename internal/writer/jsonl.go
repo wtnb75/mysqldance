@@ -11,12 +11,16 @@ import (
 	"unicode/utf8"
 
 	"mysqldance/internal/datafile"
+	"mysqldance/internal/mask"
 	"mysqldance/internal/source"
 	"mysqldance/internal/sqlvalue"
 )
 
 // jsonlFormatVersion identifies the layout of <db>.00-schema.json. It changes
-// when the shape or the meaning of a field changes.
+// when the shape or the meaning of a field that is always written changes. A
+// field that is written only in some runs does not change it: "masked" is left
+// out of an unmasked schema, so unmasked output keeps the same bytes and the
+// same version (B-299).
 const jsonlFormatVersion = "mysqldance-jsonl-1"
 
 // jsonlFormatsDoc describes every value format a column of schema.json can
@@ -48,10 +52,19 @@ type jsonlFormats struct {
 type jsonlSchemaDoc struct {
 	Database string             `json:"database"`
 	Format   string             `json:"format"`
+	Masked   *jsonlMasked       `json:"masked,omitempty"`
 	Formats  jsonlFormats       `json:"formats"`
 	Null     string             `json:"null"`
 	Text     string             `json:"text"`
 	Tables   []jsonlSchemaTable `json:"tables"`
+}
+
+// jsonlMasked is the "masked" key of schema.json, written only when the run
+// masked (B-299): the rules hash and the salt fingerprint of the masked-output
+// marker, the same values as rules= and salt= of the SQL marker line.
+type jsonlMasked struct {
+	Rules string `json:"rules"`
+	Salt  string `json:"salt"`
 }
 
 type jsonlSchemaTable struct {
@@ -82,8 +95,12 @@ type jsonlSchemaColumn struct {
 // routines and events are reported by DropUnsupported, and WriteSchema warns
 // for each view. Indexes, foreign keys and CHECK constraints are not in
 // schema.json either (see the README).
+//
+// With a mark (Marked, B-299), schema.json carries a "masked" object with the
+// rules hash and salt fingerprint of the marker; data files carry no marker.
 type JSONL struct {
 	data datafile.Options
+	mark string
 }
 
 // NewJSONL returns a JSON Lines writer. opt.RowsPerFile splits a table into
@@ -92,6 +109,10 @@ func NewJSONL(opt datafile.Options) *JSONL { return &JSONL{data: opt} }
 
 // JSONL implements JSONLWriter.
 func (j *JSONL) JSONL() {}
+
+// SetMarker implements Marked. The rule hash and salt fingerprint of mark go
+// into schema.json's "masked" key; "" leaves it out.
+func (j *JSONL) SetMarker(mark string) { j.mark = mark }
 
 // NeedsDefs implements Writer: schema.json is built from the table definitions.
 func (j *JSONL) NeedsDefs() bool { return true }
@@ -152,11 +173,21 @@ type jsonlCol struct {
 }
 
 // WriteSchema implements Writer. Generated columns are left out with a
-// warning, and each view is not output with a warning.
+// warning, and each view is not output with a warning. With a marker set, the
+// document has the "masked" key (B-299).
 func (j *JSONL) WriteSchema(w io.Writer, s Schema) error {
+	var masked *jsonlMasked
+	if j.mark != "" {
+		rules, salt, ok := mask.MarkerParts(j.mark)
+		if !ok {
+			return fmt.Errorf("the masked-output marker is malformed")
+		}
+		masked = &jsonlMasked{Rules: rules, Salt: salt}
+	}
 	doc := jsonlSchemaDoc{
 		Database: s.DB,
 		Format:   jsonlFormatVersion,
+		Masked:   masked,
 		Formats:  jsonlFormatsDoc,
 		Null:     jsonlNullNote,
 		Text:     jsonlTextNote,

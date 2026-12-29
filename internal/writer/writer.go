@@ -163,12 +163,13 @@ func DropUnsupported(w Writer, triggers *[]schemafile.Trigger, routines *[]schem
 	return out
 }
 
-// Marked is implemented by a writer that can put the masked-output line (B-175)
-// at the top of every file it writes, right after the header settings (the
-// session settings of the file). mark is the whole line without its newline; ""
-// writes none, which leaves every file as it is without masking. Every SQL
-// writer of this package implements it; JSONL does not yet (masking is not
-// supported with --format jsonl, B-256).
+// Marked is implemented by a writer that records the masked-output marker
+// (B-175, B-299). mark is the whole line without its newline; "" resets it to
+// no marking, which leaves the output as it is without masking. Every SQL
+// writer of this package puts the line at the top of every file it writes,
+// right after the header settings (the session settings of the file). JSONL
+// writes no line: schema.json gets a "masked" object with the rules hash and
+// salt fingerprint of mark, and its data files carry no marker.
 type Marked interface {
 	SetMarker(mark string)
 }

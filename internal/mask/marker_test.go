@@ -75,3 +75,40 @@ func TestFingerprintValue(t *testing.T) {
 		t.Errorf("not hex: %q", got)
 	}
 }
+
+// MarkerParts takes the marker line back apart into the rules hash and the salt
+// fingerprint, and MarkerLine puts those two back into the same line (B-299).
+func TestMarkerParts(t *testing.T) {
+	r, err := Parse([]byte(markerRules), DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt := markerSalt(t, "0123456789-secret-salt")
+	mark := Marker(r, salt)
+	rules, fp, ok := MarkerParts(mark)
+	if !ok || rules != r.Hash || fp != Fingerprint(salt) {
+		t.Errorf("MarkerParts(%q) = %q, %q, %v; want %q, %q, true", mark, rules, fp, ok, r.Hash, Fingerprint(salt))
+	}
+	if got := MarkerLine(rules, fp); got != mark {
+		t.Errorf("MarkerLine(%q, %q) = %q, want %q", rules, fp, got, mark)
+	}
+	none := Marker(r, nil)
+	if rules, fp, ok := MarkerParts(none); !ok || rules != r.Hash || fp != "none" {
+		t.Errorf("MarkerParts(%q) = %q, %q, %v; want salt none", none, rules, fp, ok)
+	}
+	for _, bad := range []string{
+		"",
+		"rules=0123456789abcdef salt=01234567",
+		MarkerPrefix,
+		MarkerPrefix + "rules=0123456789abcdef",
+		MarkerPrefix + "salt=01234567",
+		MarkerPrefix + "rules= salt=01234567",
+		MarkerPrefix + "rules=0123456789abcdef salt=",
+		MarkerPrefix + "rules=012 3456789abcdef salt=01234567",
+		MarkerPrefix + "rules=0123456789abcdef salt=01234567\n",
+	} {
+		if rules, fp, ok := MarkerParts(bad); ok {
+			t.Errorf("MarkerParts(%q) = %q, %q, true; want false", bad, rules, fp)
+		}
+	}
+}

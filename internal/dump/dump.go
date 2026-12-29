@@ -382,9 +382,6 @@ func Run(ctx context.Context, opt Options) (err error) {
 		if opt.Gzip || opt.Archive || opt.Summary != nil {
 			return errors.New("the JSON Lines writer cannot be combined with Gzip, Archive or Summary")
 		}
-		if opt.Mask != nil || opt.MaskSalt != nil || opt.MaskSaltGiven || opt.MaskContext != "" || opt.StrictColumns || opt.StrictRules {
-			return errors.New("the JSON Lines writer cannot be combined with masking")
-		}
 	}
 	// The git settings are checked before anything connects or touches OutDir: a
 	// directory that cannot hold generations is a usage error, not a dump that
@@ -458,9 +455,6 @@ func Run(ctx context.Context, opt Options) (err error) {
 			// Tags that are all for tables with no rows in the output add nothing:
 			// without a rules file the run is then not a masked one.
 			if opt.Mask != nil || len(merged.Entries) > 0 {
-				if isJSONL(opt.Writer) {
-					return errors.New("the JSON Lines writer cannot be combined with masking tags (@mask:) in column comments")
-				}
 				opt.Mask = merged
 			}
 		}
