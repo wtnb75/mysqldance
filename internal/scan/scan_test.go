@@ -116,6 +116,49 @@ regexes = ['x']
 id = "r1"
 regex = 'a'
 `, []string{"targetRules"}},
+		// Keys that only the betterleaks default set reads and drops (B-293).
+		"component": {`
+[[rules]]
+id = "r1"
+regex = 'a'
+components = [{ id = "r2" }]
+`, []string{"r1", "components"}},
+		"specificity": {`
+[[rules]]
+id = "r1"
+regex = 'a'
+specificity = -10
+`, []string{"r1", "specificity"}},
+		"skipReport": {`
+[[rules]]
+id = "r1"
+regex = 'a'
+skipReport = true
+`, []string{"r1", "skipReport"}},
+		"valueGroup": {`
+[[rules]]
+id = "r1"
+regex = '(a)'
+valueGroup = 1
+`, []string{"r1", "valueGroup"}},
+		"confidence": {`
+[[rules]]
+id = "r1"
+regex = 'a'
+confidence = "high"
+`, []string{"r1", "confidence"}},
+		"analyze": {`
+[[rules]]
+id = "r1"
+regex = 'a'
+analyze = 'true'
+`, []string{"r1", "analyze"}},
+		"revoke": {`
+[[rules]]
+id = "r1"
+regex = 'a'
+revoke = 'true'
+`, []string{"r1", "revoke"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

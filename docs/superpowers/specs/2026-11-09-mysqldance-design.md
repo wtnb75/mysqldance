@@ -1877,24 +1877,29 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 
 ### 20.1 読むキー
 
-標準の `gitleaks.toml`（`internal/scan/gitleaks/gitleaks.toml`。リポジトリには置かず、`task fetch:gitleaks-config` が gitleaks v8.30.1 のタグから取得し、SHA-256 を確かめる。`task test` は事前に自動で実行する。20.7）が使うキーと、gitleaks が読む旧形式に合わせた。
+標準の `gitleaks.toml`（`internal/scan/gitleaks/gitleaks.toml`。リポジトリには置かず、`task fetch:gitleaks-config` が gitleaks v8.30.1 のタグから取得し、SHA-256 を確かめる。`task test` は事前に自動で実行する。20.7）と、betterleaks の既定設定（`internal/scan/betterleaks/betterleaks.toml`。`task fetch:betterleaks-config` が v2.0.3 のタグから取得し、SHA-256 を確かめる。20.8）が使うキーと、gitleaks が読む旧形式に合わせた。
 
 | 場所 | キー | 扱い |
 | --- | --- | --- |
 | 最上位 | `title`、`minVersion` | 読んで捨てる |
 | 最上位 | `[allowlist]`（旧形式）、`[[allowlists]]` | 全体の許可リスト |
+| 最上位 | `filter` | 一致ごとに評価し、真ならその検出を捨てる Expr の式。`betterleaks_default` タグつきのビルドだけ（20.8.8） |
+| 最上位 | `prefilter` | 対応しない（betterleaks の既定設定では読んで捨てる。利用者のファイルではエラー。20.8.2） |
 | 最上位 | `[[rules]]` | 検出ルール |
 | 最上位 | `[extend]` の `useBuiltin`、`disabledRules` | 組み込みのルール集を足す、ルールを外す（20.5） |
 | 最上位 | `[extend]` の `useDefault`（真偽値） | `true` で gitleaks の標準ルール集を足す。`gitleaks_default` タグつきのビルドだけ（20.7） |
+| 最上位 | `[extend]` の `useBetterleaks`（真偽値） | `true` で betterleaks の既定ルール集を足す。`betterleaks_default` タグつきのビルドだけ（20.8.8） |
 | ルール | `id`（必須、重複はエラー） | ルールの名前。報告に使う |
 | ルール | `regex`、`path`、`keywords`、`entropy`、`secretGroup` | 検出の条件 |
-| ルール | `validate`（`luhn`、`my_number`。gitleaks のキーではない） | 正規表現が見つけた秘密の値が検査を通ったときだけ検出とする（20.5） |
+| ルール | `filter` | 最上位の `filter` と同じく、そのルールの一致ごとに評価する（20.8.8） |
+| ルール | `validate`（`luhn`、`my_number`。gitleaks のキーではない） | 正規表現が見つけた秘密の値が検査を通ったときだけ検出とする（20.5）。betterleaks の既定設定では Expr の式で、読んで捨てる（20.8.3） |
+| ルール | `confidence`、`analyze`、`revoke`、`components`、`specificity`、`skipReport`、`valueGroup` | betterleaks の既定設定でだけ読み捨てる（B-298 まで未実装。20.8.8）。利用者のファイルではエラー |
 | ルール | `[rules.allowlist]`（旧形式）、`[[rules.allowlists]]` | ルールごとの許可リスト |
 | ルール | `description`、`tags` | 読んで捨てる |
 | 許可リスト | `regexes`、`regexTarget`（`secret`、`match`、`line`）、`stopwords`、`paths`、`condition`（`OR`、`AND`） | 検出の除外 |
 | 許可リスト | `description` | 読んで捨てる |
 
-上の表に無いキーは、キー名を添えてエラーにする。**読まずに捨てると検出が弱くなる**ため（例: `commits`、`targetRules`、複合ルールの `[[rules.required]]`、betterleaks の CEL 式）。`[extend]` の `path`（別のファイルを読む）は対応せず、エラーにする（`useBuiltin` と `disabledRules` は B-180、`useDefault` は B-204 で読む。20.5、20.7）。`commits` と `required` は読んで捨てると、`condition = "AND"` の許可リストが通りやすくなるなど、検出を弱める向きに効く。
+上の表に無いキーは、キー名を添えてエラーにする。**読まずに捨てると検出が弱くなる**ため（例: `commits`、`targetRules`、複合ルールの `[[rules.required]]`）。`[extend]` の `path`（別のファイルを読む）は対応せず、エラーにする（`useBuiltin` と `disabledRules` は B-180、`useDefault` は B-204、`useBetterleaks` は B-293 で読む。20.5、20.7、20.8.8）。`commits` と `required` は読んで捨てると、`condition = "AND"` の許可リストが通りやすくなるなど、検出を弱める向きに効く。
 
 ### 20.2 当てはめの意味（gitleaks に合わせた点と、変えた点）
 
@@ -2102,6 +2107,16 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 - DB のセルの実データでの検出と誤検出、走査の速さ（今のエンジンとの比較を含む）。
 - `tokenRatio` が使う `cl100k_base` の表のライセンス（実装しないので調べていない）。
 - darwin と windows の大きさ。
+
+#### 20.8.8 実装（B-293）
+
+案 (a) のうち、取得、ビルドタグ、`[extend]` のキーと `filter` の評価までを実装した。`components`・`specificity`・`skipReport`・`valueGroup`、本体との突き合わせ、リリースへの組み込みは B-298。
+
+- **取り込み**: `[extend] useBetterleaks = true` は betterleaks `v2.0.3` の既定設定を足す。ファイルは `scripts/fetch-betterleaks-config.sh`（`task fetch:betterleaks-config`）が `internal/scan/betterleaks/betterleaks.toml` へ取得し、`Taskfile.yml` の `BETTERLEAKS_VERSION` と `BETTERLEAKS_SHA256` を確かめる（SHA-256 の違いと一致の両方を `internal/scan/fetch_betterleaks_test.go` で確かめる）。`path` だけの `pkcs12-file` は取り込まず（`disabledRules` で名指せる）、他のルールの `path` は捨てて全列に当てる（505 ルール）。`prefilter` は読み捨てる。`validate`・`analyze`・`revoke`・`confidence` は評価せず読み捨て、`components`・`specificity`・`skipReport`・`valueGroup` も読み捨てる（これらは利用者のファイルではキー名つきのエラー）。`disabledRules` は取り込んだルールの `id` も指せる。
+- **ビルドタグ**: 設定と評価器は `betterleaks_default` タグのビルドだけに入る（`betterleaks_on.go` / `betterleaks_off.go`、`filter_on.go` / `filter_off.go`）。タグなしのビルドは `expr` をリンクせず（`go list -deps` で `expr` が無いことを `betterleaks_off_test.go` が確かめる）、`useBetterleaks = true` と利用者の `filter` はタグ名を含むエラーになる。`task test` と `task lint` はタグなし、`gitleaks_default` だけ、`gitleaks_default,betterleaks_default` の 3 つで通す。`task build`・`task install`・GoReleaser・コンテナ・リリースは `gitleaks_default` のまま変えていない。
+- **優先順位**: 同じ `id` は強いほうが弱いほうを置き換え、強いほうの位置に並ぶ。低い順に gitleaks 標準（`useDefault`）、betterleaks、組み込みセット（`useBuiltin`）、利用者のルール（20.7 と同じく、標準の並び、betterleaks の並び、組み込みの並び、利用者の並び）。
+- **`filter`**: 取り込むルール集の最上位とルールに加え、利用者のファイルの最上位とルールにも書ける。`filter` は一致ごとに評価し、真ならその検出を捨てる（利用者の許可リスト・ルールの許可リストの前に見る）。betterleaks の最上位の `filter` は設定全体の `filter` になり、組み込みと利用者のルールを含む全ルールの検出に効く。利用者の最上位の `filter` も全ルールに効く。コンパイルの失敗は読み込み時のエラー、評価の失敗は検出を残して `WARN` を出す。警告はルールの `id` と `filter` の種類だけを持ち、値も、値を含みうる評価器のエラーも出さない（`Config.WithLogger` で受け取り、`scanrun` は実行のロガーを渡す）。`tokenRatio` は取り込むルール集では束縛して常に 0 を返し（`>= 2.5` の条件は偽）、利用者のファイルでは束縛しないのでコンパイルエラーになる。有効にする Expr の組み込みは 20.8 の一覧（`len`、`split`、`max`、`min`、`replace`、`fromBase64`、`join`、`lower`、`repeat`、`map`）だけで、`now`・`date`・`env` などは無効。`entropy` はバイト単位（`filterEntropy`）で、ルールの `entropy` の `shannonEntropy` は流用しない。`attributes` は空、`finding` は `secret`・`match`・`line`・`rule_id`・`description`・`confidence`・`context`・`captures`・`entropy`・`fragment_raw`・`match_start_idx`・`match_end_idx`・`match_line_start_idx`・`match_line_end_idx` を持つ（20.8.1 の一覧に加え、固定の形を揃えた）。`prefilter` は利用者のファイルでも今まで通りエラー。
+- **残る違い**: 上のとおり `components`・`specificity`・`skipReport`・`valueGroup` は未実装、`valueGroup` のルール（4 件）は 20.2 の捕捉グループの選び方のまま、`validate` / `analyze` / `revoke` は評価しない、base64 などの復号と allow 印は扱わない、`prefilter` と `path` だけのルールは取り込まない。README の「The betterleaks rules (experimental)」に書いた。
 
 ## 21. PostgreSQL 向けのビューの静的検査の方針（B-115）
 

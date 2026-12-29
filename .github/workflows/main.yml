@@ -17,12 +17,14 @@ jobs:
     - uses: wtnb75/actions/gotest@v1
       with:
         html-output-dir: coverage
-    # The build with the standard gitleaks rules embedded (B-204). The step
-    # above runs without the tag (and skips the tests that read the fetched file).
-    - name: Test with the gitleaks_default tag
+    # The build with the standard gitleaks rules embedded (B-204) and the
+    # betterleaks rules and Expr filter evaluator (B-293). The step above runs
+    # without the tags (and skips the tests that read the fetched files).
+    - name: Test with the gitleaks_default and betterleaks_default tags
       run: |
         scripts/fetch-gitleaks-config.sh
-        go test -tags gitleaks_default ./...
+        scripts/fetch-betterleaks-config.sh
+        go test -tags gitleaks_default,betterleaks_default ./...
     # Collects the coverage HTML into publish/coverage and uploads it as the Pages artifact.
     - uses: wtnb75/actions/merge-pages@v1
       with:

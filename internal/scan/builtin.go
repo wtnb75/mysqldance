@@ -69,22 +69,25 @@ func builtin(name string) (*Config, error) {
 }
 
 // applyExtend adds the rule sets that [extend] useDefault (the standard gitleaks
-// rules) and useBuiltin name to c, and takes out the rules of disabledRules.
-// The standard rules come first, then the built-in ones in the order of
-// useBuiltin and of each file; the file's own rules follow. A rule replaces an
-// earlier rule that has the same id, so the file wins over the built-in sets,
-// and they win over the standard rules. A name that is not a built-in rule
-// set, and a disabled id that no rule has, are errors: a typo must not leave a
-// rule on that the file meant to turn off.
+// rules), useBetterleaks (the betterleaks default rules) and useBuiltin name to
+// c, and takes out the rules of disabledRules. In order of priority, low to
+// high, they are: the standard rules, the betterleaks rules, the built-in ones
+// in the order of useBuiltin and of each file, and the file's own rules. A rule
+// replaces an earlier rule that has the same id and takes the stronger rule's
+// position, so the file wins over the built-in sets, they win over betterleaks,
+// and it wins over the standard rules. A name that is not a built-in rule set,
+// and a disabled id that no rule has, are errors: a typo must not leave a rule
+// on that the file meant to turn off.
 func (p *parser) applyExtend(c *Config, ext extendDoc) {
 	useDefault := ext.UseDefault != nil && *ext.UseDefault
-	if !useDefault && len(ext.UseBuiltin) == 0 && len(ext.DisabledRules) == 0 {
+	useBetterleaks := ext.UseBetterleaks != nil && *ext.UseBetterleaks
+	if !useDefault && !useBetterleaks && len(ext.UseBuiltin) == 0 && len(ext.DisabledRules) == 0 {
 		return
 	}
-	var std []*rule
+	var std, better, builtinRules []*rule
 	var omitted []string
-	var rules []*rule
 	var global []*allowlist
+	var betterFilters []*filterExpr
 	if useDefault {
 		d, err := loadDefaultRules()
 		if err != nil {
@@ -92,8 +95,20 @@ func (p *parser) applyExtend(c *Config, ext extendDoc) {
 			p.errorf("[extend] useDefault: %w", err)
 		} else {
 			std = slices.Clone(d.rules)
-			omitted = d.omitted
+			omitted = append(omitted, d.omitted...)
 			global = append(global, d.global...)
+		}
+	}
+	if useBetterleaks {
+		d, err := loadBetterleaksRules()
+		if err != nil {
+			p.defaultFailed = true
+			p.errorf("[extend] useBetterleaks: %w", err)
+		} else {
+			better = slices.Clone(d.rules)
+			omitted = append(omitted, d.omitted...)
+			global = append(global, d.global...)
+			betterFilters = append(betterFilters, d.filters...)
 		}
 	}
 	seenSet := map[string]bool{}
@@ -111,20 +126,35 @@ func (p *parser) applyExtend(c *Config, ext extendDoc) {
 			p.errs = append(p.errs, err)
 			continue
 		}
-		rules = append(rules, b.rules...)
+		builtinRules = append(builtinRules, b.rules...)
 		global = append(global, b.global...)
 	}
-	// A built-in rule replaces the standard rule of the same id, and takes the
-	// built-in rule's position (after the standard rules that remain): this is
-	// the order of spec 20.7, checked by TestUseDefaultAddsTheStandardRulesBelowTheUsersOwn.
-	std = slices.DeleteFunc(std, func(s *rule) bool {
-		return slices.ContainsFunc(rules, func(r *rule) bool { return r.id == s.id })
-	})
-	rules = append(std, rules...)
 	own := map[string]bool{}
 	for _, r := range c.rules {
 		own[r.id] = true
 	}
+	betterIDs := map[string]bool{}
+	for _, r := range better {
+		betterIDs[r.id] = true
+	}
+	builtinIDs := map[string]bool{}
+	for _, r := range builtinRules {
+		builtinIDs[r.id] = true
+	}
+	// The rules of a weaker set stay only when no stronger set has their id.
+	// A replacement keeps the stronger rule's position.
+	std = slices.DeleteFunc(std, func(s *rule) bool {
+		return betterIDs[s.id] || builtinIDs[s.id] || own[s.id]
+	})
+	better = slices.DeleteFunc(better, func(r *rule) bool {
+		return builtinIDs[r.id] || own[r.id]
+	})
+	builtinRules = slices.DeleteFunc(builtinRules, func(r *rule) bool { return own[r.id] })
+	rules := make([]*rule, 0, len(std)+len(better)+len(builtinRules)+len(c.rules))
+	rules = append(rules, std...)
+	rules = append(rules, better...)
+	rules = append(rules, builtinRules...)
+	rules = append(rules, c.rules...)
 	known := map[string]bool{}
 	for _, id := range omitted {
 		known[id] = true
@@ -132,11 +162,6 @@ func (p *parser) applyExtend(c *Config, ext extendDoc) {
 	for _, r := range rules {
 		known[r.id] = true
 	}
-	for id := range own {
-		known[id] = true
-	}
-	rules = slices.DeleteFunc(rules, func(r *rule) bool { return own[r.id] })
-	rules = append(rules, c.rules...)
 	for _, id := range ext.DisabledRules {
 		if !known[id] {
 			p.errorf("[extend] disabledRules: no rule has the id %q", id)
@@ -145,4 +170,7 @@ func (p *parser) applyExtend(c *Config, ext extendDoc) {
 	rules = slices.DeleteFunc(rules, func(r *rule) bool { return slices.Contains(ext.DisabledRules, r.id) })
 	c.rules = rules
 	c.global = append(global, c.global...)
+	if len(betterFilters) > 0 {
+		c.filters = append(betterFilters, c.filters...)
+	}
 }
