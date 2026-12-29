@@ -351,8 +351,8 @@ func TestSummarizeAcrossCompressionSwitch(t *testing.T) {
 }
 
 // When the 3 bytes of ".gz" change how a name is shortened, the earlier and the
-// new file have different names, so they are two units: removed and added, as
-// for any other change of a name's spelling (B-263).
+// new file are still one unit: --summary groups the database and table parts by
+// the hash of the escaped name (B-297).
 func TestSummarizeAcrossCompressionSwitchShortenedName(t *testing.T) {
 	db, table := strings.Repeat("d", 120), strings.Repeat("t", 120)
 	plain := naming.NewPlan(db, []string{table})
@@ -367,12 +367,178 @@ func TestSummarizeAcrossCompressionSwitchShortenedName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []unitWant{
-		{db, naming.KindData, table, StatusRemoved, 0, 2, 1, 0},
-		{db, naming.KindData, table, StatusAdded, 3, 0, 0, 1},
-	}
+	want := []unitWant{{db, naming.KindData, table, StatusChanged, 1, 0, 1, 1}}
 	if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
 		t.Errorf("units: got %+v, want %+v", got, want)
+	}
+}
+
+// A shortened database part and a shortened table part each stay one unit
+// across switching --compress in either direction (B-297). The table name shown
+// is the spelling of the new dump.
+func TestSummarizeAcrossCompressionSwitchOfShortenedParts(t *testing.T) {
+	for _, tc := range []struct {
+		name, db, table                   string
+		plainShortensDB, gzShortensDB     bool
+		plainShortensTable, gzShortensTbl bool
+	}{
+		{"database part", strings.Repeat("d", 120), strings.Repeat("t", 120), false, true, false, false},
+		{"table part", "shop", strings.Repeat("t", 238), false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := naming.NewPlan(tc.db, []string{tc.table})
+			gz := naming.NewPlanWith(tc.db, []string{tc.table}, naming.PlanOptions{Gzip: true})
+			if plain.DBShortened() != tc.plainShortensDB || gz.DBShortened() != tc.gzShortensDB ||
+				plain.TableShortened(tc.table, 1) != tc.plainShortensTable || gz.TableShortened(tc.table, 1) != tc.gzShortensTbl {
+				t.Fatalf("the test needs another shortening: DB %v/%v, table %v/%v",
+					plain.DBShortened(), gz.DBShortened(), plain.TableShortened(tc.table, 1), gz.TableShortened(tc.table, 1))
+			}
+			for _, dirCase := range []struct {
+				name                  string
+				beforeGzip, afterGzip bool
+			}{
+				{"none to gzip", false, true},
+				{"gzip to none", true, false},
+			} {
+				t.Run(dirCase.name, func(t *testing.T) {
+					beforePlan, afterPlan := plain, plain
+					if dirCase.beforeGzip {
+						beforePlan = gz
+					}
+					if dirCase.afterGzip {
+						afterPlan = gz
+					}
+					dir := t.TempDir()
+					beforeBody := rowsFile("(1)", "(2)")
+					if dirCase.beforeGzip {
+						writeAll(t, dir, map[string]string{beforePlan.DataFile(tc.table): gzipText(t, beforeBody, gzip.DefaultCompression)})
+					} else {
+						writeAll(t, dir, map[string]string{beforePlan.DataFile(tc.table): beforeBody})
+					}
+					afterFiles := map[string]string{afterPlan.DataFile(tc.table): rowsFile("(1)", "(2)", "(3)")}
+					var st *stage
+					if dirCase.afterGzip {
+						st = stageAllGzip(t, dir, afterFiles)
+					} else {
+						st = stageAll(t, dir, afterFiles)
+					}
+					sum, err := summarize(context.Background(), dir, []string{tc.db}, map[string]*naming.Plan{tc.db: afterPlan}, st.files)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := []unitWant{{tc.db, naming.KindData, afterPlan.TableComponent(tc.table, 1), StatusChanged, 1, 0, 1, 1}}
+					if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+						t.Errorf("units: got %+v, want %+v", got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// A change of the part count can shorten a table part differently, and it
+// stays one unit in either direction (B-297).
+func TestSummarizeAcrossPartCountOfAShortenedTable(t *testing.T) {
+	db, table := "shop", strings.Repeat("t", 235)
+	plan := naming.NewPlan(db, []string{table})
+	if plan.TableShortened(table, 1) || !plan.TableShortened(table, 2) {
+		t.Fatal("the test needs the table part to be shortened by the second part only")
+	}
+	parts := func() map[string]string {
+		names := plan.DataFileParts(table, 2)
+		return map[string]string{
+			names[0]: "INSERT INTO `t` VALUES\n(1),\n(2);\n",
+			names[1]: "INSERT INTO `t` VALUES\n(3),\n(4);\n",
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		beforePart int
+		afterPart  int
+	}{
+		{"single to split", 1, 2},
+		{"split to single", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.beforePart == 1 {
+				writeAll(t, dir, map[string]string{plan.DataFile(table): rowsFile("(1)", "(2)", "(3)", "(4)")})
+			} else {
+				writeAll(t, dir, parts())
+			}
+			after := map[string]string{}
+			if tc.afterPart == 1 {
+				after[plan.DataFile(table)] = rowsFile("(1)", "(2)", "(3)", "(4)")
+			} else {
+				after = parts()
+			}
+			st := stageAll(t, dir, after)
+			sum, err := summarize(context.Background(), dir, []string{db}, map[string]*naming.Plan{db: plan}, st.files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []unitWant{{db, naming.KindData, plan.TableComponent(table, tc.afterPart), StatusChanged, 0, 0, tc.beforePart, tc.afterPart}}
+			if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+				t.Errorf("units: got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A split under --compress gzip on a database whose part is shortened stays one
+// unit with the earlier single file (B-297).
+func TestSummarizeAcrossCompressionAndPartCountOfAShortenedDatabase(t *testing.T) {
+	db, table := strings.Repeat("d", 120), strings.Repeat("t", 120)
+	plain := naming.NewPlan(db, []string{table})
+	gz := naming.NewPlanWith(db, []string{table}, naming.PlanOptions{Gzip: true})
+	if plain.DBShortened() || !gz.DBShortened() {
+		t.Fatal("the test needs the database part to be shortened by .gz only")
+	}
+	dir := t.TempDir()
+	writeAll(t, dir, map[string]string{plain.DataFile(table): rowsFile("(1)", "(2)", "(3)", "(4)")})
+	names := gz.DataFileParts(table, 2)
+	st := stageAllGzip(t, dir, map[string]string{
+		names[0]: "INSERT INTO `t` VALUES\n(1),\n(2);\n",
+		names[1]: "INSERT INTO `t` VALUES\n(3),\n(4);\n",
+	})
+	sum, err := summarize(context.Background(), dir, []string{db}, map[string]*naming.Plan{db: gz}, st.files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []unitWant{{db, naming.KindData, gz.TableComponent(table, 2), StatusChanged, 0, 0, 1, 2}}
+	if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+		t.Errorf("units: got %+v, want %+v", got, want)
+	}
+}
+
+// When the earlier dump has both the shortened and the unshortened spelling of
+// a table, they are one unit and all its files are read, in a fixed order
+// (B-297).
+func TestSummarizeMergesBothSpellingsOnOneSide(t *testing.T) {
+	db, table := "shop", strings.Repeat("t", 238)
+	plain := naming.NewPlan(db, []string{table})
+	gz := naming.NewPlanWith(db, []string{table}, naming.PlanOptions{Gzip: true})
+	if plain.TableShortened(table, 1) || !gz.TableShortened(table, 1) {
+		t.Fatal("the test needs the table part to be shortened by .gz only")
+	}
+	dir := t.TempDir()
+	writeAll(t, dir, map[string]string{
+		plain.DataFile(table): rowsFile("(1)", "(2)"),
+		gz.DataFile(table):    gzipText(t, rowsFile("(3)", "(4)"), gzip.DefaultCompression),
+	})
+	st := stageAllGzip(t, dir, map[string]string{
+		gz.DataFile(table): rowsFile("(1)", "(2)", "(3)", "(4)", "(5)"),
+	})
+	sum, err := summarize(context.Background(), dir, []string{db}, map[string]*naming.Plan{db: gz}, st.files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []unitWant{{db, naming.KindData, gz.TableComponent(table, 1), StatusChanged, 1, 0, 2, 1}}
+	if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+		t.Errorf("units: got %+v, want %+v", got, want)
+	}
+	if !sum.Units[0].Exact {
+		t.Error("the unit is not exact")
 	}
 }
 

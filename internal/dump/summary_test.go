@@ -298,3 +298,98 @@ func TestSummarizeFailsWhenAnEarlierFileCannotBeRead(t *testing.T) {
 		t.Fatal("want an error for an unreadable earlier file")
 	}
 }
+
+// A removed data unit shows the table spelling of the earlier dump, also when
+// that spelling is shortened (B-297).
+func TestSummarizeRemovedShortenedTableShowsEarlierSpelling(t *testing.T) {
+	db, table := "shop", strings.Repeat("t", 300)
+	plan := naming.NewPlan(db, []string{table})
+	component := plan.TableComponent(table, 1)
+	if component == table {
+		t.Fatal("the test needs the table part to be shortened")
+	}
+	dir := t.TempDir()
+	writeAll(t, dir, map[string]string{plan.DataFile(table): rowsFile("(1)", "(2)")})
+	sum, err := summarize(context.Background(), dir, []string{db}, map[string]*naming.Plan{db: plan}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []unitWant{{db, naming.KindData, component, StatusRemoved, 0, 2, 1, 0}}
+	if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+		t.Errorf("units:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// Two different tables stay two units even when their shortened table parts
+// share their head, and switching to the case-safe escape keeps the two
+// spellings as separate units (B-297).
+func TestSummarizeKeepsDifferentTablesAndCaseSafeSpellingsApart(t *testing.T) {
+	t.Run("same head, different table", func(t *testing.T) {
+		db := "shop"
+		base := strings.Repeat("t", 300)
+		t1, t2 := base+"a", base+"b"
+		plan := naming.NewPlan(db, []string{t1, t2})
+		c1, c2 := plan.TableComponent(t1, 1), plan.TableComponent(t2, 1)
+		if len(c1) < 16 || len(c2) < 16 || c1 == c2 || c1[:len(c1)-16] != c2[:len(c2)-16] {
+			t.Fatalf("the test needs shortened table parts with the same head: %q, %q", c1, c2)
+		}
+		dir := t.TempDir()
+		writeAll(t, dir, map[string]string{
+			plan.DataFile(t1): rowsFile("(1)"),
+			plan.DataFile(t2): rowsFile("(1)"),
+		})
+		st := stageAll(t, dir, map[string]string{
+			plan.DataFile(t1): rowsFile("(1)", "(2)"),
+			plan.DataFile(t2): rowsFile("(1)"),
+		})
+		sum, err := summarize(context.Background(), dir, []string{db}, map[string]*naming.Plan{db: plan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := gotUnits(sum)
+		if len(got) != 2 {
+			t.Fatalf("units = %+v, want two data units", got)
+		}
+		byTable := map[string]unitWant{}
+		for _, u := range got {
+			byTable[u.Table] = u
+		}
+		want := []unitWant{
+			{db, naming.KindData, c1, StatusChanged, 1, 0, 1, 1},
+			{db, naming.KindData, c2, StatusUnchanged, 0, 0, 1, 1},
+		}
+		for _, w := range want {
+			if u, ok := byTable[w.Table]; !ok || u != w {
+				t.Errorf("unit %s = %+v (present %v), want %+v", w.Table, u, ok, w)
+			}
+		}
+	})
+
+	t.Run("case-safe switch", func(t *testing.T) {
+		db, table := "Shop", "Orders"
+		plain := naming.NewPlan(db, []string{table})
+		safe := naming.NewPlanCaseSafe(db, []string{table}, true)
+		dir := t.TempDir()
+		writeAll(t, dir, map[string]string{
+			plain.SchemaFile():    "a\nb\n",
+			plain.DataFile(table): rowsFile("(1)", "(2)"),
+		})
+		st := stageAll(t, dir, map[string]string{
+			safe.SchemaFile():    "a\nb\n",
+			safe.DataFile(table): rowsFile("(1)", "(2)", "(3)"),
+		})
+		sum, err := summarize(context.Background(), dir, []string{db}, map[string]*naming.Plan{db: safe}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []unitWant{
+			{db, naming.KindSchema, "", StatusAdded, 2, 0, 0, 1},
+			{db, naming.KindSchema, "", StatusRemoved, 0, 2, 1, 0},
+			{db, naming.KindData, naming.EscapeNameCaseSafe(table), StatusAdded, 3, 0, 0, 1},
+			{db, naming.KindData, naming.EscapeName(table), StatusRemoved, 0, 2, 1, 0},
+		}
+		if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+			t.Errorf("units:\n got %+v\nwant %+v", got, want)
+		}
+	})
+}

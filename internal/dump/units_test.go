@@ -95,8 +95,65 @@ func TestOwnedUnitsAreInFileNameOrder(t *testing.T) {
 	}
 }
 
-// Files that spell the database part differently are not one stream: a unit
-// holds the files of one spelling.
+// The shortened and the unshortened spelling of a name are one unit (B-297):
+// --summary groups the database and table parts by the hash of the escaped
+// name. All the files of both spellings stay in the unit.
+func TestOwnedUnitsMergesShortenedAndUnshortenedSpellings(t *testing.T) {
+	assertOneUnit := func(t *testing.T, units []fileUnit, want []string) {
+		t.Helper()
+		var got []string
+		for _, u := range units {
+			got = append(got, u.Files...)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("unit files = %v, want %v", got, want)
+		}
+	}
+	t.Run("database part", func(t *testing.T) {
+		dir := t.TempDir()
+		db, table := strings.Repeat("d", 120), strings.Repeat("t", 120)
+		plain := naming.NewPlan(db, []string{table})
+		gz := naming.NewPlanWith(db, []string{table}, naming.PlanOptions{Gzip: true})
+		if plain.DBShortened() || !gz.DBShortened() {
+			t.Fatal("the test needs the database part to be shortened by .gz only")
+		}
+		files := []string{plain.SchemaFile(), gz.SchemaFile(), plain.DataFile(table), gz.DataFile(table)}
+		touchFiles(t, dir, files...)
+		units, err := ownedUnits(dir, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := unitKeys(units), []string{"schema/", "data/" + table}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("units = %v, want %v", got, want)
+		}
+		assertOneUnit(t, units, files)
+	})
+	t.Run("table part", func(t *testing.T) {
+		dir := t.TempDir()
+		db, table := "shop", strings.Repeat("t", 238)
+		plain := naming.NewPlan(db, []string{table})
+		gz := naming.NewPlanWith(db, []string{table}, naming.PlanOptions{Gzip: true})
+		if plain.TableShortened(table, 1) || !gz.TableShortened(table, 1) {
+			t.Fatal("the test needs the table part to be shortened by .gz only")
+		}
+		files := []string{plain.DataFile(table), gz.DataFile(table)}
+		touchFiles(t, dir, files...)
+		units, err := ownedUnits(dir, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(units) != 1 {
+			t.Fatalf("units = %v, want one data unit", unitKeys(units))
+		}
+		assertOneUnit(t, units, files)
+	})
+}
+
+// Files that spell the database part with the case-safe escape and with the
+// plain escape are not one stream: the two spellings of a name have different
+// hashes, so a unit holds the files of one spelling (B-130, B-297).
 func TestOwnedUnitsKeepsSpellingsOfTheDatabasePartApart(t *testing.T) {
 	dir := t.TempDir()
 	plan := naming.NewPlan("Shop", nil)
