@@ -2,8 +2,12 @@ package gitgen
 
 import (
 	"context"
+	"log/slog"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -92,6 +96,89 @@ func TestKeepWeeklyMirrorsTheDailyTip(t *testing.T) {
 	}
 	if got := runGit(t, dir, "rev-parse", "--abbrev-ref", "HEAD"); got != "daily/2026-11-28" {
 		t.Fatalf("HEAD = %s, want the daily branch", got)
+	}
+}
+
+// writeWeekly reads the tip with "git log", whose log.showSignature prints a
+// verification status ahead of the commit fields (and fails when the check
+// fails), so the command turns the setting off with -c: git 2.7.4 has no
+// --no-show-signature (the git given here refuses it, as 2.7.4 does). A signed
+// commit gives the same weekly commit either way.
+func TestWriteWeeklyIgnoresLogShowSignature(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script")
+	}
+	isolateGit(t)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	initRepo(t, dir)
+	// A fake gpg signs the tip and answers the check with a status line git
+	// prints ahead of the commit fields.
+	gpg := filepath.Join(t.TempDir(), "gpg")
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in\n" +
+		"  *--verify*)\n" +
+		"    cat >/dev/null\n" +
+		"    echo '[GNUPG:] GOODSIG fake Fake'\n" +
+		"    exit 0;;\n" +
+		"esac\n" +
+		"cat >/dev/null\n" +
+		"echo '[GNUPG:] SIG_CREATED D 1 8 00 0 0 0 0 fake' >&2\n" +
+		"printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nAAAA\\n-----END PGP SIGNATURE-----\\n'\n"
+	if err := os.WriteFile(gpg, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "config", "gpg.program", gpg)
+	runGit(t, dir, "config", "user.signingkey", "fake")
+	writeFile(t, dir, "a.sql", "one\n")
+	runGit(t, dir, "add", "a.sql")
+	runGit(t, dir, "commit", "-q", "-S", "-m", "signed generation")
+	tip := runGit(t, dir, "rev-parse", "HEAD")
+	if !strings.Contains(runGit(t, dir, "-c", "log.showSignature=false", "cat-file", "commit", tip), "gpgsig") {
+		t.Fatal("test setup: the tip is not signed")
+	}
+
+	// The wrapper is a git that does not know --no-show-signature.
+	old := filepath.Join(t.TempDir(), "git-old")
+	wrapper := "#!/bin/sh\n" +
+		"for a in \"$@\"; do\n" +
+		"  if [ \"$a\" = \"--no-show-signature\" ]; then\n" +
+		"    echo \"fatal: unrecognized argument: $a\" >&2\n" +
+		"    exit 128\n" +
+		"  fi\n" +
+		"done\n" +
+		"exec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(old, []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	r := repo{dir: dir, bin: old}
+	root, err := ensureRoot(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "config", "log.showSignature", "true")
+	if _, err := writeWeekly(ctx, r, root, tip, "weekly/2026-W48", slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("writeWeekly with log.showSignature=true: %v", err)
+	}
+	const format = "%an|%ae|%ad|%cn|%ce|%cd|%T|%B"
+	got, err := exec.Command("git", "-C", dir, "-c", "log.showSignature=false", "log", "-1", "--date=raw", "--format="+format, "weekly/2026-W48").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := exec.Command("git", "-C", dir, "-c", "log.showSignature=false", "log", "-1", "--date=raw", "--format="+format, tip).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("weekly commit\n%s\ntip commit\n%s", got, want)
+	}
+	if got := runGit(t, dir, "rev-parse", "weekly/2026-W48^"); got != root {
+		t.Fatalf("weekly parent = %s, want the root", got)
 	}
 }
 
