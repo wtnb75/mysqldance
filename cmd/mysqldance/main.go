@@ -378,11 +378,10 @@ rule of a column). They count only as the first argument.
                              sql writes the SQL files of --target; jsonl writes
                              <db>.00-schema.json and <db>.10-data.<table>.jsonl
                              (JSON Lines; see the README). With jsonl, --target,
-                             --compress gzip, --archive tar, --summary,
-                             --rows-per-insert, --max-insert-bytes,
+                             --summary, --rows-per-insert, --max-insert-bytes,
                              --no-transaction and --replace-unmappable are usage
-                             errors; the masking flags, --rows-per-file and
-                             --git-commit work
+                             errors; the masking flags, --rows-per-file,
+                             --git-commit, --compress gzip and --archive tar work
       --no-transaction       with --target mysql, do not put START TRANSACTION
                              and COMMIT around the INSERT statements of a data
                              file. By default each file restores as one
@@ -450,8 +449,9 @@ rule of a column). They count only as the first argument.
                              --format jsonl; default 0 = no split; an error
                              with --target d1)
       --compress METHOD      none (default) or gzip: write every file as
-                             FILE.sql.gz. Cannot be combined with --git-commit;
-                             see the README
+                             FILE.gz (FILE.sql.gz, or FILE.json.gz and
+                             FILE.jsonl.gz with --format jsonl). Cannot be
+                             combined with --git-commit; see the README
       --archive FORMAT       none (default) or tar: write the output as one tar
                              file at the path of -o, replaced by one rename.
                              Cannot be combined with --compress gzip,
@@ -755,10 +755,6 @@ rule of a column). They count only as the first argument.
 		return usage("--archive tar cannot be combined with --compress gzip")
 	case archive == archiveTar && summaryOn:
 		return usage("--archive tar cannot be combined with --summary")
-	case format == formatJSONL && compress == compressGzip:
-		return usage("--format %s cannot be combined with --compress %s", formatJSONL, compressGzip)
-	case format == formatJSONL && archive == archiveTar:
-		return usage("--format %s cannot be combined with --archive %s", formatJSONL, archiveTar)
 	case format == formatJSONL && summaryOn:
 		return usage("--format %s cannot be combined with --summary", formatJSONL)
 	case format == formatJSONL && rowsPerInsertGiven:
