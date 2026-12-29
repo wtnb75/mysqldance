@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"mysqldance/internal/datafile"
+	"mysqldance/internal/mask"
 	"mysqldance/internal/schemafile"
 	"mysqldance/internal/source"
 	"mysqldance/internal/sqlvalue"
@@ -17,6 +18,7 @@ import (
 var (
 	_ Writer      = (*JSONL)(nil)
 	_ JSONLWriter = (*JSONL)(nil)
+	_ Marked      = (*JSONL)(nil)
 )
 
 func TestJSONLNeedsDefs(t *testing.T) {
@@ -445,5 +447,124 @@ func TestJSONLWarnsGeneratedColumnsAndViews(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Errorf("warnings %q do not contain %q", all, want)
 		}
+	}
+}
+
+// With a mark, schema.json has a "masked" object with the rules hash and salt
+// fingerprint of the SQL marker line (B-299); data files have no marker, and
+// clearing the mark gives the plain schema back.
+func TestJSONLMaskedSchemaAndNoDataMarker(t *testing.T) {
+	tab, def := jsonlTable()
+	sc := Schema{DB: "d", Tables: []source.TableInfo{tab}, Defs: map[string]source.TableDef{"t": def}}
+	rules, err := mask.Parse([]byte("version: 1\nrules:\n  d.t.id:\n    use: keep\n"), mask.DefaultRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt, err := mask.LoadSalt("", func(string) string { return "0123456789abcdef" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := mask.Marker(rules, &salt)
+	w := NewJSONL(datafile.Options{})
+	var plain bytes.Buffer
+	if err := w.WriteSchema(&plain, sc); err != nil {
+		t.Fatal(err)
+	}
+	w.SetMarker(mark)
+	var marked bytes.Buffer
+	if err := w.WriteSchema(&marked, sc); err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Masked *struct {
+			Rules string `json:"rules"`
+			Salt  string `json:"salt"`
+		} `json:"masked"`
+	}
+	if err := json.Unmarshal(marked.Bytes(), &doc); err != nil {
+		t.Fatalf("schema.json: %v\n%s", err, marked.Bytes())
+	}
+	if doc.Masked == nil {
+		t.Fatalf("marked schema.json has no masked key:\n%s", marked.Bytes())
+	}
+	if doc.Masked.Rules != rules.Hash || doc.Masked.Salt != mask.Fingerprint(&salt) {
+		t.Errorf("masked = %+v, want rules %q and salt %q", *doc.Masked, rules.Hash, mask.Fingerprint(&salt))
+	}
+	// The same values as the rules= and salt= of the SQL marker line.
+	if want := "rules=" + doc.Masked.Rules + " salt=" + doc.Masked.Salt; !strings.Contains(mark, want) {
+		t.Errorf("marker %q does not hold %q", mark, want)
+	}
+	if strings.Contains(plain.String(), `"masked"`) {
+		t.Errorf("unmasked schema.json has a masked key:\n%s", plain.Bytes())
+	}
+	w.SetMarker("")
+	var reset bytes.Buffer
+	if err := w.WriteSchema(&reset, sc); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(plain.Bytes(), reset.Bytes()) {
+		t.Error("clearing the mark did not give the plain schema.json back")
+	}
+	// Data files stay as they are: no marker of any kind in them.
+	rows := [][]sqlvalue.Value{jsonlValueRow()}
+	plainData := dataParts(NewJSONL(datafile.Options{}), "d", tab, rows)[0]
+	markedW := NewJSONL(datafile.Options{})
+	markedW.SetMarker(mark)
+	markedData := dataParts(markedW, "d", tab, rows)[0]
+	var a, b bytes.Buffer
+	if err := plainData(&a); err != nil {
+		t.Fatal(err)
+	}
+	if err := markedData(&b); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a.Bytes(), b.Bytes()) {
+		t.Errorf("the mark changed a data file:\n got: %q\nwant: %q", b.String(), a.String())
+	}
+	if strings.Contains(b.String(), "mysqldance: masked") || strings.Contains(b.String(), `"masked"`) {
+		t.Errorf("a data file has the mark: %q", b.String())
+	}
+}
+
+// An unmasked schema.json is byte for byte what it was before the masked key
+// was added (B-299): the key is left out and the format version is unchanged.
+func TestJSONLUnmaskedSchemaBytes(t *testing.T) {
+	def := source.TableDef{Columns: []source.ColumnDef{{Name: "id", Type: "int", DataType: "int"}}}
+	tab := source.TableInfo{Name: "t", Columns: []sqlvalue.Column{{Name: "id", TypeName: "INT"}}, Def: &def}
+	sc := Schema{DB: "d", Tables: []source.TableInfo{tab}, Defs: map[string]source.TableDef{"t": def}}
+	var out bytes.Buffer
+	if err := NewJSONL(datafile.Options{}).WriteSchema(&out, sc); err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "database": "d",
+  "format": "mysqldance-jsonl-1",
+  "formats": {
+    "number": "JSON number (TINYINT, SMALLINT, MEDIUMINT, INT and their UNSIGNED forms, YEAR, FLOAT, DOUBLE, REAL); negative zero is written -0.0",
+    "decimal-string": "JSON string of decimal digits (BIGINT, DECIMAL, NUMERIC, BIT); BIGINT and DECIMAL keep every digit, and the width of a BIT column is in its type",
+    "hex-string": "JSON string of uppercase hex digits without a prefix (BINARY, VARBINARY, BLOB, GEOMETRY, VECTOR)",
+    "string": "JSON string of UTF-8 text (CHAR, VARCHAR, TEXT, ENUM, SET, JSON)",
+    "date-time": "JSON string in MySQL's text format, such as 2024-01-02 03:04:05.000000 (DATE, DATETIME, TIMESTAMP, TIME)"
+  },
+  "null": "JSON null; an empty string is \"\"",
+  "text": "text is UTF-8 as it is (non-ASCII is not \\uXXXX-escaped); quotes, backslashes and control characters use JSON escapes",
+  "tables": [
+    {
+      "name": "t",
+      "columns": [
+        {
+          "name": "id",
+          "type": "int",
+          "nullable": false,
+          "charset": "",
+          "format": "number"
+        }
+      ]
+    }
+  ]
+}
+`
+	if got := out.String(); got != want {
+		t.Errorf("unmasked schema.json changed:\n%s\nwant:\n%s", got, want)
 	}
 }

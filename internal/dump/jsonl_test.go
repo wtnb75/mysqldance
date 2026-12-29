@@ -13,7 +13,6 @@ import (
 
 	"mysqldance/internal/datafile"
 	"mysqldance/internal/gitgen"
-	"mysqldance/internal/mask"
 	"mysqldance/internal/naming"
 	"mysqldance/internal/source"
 	"mysqldance/internal/writer"
@@ -37,12 +36,9 @@ func (e *env) dumpJSONL(t *testing.T, dir string, data datafile.Options, dbs ...
 func TestJSONLRunRefusesUnsupportedOptions(t *testing.T) {
 	sum := func(Summary) {}
 	for name, opt := range map[string]Options{
-		"gzip":         {Gzip: true},
-		"archive":      {Archive: true},
-		"summary":      {Summary: sum},
-		"mask":         {Mask: &mask.Rules{}},
-		"mask context": {MaskContext: "ctx"},
-		"salt":         {MaskSalt: new(mask.Salt), MaskSaltGiven: true},
+		"gzip":    {Gzip: true},
+		"archive": {Archive: true},
+		"summary": {Summary: sum},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opt.Source = source.Config{Host: "127.0.0.1", Port: 1, User: "nobody"}
@@ -436,32 +432,6 @@ func TestJSONLValueWithUnassignedBytesStops(t *testing.T) {
 	}
 	if got := readFiles(t, dir); !reflect.DeepEqual(got, before) {
 		t.Errorf("a failed JSON Lines dump changed the output directory")
-	}
-}
-
-// A @mask: tag in a column comment is refused with JSON Lines before the
-// output directory is touched.
-func TestJSONLRefusesMaskTags(t *testing.T) {
-	e := newEnv(t)
-	db := uniqueName(t)
-	e.createDB(t, db)
-	e.exec(t, "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20) COMMENT '@mask:nullify')")
-	dir := t.TempDir()
-	err := Run(context.Background(), Options{
-		Source: e.cfg, DBs: []string{db}, OutDir: dir, Log: testLogger(&bytes.Buffer{}),
-		Writer: writer.NewJSONL(datafile.Options{}),
-	})
-	if err == nil || !strings.Contains(err.Error(), "@mask:") || !strings.Contains(err.Error(), "JSON Lines") {
-		t.Fatalf("err = %v, want a JSON Lines masking-tag refusal", err)
-	}
-	entries, rerr := os.ReadDir(dir)
-	if rerr != nil {
-		t.Fatal(rerr)
-	}
-	for _, en := range entries {
-		if en.Name() != ".mysqldance.lock" {
-			t.Errorf("the refused run left %s in the output directory", en.Name())
-		}
 	}
 }
 

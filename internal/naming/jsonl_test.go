@@ -121,3 +121,29 @@ func TestJSONLParseFileInvertsPlanNames(t *testing.T) {
 		check(f, ParsedFile{DB: db, Kind: KindDataJSONL, Table: plan.TableComponent("orders", 12000), Part: i + 1})
 	}
 }
+
+// OtherSchemaFile returns the schema file name of the other format, with the
+// names that format would get for the same database and tables (B-299).
+func TestOtherSchemaFile(t *testing.T) {
+	for name, c := range map[string]struct {
+		plan *Plan
+		want string
+	}{
+		"sql to json":    {NewPlanWith("shop", []string{"orders"}, PlanOptions{}), "shop.00-schema.json"},
+		"json to sql":    {NewPlanWith("shop", []string{"orders"}, PlanOptions{JSONL: true}), "shop.00-schema.sql"},
+		"sql gzip":       {NewPlanWith("shop", nil, PlanOptions{Gzip: true}), "shop.00-schema.json.gz"},
+		"json to sql gz": {NewPlanWith("shop", nil, PlanOptions{JSONL: true, Gzip: true}), "shop.00-schema.sql.gz"},
+	} {
+		if got := c.plan.OtherSchemaFile(); got != c.want {
+			t.Errorf("%s: OtherSchemaFile = %q, want %q", name, got, c.want)
+		}
+	}
+	// A database name shortened for one format is shortened for the other too.
+	long := strings.Repeat("d", 300)
+	sqlPlan := NewPlanWith(long, []string{"t"}, PlanOptions{})
+	jsonlPlan := NewPlanWith(long, []string{"t"}, PlanOptions{JSONL: true})
+	if sqlPlan.OtherSchemaFile() != jsonlPlan.SchemaFile() || jsonlPlan.OtherSchemaFile() != sqlPlan.SchemaFile() {
+		t.Errorf("shortened: sql.Other = %q, jsonl.Schema = %q; jsonl.Other = %q, sql.Schema = %q",
+			sqlPlan.OtherSchemaFile(), jsonlPlan.SchemaFile(), jsonlPlan.OtherSchemaFile(), sqlPlan.SchemaFile())
+	}
+}

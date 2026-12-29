@@ -92,6 +92,108 @@ func TestWarnMarkerChange(t *testing.T) {
 	}
 }
 
+// schemaJsonWith builds a JSON Lines schema file with or without the masked
+// object of the mark (B-299); "" is an unmasked schema.
+func schemaJsonWith(mark string) []byte {
+	if mark == "" {
+		return []byte("{\"database\":\"a\",\"format\":\"mysqldance-jsonl-1\"}\n")
+	}
+	rules, salt, ok := mask.MarkerParts(mark)
+	if !ok {
+		panic("bad mark in test: " + mark)
+	}
+	return fmt.Appendf(nil, "{\"database\":\"a\",\"format\":\"mysqldance-jsonl-1\",\"masked\":{\"rules\":%q,\"salt\":%q}}\n", rules, salt)
+}
+
+// earlierSchema is the earlier schema file of a database for markerRunFormat.
+type earlierSchema struct {
+	jsonl bool
+	gz    bool
+	text  []byte
+}
+
+// markerRunFormat is markerRun for either current format and an earlier schema
+// file of either format (B-299). now is the mark of the run.
+func markerRunFormat(t *testing.T, earlier map[string]earlierSchema, currentJSONL, gz bool, now string) string {
+	t.Helper()
+	dir := t.TempDir()
+	var dbs []string
+	plans := map[string]*naming.Plan{}
+	for _, db := range []string{"a", "b"} {
+		dbs = append(dbs, db)
+		plan := naming.NewPlanWith(db, nil, naming.PlanOptions{Gzip: gz, JSONL: currentJSONL})
+		plans[db] = plan
+		e, ok := earlier[db]
+		if !ok {
+			continue
+		}
+		text := e.text
+		if e.gz {
+			var b bytes.Buffer
+			zw := gzip.NewWriter(&b)
+			_, _ = zw.Write(text)
+			_ = zw.Close()
+			text = b.Bytes()
+		}
+		name := naming.NewPlanWith(db, nil, naming.PlanOptions{Gzip: e.gz, JSONL: e.jsonl}).SchemaFile()
+		if err := os.WriteFile(filepath.Join(dir, name), text, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var w writer.Writer = writer.NewMySQL(datafile.Options{})
+	if currentJSONL {
+		w = writer.NewJSONL(datafile.Options{})
+	}
+	var log bytes.Buffer
+	warnMarkerChange(testLogger(&log), Options{OutDir: dir, DBs: dbs, Writer: w}, now, plans)
+	return log.String()
+}
+
+// The masked-output comparison reads an earlier schema.json and, after a format
+// switch, an earlier schema.sql (B-299).
+func TestWarnMarkerChangeAcrossFormats(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		earlier   earlierSchema
+		current   bool
+		gz        bool
+		now       string
+		wantsWarn bool
+	}{
+		{"jsonl same mark", earlierSchema{jsonl: true, text: schemaJsonWith(markA)}, true, false, markA, false},
+		{"jsonl other mark", earlierSchema{jsonl: true, text: schemaJsonWith(markB)}, true, false, markA, true},
+		{"jsonl earlier unmasked", earlierSchema{jsonl: true, text: schemaJsonWith("")}, true, false, markA, true},
+		{"jsonl earlier empty file", earlierSchema{jsonl: true, text: nil}, true, false, markA, false},
+		{"jsonl earlier invalid json", earlierSchema{jsonl: true, text: []byte("not json")}, true, false, markA, false},
+		{"jsonl earlier malformed masked", earlierSchema{jsonl: true, text: []byte(`{"database":"a","masked":{"rules":"x"}}`)}, true, false, markA, false},
+		{"jsonl now unmasked", earlierSchema{jsonl: true, text: schemaJsonWith(markB)}, true, false, "", false},
+		{"jsonl after sql same mark", earlierSchema{text: schemaWith(markA)}, true, false, markA, false},
+		{"jsonl after sql other mark", earlierSchema{text: schemaWith(markB)}, true, false, markA, true},
+		{"jsonl after sql unmasked", earlierSchema{text: []byte(datafile.Header("a"))}, true, false, markA, true},
+		{"jsonl after sql gzip same mark", earlierSchema{gz: true, text: schemaWith(markA)}, true, false, markA, false},
+		{"jsonl after sql gzip other mark", earlierSchema{gz: true, text: schemaWith(markB)}, true, false, markA, true},
+		{"sql after jsonl same mark", earlierSchema{jsonl: true, text: schemaJsonWith(markA)}, false, false, markA, false},
+		{"sql after jsonl other mark", earlierSchema{jsonl: true, text: schemaJsonWith(markB)}, false, false, markA, true},
+		{"sql after jsonl unmasked", earlierSchema{jsonl: true, text: schemaJsonWith("")}, false, false, markA, true},
+		{"sql gzip after jsonl same mark", earlierSchema{jsonl: true, text: schemaJsonWith(markA)}, false, true, markA, false},
+		{"sql gzip after jsonl other mark", earlierSchema{jsonl: true, text: schemaJsonWith(markB)}, false, true, markA, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log := markerRunFormat(t, map[string]earlierSchema{"a": c.earlier}, c.current, c.gz, c.now)
+			want := 0
+			if c.wantsWarn {
+				want = 1
+			}
+			if n := strings.Count(log, "level=WARN"); n != want {
+				t.Errorf("%d warnings, want %d:\n%s", n, want, log)
+			}
+			if c.wantsWarn && !strings.Contains(log, "every row") {
+				t.Errorf("the warning does not say that every row changes:\n%s", log)
+			}
+		})
+	}
+}
+
 // An unreadable earlier file (a directory in its place, or a broken gzip) is no
 // reason to warn.
 func TestWarnMarkerChangeUnreadable(t *testing.T) {
