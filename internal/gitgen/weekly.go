@@ -16,7 +16,10 @@ import (
 // working tree is not read.
 func writeWeekly(ctx context.Context, r repo, root, tip, branch string, log *slog.Logger) (string, error) {
 	// The fields hold no NUL byte; the message is last, so it may hold anything.
-	out, err := r.run(ctx, nil, "", "log", "-1", "--no-show-signature", "--date=raw", "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%T%x00%B", tip)
+	// A user's log.showSignature would print verification lines ahead of them
+	// (and a failed check is an error), so it is turned off here; -c is used
+	// because git 2.7.4 has no --no-show-signature.
+	out, err := r.run(ctx, nil, "", "-c", "log.showSignature=false", "log", "-1", "--date=raw", "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%T%x00%B", tip)
 	if err != nil {
 		return "", err
 	}

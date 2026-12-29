@@ -366,7 +366,7 @@ README の「Failure handling」に、次を足す。
 
 - **2.7.4: `--keep-weekly` が失敗する。** `weekly.go` の `git log --no-show-signature` が `fatal: unrecognized argument: --no-show-signature` になる。gitgen の 13 件と dump の 1 件（`TestRecordGenerationPushesAndRemovesWeekly`）が失敗した。CLI でも、日次の記録のあとに `git generation failed`（終了コード 1）になった。以降の週次ブランチ、削除、`gc`、push は行われない。
 - この引数だけを外す shim を足すと、2.7.4 でも名前に `Weekly` を含むテストは全部通った。
-- 直す項目は B-292 に積んだ。
+- 直す項目は B-292 に積んだ（下の「B-292 の修正後の再確認」で直したことを確かめた）。
 - 2.20.1 と 2.25.1 では、製品側の失敗は無かった。
 
 ### skip されたテスト
@@ -384,6 +384,13 @@ README の「Failure handling」に、次を足す。
 - CLI（shim なし、identity は `~/.gitconfig`）を 3 版で動かした。`--git-commit` と `--keep-daily`、`--git-push` は 3 版で成功、`--keep-weekly` は 2.20.1 と 2.25.1 で成功。linked worktree は 3 版で拒まれた。
 - `GIT_CONFIG_COUNT` と `GIT_CONFIG_GLOBAL` は、3 版とも読まない。
 - 別の利用者（uid 1000）のリポジトリを root で `git rev-parse --show-toplevel` すると、2.20.1 と 2.25.1 の配布パッケージは `dubious ownership` で拒み、2.7.4 のパッケージは通した。
+
+### B-292 の修正後の再確認
+
+- 2026-12-29、arm64。同じイメージ `buildpack-deps:xenial-scm`（`sha256:adcef42dbc0518d6963b87583b758d90a09e47e45786f41a1a184b0d4675e28a`、git 2.7.4）で確かめた。`internal/gitgen` と `internal/dump` のテストバイナリは、ホストで `CGO_ENABLED=0 go test -c`（go 1.26.0）し、uid 1000 と identity の shim ありで動かした。
+- `internal/gitgen` の名前に `Weekly` を含む 16 件は、すべて成功した（`TestWriteWeeklyIgnoresLogShowSignature` を含む）。`internal/dump` の `TestRecordGenerationPushesAndRemovesWeekly` も成功した。
+- `internal/gitgen` を全部流すと、失敗は上の表のテストの準備だけの 3 件（`TestCommitLeavesUserRefs`、`TestLocalEnvVarsAreDecided`、`TestPreflightLinkedWorktree`）だけになった。週次のテストの失敗は無くなった。
+- CLI（shim なし、identity は `~/.gitconfig`、MySQL 8.4 が相手）で `--git-commit --keep-weekly 2` を動かすと、成功（終了コード 0）し、日次ブランチ、週次ブランチ、`gc` の記録が出た。
 
 ### 分かっていないこと
 
