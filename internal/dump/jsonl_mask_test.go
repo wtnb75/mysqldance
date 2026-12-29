@@ -437,3 +437,49 @@ func TestJSONLMaskedMarkerWarning(t *testing.T) {
 	run(dir2, "switch to SQL with the same mark", mysql(), r1, salt1, 0)
 	run(dir2, "switch to SQL with other rules", mysql(), r2, salt1, 1)
 }
+
+// The masked-output marker is compared from a compressed schema.json too, in
+// both directions of --compress (B-299, B-300).
+func TestJSONLGzipMaskedMarkerWarning(t *testing.T) {
+	e := newEnv(t)
+	db := uniqueName(t)
+	e.createDB(t, db)
+	e.exec(t, "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20))", "INSERT INTO t VALUES (1,'x')")
+	parse := func(comment string) *mask.Rules {
+		t.Helper()
+		rules, err := mask.Parse([]byte(comment+"version: 1\nrules:\n  "+db+".t.s:\n    use: fixed\n    value: hidden\n"), mask.DefaultRegistry())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rules
+	}
+	r1, r2 := parse("# one\n"), parse("# two\n")
+	salt1 := markDumpSalt(t, markDumpSecret)
+	salt2 := markDumpSalt(t, "another-secret-salt-0123")
+	const warn = "every row of the output changes"
+	dir := t.TempDir()
+	run := func(label string, gz bool, rules *mask.Rules, salt *mask.Salt, wantWarn int) {
+		t.Helper()
+		var log bytes.Buffer
+		err := Run(context.Background(), Options{
+			Source: e.cfg, DBs: []string{db}, OutDir: dir, Gzip: gz, Log: testLogger(&log),
+			Mask: rules, MaskSalt: salt, Writer: writer.NewJSONL(datafile.Options{}),
+		})
+		if err != nil {
+			t.Fatalf("%s: Run: %v", label, err)
+		}
+		if n := strings.Count(log.String(), warn); n != wantWarn {
+			t.Errorf("%s: %d warnings, want %d:\n%s", label, n, wantWarn, log.String())
+		}
+		if strings.Contains(log.String(), markDumpSecret) || strings.Contains(log.String(), "another-secret-salt-0123") {
+			t.Errorf("%s: the log holds a salt:\n%s", label, log.String())
+		}
+	}
+	run("first plain run", false, r1, salt1, 0)
+	run("plain again", false, r1, salt1, 0)
+	run("switch to gzip with the same mark", true, r1, salt1, 0)
+	run("gzip again", true, r1, salt1, 0)
+	run("gzip with other rules", true, r2, salt1, 1)
+	run("gzip with other salt", true, r2, salt2, 1)
+	run("switch back to plain with the same mark", false, r2, salt2, 0)
+}
