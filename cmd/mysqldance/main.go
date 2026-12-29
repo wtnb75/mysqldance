@@ -378,10 +378,11 @@ rule of a column). They count only as the first argument.
                              sql writes the SQL files of --target; jsonl writes
                              <db>.00-schema.json and <db>.10-data.<table>.jsonl
                              (JSON Lines; see the README). With jsonl, --target,
-                             --summary, --rows-per-insert, --max-insert-bytes,
+                             --rows-per-insert, --max-insert-bytes,
                              --no-transaction and --replace-unmappable are usage
                              errors; the masking flags, --rows-per-file,
-                             --git-commit, --compress gzip and --archive tar work
+                             --git-commit, --compress gzip, --archive tar,
+                             --summary and --summary-format work
       --no-transaction       with --target mysql, do not put START TRANSACTION
                              and COMMIT around the INSERT statements of a data
                              file. By default each file restores as one
@@ -755,8 +756,6 @@ rule of a column). They count only as the first argument.
 		return usage("--archive tar cannot be combined with --compress gzip")
 	case archive == archiveTar && summaryOn:
 		return usage("--archive tar cannot be combined with --summary")
-	case format == formatJSONL && summaryOn:
-		return usage("--format %s cannot be combined with --summary", formatJSONL)
 	case format == formatJSONL && rowsPerInsertGiven:
 		return usage("--format %s cannot be combined with --rows-per-insert", formatJSONL)
 	case format == formatJSONL && maxInsertBytesGiven:

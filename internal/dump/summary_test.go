@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"compress/gzip"
 	"context"
 	"io"
 	"os"
@@ -392,4 +393,212 @@ func TestSummarizeKeepsDifferentTablesAndCaseSafeSpellingsApart(t *testing.T) {
 			t.Errorf("units:\n got %+v\nwant %+v", got, want)
 		}
 	})
+}
+
+// JSON Lines rows are compared by lines (one line is one record), and
+// schema.json, which JSON indents over several lines, by its lines; the row
+// counts of a table are those of the same change written as SQL (B-301).
+func TestSummarizeJSONLCountsAndMatchesSQL(t *testing.T) {
+	type pair struct{ before, after string }
+	sqlPlan := naming.NewPlan("shop", []string{"orders", "users"})
+	jsonlPlan := naming.NewPlanWith("shop", []string{"orders", "users"}, naming.PlanOptions{JSONL: true})
+	run := func(plan *naming.Plan, schema, orders, users pair) []unitWant {
+		t.Helper()
+		dir := t.TempDir()
+		writeAll(t, dir, map[string]string{
+			plan.SchemaFile():       schema.before,
+			plan.DataFile("orders"): orders.before,
+			plan.DataFile("users"):  users.before,
+		})
+		st := stageAll(t, dir, map[string]string{
+			plan.SchemaFile():       schema.after,
+			plan.DataFile("orders"): orders.after,
+			plan.DataFile("users"):  users.after,
+		})
+		sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": plan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range sum.Units {
+			if !u.Exact {
+				t.Errorf("unit %s/%s is not exact", u.Kind, u.Table)
+			}
+		}
+		return gotUnits(sum)
+	}
+	sql := run(sqlPlan,
+		pair{"CREATE TABLE a;\nCREATE TABLE b;\n", "CREATE TABLE a;\nCREATE TABLE b;\nCREATE TABLE c;\n"},
+		pair{rowsFile("(1)", "(2)"), rowsFile("(1)", "(3)", "(4)")},
+		pair{rowsFile("(1)"), rowsFile("(1)")},
+	)
+	jsonl := run(jsonlPlan,
+		pair{"{\n  \"tables\": [\n    \"a\"\n  ]\n}\n", "{\n  \"tables\": [\n    \"a\",\n    \"b\"\n  ]\n}\n"},
+		pair{"{\"id\":1}\n{\"id\":2}\n", "{\"id\":1}\n{\"id\":3}\n{\"id\":4}\n"},
+		pair{"{\"id\":1}\n", "{\"id\":1}\n"},
+	)
+	wantSQL := []unitWant{
+		{"shop", naming.KindSchema, "", StatusChanged, 1, 0, 1, 1},
+		{"shop", naming.KindData, "orders", StatusChanged, 2, 1, 1, 1},
+		{"shop", naming.KindData, "users", StatusUnchanged, 0, 0, 1, 1},
+	}
+	wantJSONL := []unitWant{
+		{"shop", naming.KindSchemaJSON, "", StatusChanged, 2, 1, 1, 1},
+		{"shop", naming.KindDataJSONL, "orders", StatusChanged, 2, 1, 1, 1},
+		{"shop", naming.KindDataJSONL, "users", StatusUnchanged, 0, 0, 1, 1},
+	}
+	if !reflect.DeepEqual(sql, wantSQL) {
+		t.Errorf("SQL units:\n got %+v\nwant %+v", sql, wantSQL)
+	}
+	if !reflect.DeepEqual(jsonl, wantJSONL) {
+		t.Errorf("JSON Lines units:\n got %+v\nwant %+v", jsonl, wantJSONL)
+	}
+	// The row counts of the data tables match, table by table.
+	for i := 1; i < 3; i++ {
+		if sql[i].Table != jsonl[i].Table || sql[i].Added != jsonl[i].Added || sql[i].Remove != jsonl[i].Remove ||
+			sql[i].Status != jsonl[i].Status {
+			t.Errorf("unit %d: SQL %+v differs from JSON Lines %+v", i, sql[i], jsonl[i])
+		}
+	}
+}
+
+// A table split into parts by --rows-per-file is one unit of kind data-jsonl
+// (B-301).
+func TestSummarizeJSONLSplitFilesAreOneUnit(t *testing.T) {
+	plan := naming.NewPlanWith("d", []string{"t"}, naming.PlanOptions{JSONL: true})
+	dir := t.TempDir()
+	writeAll(t, dir, map[string]string{
+		plan.DataFile("t"): "{\"id\":1}\n{\"id\":2}\n{\"id\":3}\n{\"id\":4}\n",
+	})
+	parts := plan.DataFileParts("t", 2)
+	st := stageAll(t, dir, map[string]string{
+		parts[0]: "{\"id\":1}\n{\"id\":2}\n",
+		parts[1]: "{\"id\":3}\n{\"id\":4}\n",
+	})
+	sum, err := summarize(context.Background(), dir, []string{"d"}, map[string]*naming.Plan{"d": plan}, st.files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []unitWant{{"d", naming.KindDataJSONL, "t", StatusChanged, 0, 0, 1, 2}}
+	if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+		t.Errorf("units: got %+v, want %+v", got, want)
+	}
+	if !sum.Units[0].Exact {
+		t.Error("the unit is not exact")
+	}
+}
+
+// Switching --format between sql and jsonl makes the units of the earlier
+// format removed and those of the new one added (B-301).
+func TestSummarizeSwitchesBetweenSQLAndJSONL(t *testing.T) {
+	sqlPlan := naming.NewPlan("shop", []string{"t"})
+	jsonlPlan := naming.NewPlanWith("shop", []string{"t"}, naming.PlanOptions{JSONL: true})
+	sqlFiles := map[string]string{
+		sqlPlan.SchemaFile():  "CREATE TABLE t (id INT);\n",
+		sqlPlan.DataFile("t"): rowsFile("(1)", "(2)"),
+	}
+	jsonlFiles := map[string]string{
+		jsonlPlan.SchemaFile():  "{\n  \"database\": \"shop\"\n}\n",
+		jsonlPlan.DataFile("t"): "{\"id\":1}\n{\"id\":2}\n",
+	}
+	t.Run("sql to jsonl", func(t *testing.T) {
+		dir := t.TempDir()
+		writeAll(t, dir, sqlFiles)
+		st := stageAll(t, dir, jsonlFiles)
+		sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": jsonlPlan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []unitWant{
+			{"shop", naming.KindSchema, "", StatusRemoved, 0, 1, 1, 0},
+			{"shop", naming.KindData, "t", StatusRemoved, 0, 2, 1, 0},
+			{"shop", naming.KindSchemaJSON, "", StatusAdded, 3, 0, 0, 1},
+			{"shop", naming.KindDataJSONL, "t", StatusAdded, 2, 0, 0, 1},
+		}
+		if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+			t.Errorf("units:\n got %+v\nwant %+v", got, want)
+		}
+	})
+	t.Run("jsonl to sql", func(t *testing.T) {
+		dir := t.TempDir()
+		writeAll(t, dir, jsonlFiles)
+		st := stageAll(t, dir, sqlFiles)
+		sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": sqlPlan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []unitWant{
+			{"shop", naming.KindSchema, "", StatusAdded, 1, 0, 0, 1},
+			{"shop", naming.KindData, "t", StatusAdded, 2, 0, 0, 1},
+			{"shop", naming.KindSchemaJSON, "", StatusRemoved, 0, 3, 1, 0},
+			{"shop", naming.KindDataJSONL, "t", StatusRemoved, 0, 2, 1, 0},
+		}
+		if got := gotUnits(sum); !reflect.DeepEqual(got, want) {
+			t.Errorf("units:\n got %+v\nwant %+v", got, want)
+		}
+	})
+}
+
+// The summary of a compressed JSON Lines dump gives the same units and counts
+// as the uncompressed one (B-300, B-301).
+func TestSummarizeJSONLGzipMatchesUncompressed(t *testing.T) {
+	plainPlan := naming.NewPlanWith("shop", []string{"orders", "users"}, naming.PlanOptions{JSONL: true})
+	gzPlan := naming.NewPlanWith("shop", []string{"orders", "users"}, naming.PlanOptions{JSONL: true, Gzip: true})
+	before := map[string]string{
+		plainPlan.SchemaFile():       "{\n  \"database\": \"shop\"\n}\n",
+		plainPlan.DataFile("orders"): "{\"id\":1}\n{\"id\":2}\n{\"id\":3}\n",
+		plainPlan.DataFile("users"):  "{\"id\":1}\n",
+	}
+	after := map[string]string{
+		plainPlan.SchemaFile():       "{\n  \"database\": \"shop\",\n  \"extra\": true\n}\n",
+		plainPlan.DataFile("orders"): "{\"id\":1}\n{\"id\":3}\n{\"id\":4}\n{\"id\":5}\n",
+		plainPlan.DataFile("users"):  "{\"id\":1}\n",
+	}
+	run := func(plan *naming.Plan, compressed bool) []unitWant {
+		t.Helper()
+		dir := t.TempDir()
+		beforeFiles := map[string]string{}
+		afterFiles := map[string]string{}
+		for name, body := range before {
+			if compressed {
+				beforeFiles[name+".gz"] = gzipText(t, body, gzip.DefaultCompression)
+			} else {
+				beforeFiles[name] = body
+			}
+		}
+		for name, body := range after {
+			if compressed {
+				afterFiles[name+".gz"] = body
+			} else {
+				afterFiles[name] = body
+			}
+		}
+		writeAll(t, dir, beforeFiles)
+		var st *stage
+		if compressed {
+			st = stageAllGzip(t, dir, afterFiles)
+		} else {
+			st = stageAll(t, dir, afterFiles)
+		}
+		sum, err := summarize(context.Background(), dir, []string{"shop"}, map[string]*naming.Plan{"shop": plan}, st.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range sum.Units {
+			if !u.Exact {
+				t.Errorf("%s/%s is not exact", u.Kind, u.Table)
+			}
+		}
+		return gotUnits(sum)
+	}
+	want := []unitWant{
+		{"shop", naming.KindSchemaJSON, "", StatusChanged, 2, 1, 1, 1},
+		{"shop", naming.KindDataJSONL, "orders", StatusChanged, 2, 1, 1, 1},
+		{"shop", naming.KindDataJSONL, "users", StatusUnchanged, 0, 0, 1, 1},
+	}
+	if got := run(plainPlan, false); !reflect.DeepEqual(got, want) {
+		t.Errorf("plain units:\n got %+v\nwant %+v", got, want)
+	}
+	if got := run(gzPlan, true); !reflect.DeepEqual(got, want) {
+		t.Errorf("gzip units:\n got %+v\nwant %+v", got, want)
+	}
 }
