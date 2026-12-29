@@ -2192,8 +2192,8 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 | 同じ組で、もう片方が関数や式（型が分からない） | 出力して注意 | 推論しない | — | B-283 |
 | boolean 列（またはビューを通した boolean 列）を `IN` / `BETWEEN` の左辺、`COALESCE` / `IFNULL` / `NULLIF` の引数に使い、他の被演算子がすべて `TRUE` / `FALSE` / `NULL` か解決できた boolean 列（`IN` の副問合せは 1 列の解決できた boolean 列で、`UNION` と式を含まない） | 出力 | 14〜18 が受け付ける。`boolean` と分かる被演算子だけを数え、式の型は推論しない | 14〜18 | B-289 |
 | 同じ形で、他の被演算子に数、boolean でない列、型の分からない式、解決できない列がある、または副問合せが式や `UNION` を選ぶ | 拒否 | 出力して PostgreSQL が拒否すると復元が止まる（型の分からない式や `UNION` は 14〜18 が受け付けるものも拒否する） | 14〜18 | B-289 |
-| 緩めた `COALESCE` / `IFNULL` / `NULLIF` の結果を数として使う形（数か boolean でない列との比較、算術、boolean を取らない関数の引数、数との `CASE` / `UNION` の合流、入れ子の呼び出し） | 拒否 | 14〜18 が拒否する（`42883` / `42804`） | 14〜18 | B-289 |
-| 緩めた `COALESCE` / `IFNULL` / `NULLIF` の結果を出力列にしたビュー、または派生テーブルを通して、その列を数として使う形 | 拒否 | ビューと派生テーブルの boolean 出力列を引き継ぐ | 14〜18 | B-289 |
+| 緩めた `COALESCE` / `IFNULL` / `NULLIF` の呼び出しや `IN` / `BETWEEN`（`NOT` つきも）の述語の結果を数として使う形（数か boolean でない列との比較、算術、boolean を取らない関数の引数、数との `CASE` / `UNION` の合流、入れ子の呼び出し） | 拒否 | 14〜18 が拒否する（`42883` / `42804`） | 14〜18 | B-289 |
+| 緩めた `COALESCE` / `IFNULL` / `NULLIF` や `IN` / `BETWEEN` の結果を出力列にしたビュー、または派生テーブルを通して、その列を数として使う形 | 拒否 | ビューと派生テーブルの boolean 出力列を引き継ぐ | 14〜18 | B-289 |
 | boolean にならない列が、そのまま条件の位置にある（`IF` の第 1 引数、`CASE WHEN`、`WHERE`、`HAVING`、`ON`、`AND` / `OR`、`NOT`） | 拒否 | PostgreSQL は条件に boolean を要求する（`42804`） | 17（統合テストは 14〜18） | B-277 |
 | 同じ位置の、型を解決できない列（派生テーブル、サブクエリの中など） | 出力して注意 | 推論しない | — | B-277 |
 | boolean 列をそのまま出すビューの列（`v_flag.active`）を、boolean 列と同じに扱う | 拒否 | ビューの出力列が表の boolean 列の別名なら、その列は boolean（MySQL の出力にある）。ビューの出力列が式なら型が分からないので、出力 | 14〜18 | B-280 |
@@ -2298,8 +2298,8 @@ README の「Failure handling」の 2 つの段階（一時ファイルに書く
 **B-289 の結果（2026-12-29）**: boolean 列（とビューを通した boolean 列）を `IN` / `NOT IN` / `BETWEEN` / `NOT BETWEEN` と `COALESCE` / `IFNULL` / `NULLIF` に使う形を、他の被演算子がすべて boolean と分かるときだけ出力するようにした（`postgresview_mixed.go`、`postgresview.go`）。
 
 - boolean と分かる被演算子は `TRUE` / `FALSE` / `NULL` と、解決できた boolean 列だけ。`IN` / `BETWEEN` の他の被演算子と `COALESCE` / `IFNULL` / `NULLIF` の引数がすべてそうでなければ、今のまま理由つきで拒否する（型の分からない式は推論しない）。`IN` の副問合せは、`UNION` を含まず 1 列の解決できた boolean 列を選ぶものだけを出力する。
-- 引数がすべて boolean の `COALESCE` / `IFNULL` / `NULLIF` は boolean の式として扱う。その結果を数として使う形（数か boolean でない列との比較、算術、boolean を取らない関数の引数、数との `CASE` / `UNION` の合流）と、引数に boolean と他の型が混ざる呼び出しは拒否する。入れ子の呼び出しは外側の引数が「boolean と分かる被演算子」ではないので、今のまま拒否する（数として使う形に限らない）。
-- ビューの出力列（`addView`）に加え、派生テーブルの boolean 出力列も解決するようにした（`resolvePGColumns`、`pgBooleanColumns`）。緩めた `COALESCE` などの結果を出力列にしたビューや派生テーブルを通して、その列を数として使う形は出力しない。
+- 引数がすべて boolean の `COALESCE` / `IFNULL` / `NULLIF` と、被演算子がすべて boolean の `IN` / `NOT IN` / `BETWEEN` / `NOT BETWEEN` の述語も boolean の式として扱う。その結果を数として使う形（数か boolean でない列との比較、算術、boolean を取らない関数の引数、数との `CASE` / `UNION` の合流）と、引数に boolean と他の型が混ざる呼び出しは拒否する。入れ子の呼び出しは外側の引数が「boolean と分かる被演算子」ではないので、今のまま拒否する（数として使う形に限らない）。
+- ビューの出力列（`addView`）に加え、派生テーブルの boolean 出力列も解決するようにした（`resolvePGColumns`、`pgBooleanColumns`）。緩めた `COALESCE` や `IN` / `BETWEEN` の結果を出力列にしたビューや派生テーブルを通して、その列を数として使う形は出力しない。
 - 列を解決できない（名前だけが boolean 列と同じ）列の `IN` / `COALESCE` などと、CHECK 制約の判定は変えていない。
 - 残る穴: 型が分からない式や `UNION` を含む副問合せは、PostgreSQL が受け付ける形でも拒否する（`flag in (true, a > 0)`、`flag in (select flag from t union select ok from t)`）。`IN` / `BETWEEN` の左辺が boolean の式（`coalesce(flag,false) in (flag, true)` など）の被演算子は、左辺が列のときと同じく推論しない。
 - 統合テストは `TestPostgresViewBooleanOperands`。出力する形は PostgreSQL 14〜18 と CockroachDB で復元でき、拒否する形は生のビューを PostgreSQL が拒否することを確かめる。CockroachDB で判定が違った形はなかった。

@@ -14,8 +14,9 @@ import (
 // not known, the view is output with a caution. The mix is judged only with a
 // boolean column whose table is known (see resolvePGColumns); a column used as a
 // condition is judged apart (see conditions). A COALESCE, IFNULL or NULLIF of
-// boolean operands is boolean too (B-289), and a boolean column on the left of
-// IN or BETWEEN is checked here as well.
+// boolean operands and an IN or BETWEEN predicate on boolean operands are
+// boolean too (B-289), and a boolean column on the left of IN or BETWEEN is
+// checked here as well.
 
 // pgMayRefusePrefix starts a caution about a view that PostgreSQL may refuse;
 // writeViews reports it apart from the results that differ.
@@ -64,6 +65,8 @@ func checkPGMixed(toks []viewTok, resolved map[*viewTok]pgColumn, env *pgViewEnv
 			if left.class == pgBoolean {
 				if r := m.checkBooleanIn(i, left); r != "" {
 					m.reason = r
+				} else if end := matchingParen(m.sig, i+1); end >= 0 {
+					m.reason = m.checkBooleanResultUse(m.predicateStart(i), end+1, boolRefusalSubject(pgOperand{name: "IN"}))
 				}
 				continue
 			}
@@ -75,6 +78,9 @@ func checkPGMixed(toks []viewTok, resolved map[*viewTok]pgColumn, env *pgViewEnv
 				if left.class == pgBoolean {
 					if r := m.checkBooleanBetween(left, bound); r != "" {
 						m.reason = r
+					} else {
+						m.reason = m.checkBooleanResultUse(m.predicateStart(i), m.operandEnd(and+1),
+							boolRefusalSubject(pgOperand{name: "BETWEEN"}))
 					}
 					continue
 				}
@@ -205,6 +211,108 @@ func (m *pgMixed) booleanCallOperand(lo, hi int) (pgOperand, bool) {
 	return pgOperand{class: pgBoolean, name: name + "()", kind: pgTypeBoolean}, true
 }
 
+// booleanPredicateOperand returns the boolean value of an IN or BETWEEN
+// predicate whose operands are all known boolean (B-289). A predicate that is
+// refused elsewhere is not classified here.
+func (m *pgMixed) booleanPredicateOperand(lo, hi int) (pgOperand, bool) {
+	part := m.sig[lo:hi]
+	for _, rel := range depth0(part, func(i int) bool {
+		return isWord(part[i], "in") || isWord(part[i], "between")
+	}) {
+		k := lo + rel
+		if k <= lo {
+			continue
+		}
+		leftEnd := k
+		if m.sig.word(leftEnd-1, "not") {
+			leftEnd--
+		}
+		if leftEnd <= lo {
+			continue
+		}
+		left := m.operand(lo, leftEnd)
+		if left.class != pgBoolean {
+			continue
+		}
+		if m.sig.word(k, "in") {
+			if !m.sig.op(k+1, "(") || matchingParen(m.sig, k+1) != hi-1 || m.checkBooleanIn(k, left) != "" {
+				continue
+			}
+			return pgOperand{class: pgBoolean, name: "IN", kind: pgTypeBoolean}, true
+		}
+		and := m.betweenAnd(k)
+		if and < 0 || and >= hi {
+			continue
+		}
+		if !isKnownBooleanArg(m.operand(k+1, and)) || !isKnownBooleanArg(m.operand(and+1, hi)) {
+			continue
+		}
+		return pgOperand{class: pgBoolean, name: "BETWEEN", kind: pgTypeBoolean}, true
+	}
+	return pgOperand{}, false
+}
+
+// predicateStart returns the start of the left operand of the IN or BETWEEN
+// at sig[at], including the optional NOT before it.
+func (m *pgMixed) predicateStart(at int) int {
+	end := at
+	if m.sig.word(end-1, "not") {
+		end--
+	}
+	return m.operandStart(end)
+}
+
+// operandStart returns where the single operand that ends before sig[end]
+// starts: a column, a call, or something in parentheses.
+func (m *pgMixed) operandStart(end int) int {
+	if end <= 0 {
+		return 0
+	}
+	j := end - 1
+	switch {
+	case m.sig.op(j, ")"):
+		open := openingParen(m.sig, j)
+		if open < 0 {
+			return j
+		}
+		if w, ok := m.sig.at(open - 1); ok && w.kind == tokWord && !viewKeywords[strings.ToLower(w.text)] {
+			return open - 1
+		}
+		return open
+	case m.sig.ident(j):
+		for j >= 2 && m.sig.op(j-1, ".") && m.sig.ident(j-2) {
+			j -= 2
+		}
+		return j
+	}
+	return j
+}
+
+// operandEnd returns the index after the single operand starting at sig[i].
+func (m *pgMixed) operandEnd(i int) int {
+	t, ok := m.sig.at(i)
+	if !ok {
+		return i
+	}
+	switch {
+	case m.sig.op(i, "("):
+		if end := matchingParen(m.sig, i); end >= 0 {
+			return end + 1
+		}
+	case t.kind == tokWord && m.sig.op(i+1, "("):
+		if end := matchingParen(m.sig, i+1); end >= 0 {
+			return end + 1
+		}
+	case t.kind == tokIdent:
+		end := i + 1
+		for m.sig.op(end, ".") && m.sig.ident(end+1) {
+			end += 2
+		}
+		return end
+	}
+	return i + 1
+}
+
 // judge refuses a boolean column among ops that also hold a number, and
 // cautions one among ops that hold an unknown type.
 func (m *pgMixed) judge(how string, ops []pgOperand) {
@@ -266,6 +374,9 @@ func (m *pgMixed) operand(lo, hi int) pgOperand {
 			return pgOperand{class: pgBoolean, name: name, column: true, kind: pgTypeBoolean}
 		}
 		return pgOperand{class: pgNumber, name: "the column " + name + ", which is not boolean", column: true, kind: col.Kind}
+	}
+	if o, ok := m.booleanPredicateOperand(lo, hi); ok {
+		return o
 	}
 	return unknown
 }
@@ -618,6 +729,28 @@ func enclosingFunction(sig sigToks, lo int) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// checkBooleanResultUse refuses a boolean expression whose result is used as a
+// number: in arithmetic or as an argument of a function that takes no boolean.
+// The expression is sig[lo:hi]; parentheses around it are skipped.
+func (m *pgMixed) checkBooleanResultUse(lo, hi int, subject string) string {
+	for lo > 0 && m.sig.op(lo-1, "(") && m.sig.op(hi, ")") && matchingParen(m.sig, lo-1) == hi &&
+		!isFunctionOpen(m.sig, lo-1) {
+		lo--
+		hi++
+	}
+	if m.sig.opIn(lo-1, numericOps) || m.sig.opIn(hi, numericOps) {
+		return subject + " is used in arithmetic, which PostgreSQL does not allow"
+	}
+	if fn, ok := enclosingFunction(m.sig, lo); ok && (boolCallRefused[fn] || fn == "ifnull") {
+		display := strings.ToUpper(fn)
+		if fn == "ifnull" {
+			display = "COALESCE"
+		}
+		return fmt.Sprintf("%s is used as an argument of %s(), which PostgreSQL does not allow", subject, display)
+	}
+	return ""
 }
 
 // union judges each position of the SELECT lists of the outermost UNION.
