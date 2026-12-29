@@ -14,6 +14,9 @@ type pgBranch struct {
 	// stands for no single table: a derived table, a table of another database,
 	// or a name given twice. It is nil when the FROM is not understood.
 	Tables map[string]string
+	// Derived maps the alias of a derived table to the token range inside its
+	// parentheses, relative to Start of the branch.
+	Derived map[string][2]int
 }
 
 // pgSelects returns the SELECTs of a view body and reads the tables of each:
@@ -39,35 +42,44 @@ func pgSelects(sig sigToks) []pgBranch {
 				continue
 			}
 		}
-		out = append(out, pgBranch{Start: lo, End: hi, Tables: pgFromTables(sig[lo:hi])})
+		tables, derived := pgFromTablesWithDerived(sig[lo:hi])
+		out = append(out, pgBranch{Start: lo, End: hi, Tables: tables, Derived: derived})
 	}
 	return out
 }
 
 // pgFromTables reads the tables of the FROM of one branch.
 func pgFromTables(sig sigToks) map[string]string {
+	tables, _ := pgFromTablesWithDerived(sig)
+	return tables
+}
+
+// pgFromTablesWithDerived reads the tables and the derived tables of the FROM
+// of one branch.
+func pgFromTablesWithDerived(sig sigToks) (map[string]string, map[string][2]int) {
 	// WITH would name tables that are not the database's.
 	if len(sig) == 0 || !isWord(sig[0], "select") && !isWord(sig[0], "all") {
-		return nil
+		return nil, nil
 	}
 	froms := depth0(sig, func(i int) bool { return isWord(sig[i], "from") })
 	if len(froms) == 0 {
-		return nil
+		return nil, nil
 	}
-	p := &pgFromParser{sig: sig, i: froms[0] + 1, tables: map[string]string{}}
+	p := &pgFromParser{sig: sig, i: froms[0] + 1, tables: map[string]string{}, derived: map[string][2]int{}}
 	if !p.list() || p.i < len(sig) && !p.word(p.i, "where", "group", "having", "order", "limit") {
-		return nil
+		return nil, nil
 	}
-	return p.tables
+	return p.tables, p.derived
 }
 
 // pgFromParser reads a table list as MySQL prints it, for example
 // (`t` join `u` `x` on((...))) left join `v` on(...). Each method returns false
 // on anything else.
 type pgFromParser struct {
-	sig    sigToks
-	i      int
-	tables map[string]string
+	sig     sigToks
+	i       int
+	tables  map[string]string
+	derived map[string][2]int
 }
 
 func (p *pgFromParser) word(i int, words ...string) bool {
@@ -139,6 +151,7 @@ func (p *pgFromParser) joined() bool {
 // factor reads a table name, a derived table or a list in parentheses.
 func (p *pgFromParser) factor() bool {
 	if p.sig.op(p.i, "(") {
+		open := p.i
 		end := matchingParen(p.sig, p.i)
 		if end < 0 {
 			return false
@@ -148,7 +161,7 @@ func (p *pgFromParser) factor() bool {
 			p.i = end + 1
 			alias, ok := p.alias()
 			if ok {
-				p.add(alias, "")
+				p.addDerived(alias, open+1, end)
 			}
 			return ok
 		}
@@ -196,8 +209,19 @@ func (p *pgFromParser) alias() (string, bool) {
 func (p *pgFromParser) add(qualifier, table string) {
 	if _, twice := p.tables[qualifier]; twice {
 		table = ""
+		delete(p.derived, qualifier)
 	}
 	p.tables[qualifier] = table
+}
+
+func (p *pgFromParser) addDerived(alias string, start, end int) {
+	if _, twice := p.tables[alias]; twice {
+		p.tables[alias] = ""
+		delete(p.derived, alias)
+		return
+	}
+	p.tables[alias] = ""
+	p.derived[alias] = [2]int{start, end}
 }
 
 // isSubquery reports whether the tokens inside a parenthesis are a query: they
@@ -224,11 +248,27 @@ func sigIndex(toks []viewTok) (sig sigToks, at []int) {
 
 // resolvePGColumns finds the columns written `qualifier`.`column` whose table
 // is known, keyed by the column's token in toks. A column inside a subquery is
-// not resolved, also when its qualifier is a table of the outer query.
+// not resolved, also when its qualifier is a table of the outer query. A
+// derived table's boolean output columns are resolved too.
 func resolvePGColumns(toks []viewTok, env *pgViewEnv) map[*viewTok]pgColumn {
-	sig, at := sigIndex(toks)
 	out := map[*viewTok]pgColumn{}
+	resolvePGColumnsInto(toks, env, out)
+	return out
+}
+
+func resolvePGColumnsInto(toks []viewTok, env *pgViewEnv, out map[*viewTok]pgColumn) {
+	sig, at := sigIndex(toks)
 	for _, b := range pgSelects(sig) {
+		derived := map[string]map[string]pgColumn{}
+		for alias, r := range b.Derived {
+			start, end := b.Start+r[0], b.Start+r[1]
+			if start >= end {
+				continue
+			}
+			inner := toks[at[start] : at[end-1]+1]
+			resolvePGColumnsInto(inner, env, out)
+			derived[alias] = pgBooleanColumns(inner, out, env)
+		}
 		for i := b.Start; i < b.End; i++ {
 			if sig.op(i, "(") {
 				end := matchingParen(sig, i)
@@ -247,18 +287,22 @@ func resolvePGColumns(toks []viewTok, env *pgViewEnv) map[*viewTok]pgColumn {
 			if !ok || col.kind != tokIdent {
 				continue
 			}
-			table := b.Tables[unquoteIdent(sig[i].text)]
-			if table == "" {
+			table, known := b.Tables[unquoteIdent(sig[i].text)]
+			if !known {
 				continue
 			}
-			columns, ok := env.Tables[table]
-			if !ok {
-				columns = env.Views[table] // a view and a table cannot share a name
+			var columns map[string]pgColumn
+			if table != "" {
+				var found bool
+				if columns, found = env.Tables[table]; !found {
+					columns = env.Views[table] // a view and a table cannot share a name
+				}
+			} else {
+				columns = derived[unquoteIdent(sig[i].text)]
 			}
 			if c, ok := columns[unquoteIdent(col.text)]; ok {
 				out[&toks[at[i+2]]] = c
 			}
 		}
 	}
-	return out
 }

@@ -154,11 +154,13 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 	name := unquoteIdent(toks[i].text)
 	boolean, generated := c.env.BoolCols[c.colKey(name)], c.env.NotOut[c.colKey(name)]
 	view := ""
+	resolvedCol := false
 	if col, ok := c.resolved[&toks[i]]; ok {
 		if (boolean || generated) && !col.Boolean && !col.Generated {
 			return c.checkSharedName(toks, i, columnName(name, col.View))
 		}
 		boolean, generated, view = col.Boolean, col.Generated, col.View
+		resolvedCol = true
 	}
 	if !boolean && !generated {
 		return true
@@ -182,7 +184,13 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 	}
 	refuse := func(what string) bool { return because(what + ", which PostgreSQL does not allow") }
 	if n := len(c.calls); n > 0 && boolCallRefused[c.calls[n-1]] {
-		return refuse("as an argument of " + strings.ToUpper(c.calls[n-1]) + "()")
+		// A view checks COALESCE, IFNULL and NULLIF with a resolved boolean
+		// column after the conversion (see booleanCalls): it may pass when
+		// every argument is boolean.
+		relaxed := !c.bare && resolvedCol && (c.calls[n-1] == "coalesce" || c.calls[n-1] == "nullif")
+		if !relaxed {
+			return refuse("as an argument of " + strings.ToUpper(c.calls[n-1]) + "()")
+		}
 	}
 	// The operators on either side, and the operand on their far side.
 	// first is the start of the reference: the table name of "table.column", or
@@ -214,8 +222,11 @@ func (c *viewConv) checkBool(toks []viewTok, i int) bool {
 		w = nextSignificant(toks, w+1)
 	}
 	if w < len(toks) && (isWord(toks[w], "in") || isWord(toks[w], "between")) {
-		// PostgreSQL accepts boolean operands; they are not told apart here.
-		return because("with IN or BETWEEN, whose other operands are not checked for their type")
+		// A view judges the operands after the conversion (see checkBooleanIn
+		// and checkBooleanBetween): they may all be boolean.
+		if c.bare || !resolvedCol {
+			return because("with IN or BETWEEN, whose other operands are not checked for their type")
+		}
 	}
 	if o := nextSignificant(toks, i+1); o < len(toks) && toks[o].kind == tokOp {
 		if numericOps[toks[o].text] {

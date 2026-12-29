@@ -121,8 +121,8 @@ func pgNumberKind(text string) pgTypeClass {
 // checkCockroachDBInList refuses a view with an IN list that CockroachDB cannot
 // type, which PostgreSQL does not always refuse (for example NULL IN (flag, 1);
 // see B-296). caution is what CockroachDB may refuse.
-func checkCockroachDBInList(toks []viewTok, resolved map[*viewTok]pgColumn) (reason string, cautions []string) {
-	m := newPGMixed(toks, resolved)
+func checkCockroachDBInList(toks []viewTok, resolved map[*viewTok]pgColumn, env *pgViewEnv) (reason string, cautions []string) {
+	m := newPGMixed(toks, resolved, env)
 	for i := range m.sig {
 		if !m.sig.word(i, "in") || !m.sig.op(i+1, "(") {
 			continue

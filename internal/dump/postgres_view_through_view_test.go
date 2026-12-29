@@ -86,7 +86,7 @@ func TestPostgresViewThroughView(t *testing.T) {
 	}
 	const undefinedOperator = "42883" // also an aggregate that does not exist
 	// pgCells has set search_path to the database's schema.
-	// These are not output either, though PostgreSQL accepts them.
+	// PostgreSQL accepts these boolean operands (B-289).
 	for i, expr := range []string{
 		`"active" in (true, false)`,
 		`"active" not in (select "ok" from "t")`,
