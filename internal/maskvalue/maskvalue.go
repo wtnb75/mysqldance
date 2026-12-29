@@ -44,6 +44,17 @@ type Options struct {
 	Log *slog.Logger
 }
 
+// snapshot is what Execute reads from a server; *source.Snapshot implements it.
+type snapshot interface {
+	MaskCatalog(ctx context.Context, dbs []string) (mask.Catalog, error)
+	Close() error
+}
+
+// openSnapshot opens the snapshot of Execute; a test replaces it.
+var openSnapshot = func(ctx context.Context, cfg source.Config, dbs ...string) (snapshot, error) {
+	return source.Open(ctx, cfg, dbs...)
+}
+
 // Execute reads the catalog of the databases of the column and of the rules, as a
 // dump checks the rules, and then masks the values of In. It reads no row. The
 // connection takes no lock (no data is read, so there is nothing to keep
@@ -68,7 +79,7 @@ func Execute(ctx context.Context, opt Options) (err error) {
 	cfg := opt.Source
 	cfg.Log = opt.Log
 	cfg.NoLock = true
-	snap, err := source.Open(ctx, cfg, dbs...)
+	snap, err := openSnapshot(ctx, cfg, dbs...)
 	if err != nil {
 		return err
 	}
@@ -77,7 +88,7 @@ func Execute(ctx context.Context, opt Options) (err error) {
 	if err != nil {
 		return err
 	}
-	plan, err := opt.Rules.Resolve(cat, mask.DefaultRegistry(), opt.Salt)
+	plan, err := opt.Rules.Resolve(cat, mask.DefaultRegistry(), opt.Salt, opt.Log)
 	if err != nil {
 		return fmt.Errorf("mask rules: %w", err)
 	}

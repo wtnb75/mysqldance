@@ -3,6 +3,7 @@ package mask
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"log/slog"
 	"strconv"
 
 	"mysqldance/internal/sqlvalue"
@@ -45,6 +46,9 @@ type BuildContext struct {
 	// scans is what the current Resolve has read for scan_replace; nil reads
 	// every time.
 	scans *scanConfigs
+	// log receives a warning when a filter expression of scan_replace fails to
+	// evaluate; nil drops it.
+	log *slog.Logger
 }
 
 // Input is what a Func is given for one row. Row holds every column of the row
