@@ -10,9 +10,18 @@ vars:
   # downloaded file differs. scripts/fetch-gitleaks-config.sh also reads these
   # two lines when it runs without task (CI, GoReleaser): keep their shape.
   GITLEAKS_SHA256: '{{.GITLEAKS_SHA256 | default "e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf"}}'
+  BETTERLEAKS_VERSION: '{{.BETTERLEAKS_VERSION | default "v2.0.3"}}'
+  # SHA-256 of config/betterleaks.toml at BETTERLEAKS_VERSION. The fetch fails
+  # if the downloaded file differs. scripts/fetch-betterleaks-config.sh also
+  # reads these two lines when it runs without task: keep their shape.
+  BETTERLEAKS_SHA256: '{{.BETTERLEAKS_SHA256 | default "6c675adc3afd513c5a2b613d3ad6a20784a823809a2c0bc750d2c05d03c3d6de"}}'
   # Build tag that embeds the standard gitleaks rules ([extend] useDefault).
   # Without it `go build` still works, and useDefault = true is an error.
   GO_TAGS: gitleaks_default
+  # Tags of the full scan test build: the betterleaks default rules and the
+  # Expr filter evaluator are behind betterleaks_default (B-293), which is not
+  # in GO_TAGS or the release builds yet (B-298).
+  BETTERLEAKS_TAGS: gitleaks_default,betterleaks_default
   COMPAT_TIDB_IMAGE: '{{.COMPAT_TIDB_IMAGE | default "pingcap/tidb:v8.5.7"}}'
   COMPAT_COCKROACH_IMAGE: '{{.COMPAT_COCKROACH_IMAGE | default "cockroachdb/cockroach:v26.4.0"}}'
   COMPAT_CLICKHOUSE_IMAGE: '{{.COMPAT_CLICKHOUSE_IMAGE | default "clickhouse/clickhouse-server:26.10"}}'
@@ -42,41 +51,68 @@ tasks:
     cmds:
       - scripts/fetch-gitleaks-config.sh
 
-  # Both builds are tested: without the tag (a plain `go build`) and with it.
+  # Downloads the betterleaks default configuration (MIT licensed, not kept in
+  # this repository) into internal/scan/betterleaks/. The scan tests read it,
+  # and the builds with the betterleaks_default tag embed it (B-293). It is
+  # checked against BETTERLEAKS_SHA256, and the fetch fails if they differ.
+  #
+  # To update: change BETTERLEAKS_VERSION and BETTERLEAKS_SHA256 above (the
+  # SHA-256 of config/betterleaks.toml at the new tag: `curl -fsSL
+  # https://raw.githubusercontent.com/betterleaks/betterleaks/<tag>/config/betterleaks.toml
+  # | sha256sum`), put the license text of that tag into THIRD_PARTY_LICENSES,
+  # and run `task fetch:betterleaks-config` and `task check`. A key that the
+  # new file brings and the scanner does not read fails the load by name.
+  fetch:betterleaks-config:
+    desc: Download the betterleaks default configuration (pinned version and SHA-256) used by the scan tests and the betterleaks_default build
+    env:
+      BETTERLEAKS_VERSION: '{{.BETTERLEAKS_VERSION}}'
+      BETTERLEAKS_SHA256: '{{.BETTERLEAKS_SHA256}}'
+    cmds:
+      - scripts/fetch-betterleaks-config.sh
+
+  # The three builds are tested: without tags, with gitleaks_default, and with
+  # both gitleaks_default and betterleaks_default.
   test:
-    desc: Run unit tests without and with the gitleaks_default tag
+    desc: Run unit tests without tags, with the gitleaks_default tag and with both scan tags
     cmds:
       - task: fetch:gitleaks-config
+      - task: fetch:betterleaks-config
       - go test ./...
       - go test -tags {{.GO_TAGS}} ./...
+      - go test -tags {{.BETTERLEAKS_TAGS}} ./...
 
   # Unit tests with the race detector (needs cgo and a C compiler).
   test:race:
     desc: Run unit tests with the race detector
     cmds:
       - task: fetch:gitleaks-config
+      - task: fetch:betterleaks-config
       - go test -race ./...
       - go test -race -tags {{.GO_TAGS}} ./...
+      - go test -race -tags {{.BETTERLEAKS_TAGS}} ./...
 
   # Writes the profile to COVER (default coverage.out, ignored by git) and
-  # prints the per-function summary. The tagged build is the one measured.
+  # prints the per-function summary. The full tagged build is the one measured.
   test:cover:
     desc: Run unit tests with coverage and print the per-function summary
     vars:
       COVER: '{{.COVER | default "coverage.out"}}'
     cmds:
       - task: fetch:gitleaks-config
-      - go test -tags {{.GO_TAGS}} -coverprofile={{.COVER}} ./...
+      - task: fetch:betterleaks-config
+      - go test -tags {{.BETTERLEAKS_TAGS}} -coverprofile={{.COVER}} ./...
       - go tool cover -func={{.COVER}}
 
-  # The files of the gitleaks_default tag are linted by the second run, so it
-  # needs the fetched file (go:embed).
+  # The files of the tags are linted by the later runs, so they need the
+  # fetched files (go:embed).
   lint:
-    desc: Run golangci-lint without and with the gitleaks_default tag
+    desc: Run golangci-lint without tags, with gitleaks_default and with both scan tags
     cmds:
       - task: fetch:gitleaks-config
+      - task: fetch:betterleaks-config
       - golangci-lint run
       - golangci-lint run --build-tags {{.GO_TAGS}}
+      - golangci-lint run --build-tags {{.BETTERLEAKS_TAGS}}
 
   fmt:
     desc: Format Go sources

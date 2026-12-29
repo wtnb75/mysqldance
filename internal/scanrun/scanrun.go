@@ -101,6 +101,7 @@ func Run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string) ([]Findi
 // run is Run with a share of the rows to read (0 or 100: every row) and a logger
 // for the warnings.
 func run(ctx context.Context, r Reader, cfg *scan.Config, dbs []string, percent int, log *slog.Logger) ([]Finding, error) {
+	cfg = cfg.WithLogger(log)
 	var out []Finding
 	for _, db := range dbs {
 		if err := r.Use(ctx, db); err != nil {

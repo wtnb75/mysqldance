@@ -50,11 +50,13 @@ func parseDefault(data []byte) (*Config, error) {
 	return c, nil
 }
 
-// dropRulePaths removes the file-name path of the standard rules. Matched
-// against DB.TABLE.COLUMN, a path such as `\.php$` would keep the rule from ever
+// dropRulePaths removes the file-name path of an imported rule set (the
+// standard gitleaks rules and the betterleaks default rules). Matched against
+// DB.TABLE.COLUMN, a path such as `\.php$` would keep the rule from ever
 // firing, so the regex of the rule is applied to every column instead (more
 // findings, not fewer). A rule that has only a path (it flags a file by its
-// name, e.g. a .p12 file) has nothing left to look for in a value, and is dropped.
+// name, e.g. a .p12 file) has nothing left to look for in a value, and is
+// dropped; its id is remembered so that disabledRules may still name it.
 func (c *Config) dropRulePaths() {
 	c.rules = slices.DeleteFunc(c.rules, func(r *rule) bool {
 		pathOnly := r.regex == nil && r.path != nil
@@ -68,8 +70,8 @@ func (c *Config) dropRulePaths() {
 	}
 }
 
-// dropAllowlistPaths removes the file-oriented paths from the allowlists of the
-// standard rules (spec 20.2, B-206). A path of gitleaks is matched against a
+// dropAllowlistPaths removes the file-oriented paths from the allowlists of an
+// imported rule set (spec 20.2, B-206). A path of gitleaks is matched against a
 // file name, but here it would be matched against DB.TABLE.COLUMN, and a regex
 // for ".bin" or "go.sum" would exempt columns of such names from every rule.
 // An allowlist whose condition is OR loses only its paths (and goes if nothing

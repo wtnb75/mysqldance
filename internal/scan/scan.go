@@ -13,6 +13,7 @@ package scan
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"regexp"
@@ -34,11 +35,16 @@ type Match struct {
 
 // Config is a parsed rule file.
 type Config struct {
-	rules  []*rule
-	global []*allowlist
-	// omitted are the ids of the standard rules that parseDefault leaves out. A
-	// disabledRules that names one is not a typo, so it is accepted.
+	rules   []*rule
+	global  []*allowlist
+	filters []*filterExpr
+	// omitted are the ids of the imported rules that parseDefault and
+	// parseBetterleaks leave out. A disabledRules that names one is not a typo,
+	// so it is accepted.
 	omitted []string
+	// log receives a warning when a filter expression fails to evaluate. A
+	// finding whose filter fails is kept.
+	log *slog.Logger
 }
 
 type rule struct {
@@ -51,6 +57,7 @@ type rule struct {
 	validate    func(secret string) bool // nil: no check
 	shape       ruleShape
 	allow       []*allowlist
+	filter      *filterExpr
 }
 
 type allowlist struct {
@@ -70,6 +77,12 @@ type fileDoc struct {
 	Title      string `toml:"title"`
 	MinVersion string `toml:"minVersion"`
 
+	// Prefilter is a betterleaks key that is not supported (a value is not a
+	// file name); it is decoded only so that it can be named in the error.
+	Prefilter *string `toml:"prefilter"`
+	// Filter is an Expr expression evaluated on every finding; true drops it.
+	Filter *string `toml:"filter"`
+
 	Extend     *extendDoc     `toml:"extend"`
 	Allowlist  *allowlistDoc  `toml:"allowlist"`
 	Allowlists []allowlistDoc `toml:"allowlists"`
@@ -77,14 +90,23 @@ type fileDoc struct {
 }
 
 // extendDoc is the [extend] table. UseBuiltin and DisabledRules are read (see
-// builtin.go), and UseDefault (see default.go). Path is a gitleaks key that is
-// not supported (a rule file is self-contained); it is decoded only so that it
-// can be named in the error.
+// builtin.go), UseDefault (see default.go) and UseBetterleaks (see
+// betterleaks.go). Path is a gitleaks key that is not supported (a rule file
+// is self-contained); it is decoded only so that it can be named in the error.
 type extendDoc struct {
-	UseBuiltin    []string `toml:"useBuiltin"`
-	DisabledRules []string `toml:"disabledRules"`
-	UseDefault    *bool    `toml:"useDefault"`
-	Path          any      `toml:"path"`
+	UseBuiltin     []string `toml:"useBuiltin"`
+	DisabledRules  []string `toml:"disabledRules"`
+	UseDefault     *bool    `toml:"useDefault"`
+	UseBetterleaks *bool    `toml:"useBetterleaks"`
+	Path           any      `toml:"path"`
+}
+
+// componentDoc is one entry of a rule's components list of the betterleaks
+// default set. It is read and dropped (B-298 implements components).
+type componentDoc struct {
+	ID       string `toml:"id"`
+	Optional bool   `toml:"optional"`
+	Within   string `toml:"within"`
 }
 
 type ruleDoc struct {
@@ -96,9 +118,23 @@ type ruleDoc struct {
 	SecretGroup int      `toml:"secretGroup"`
 	// Validate is not a gitleaks key: it names a check (see validate.go) that a
 	// match must pass to count. gitleaks ignores it, so a file that uses it can
-	// only give more detections there.
+	// only give more detections there. In the betterleaks default set it is an
+	// Expr expression, read and dropped there only.
 	// A pointer, so that validate = "" is seen as written and refused, not read as absent.
 	Validate *string `toml:"validate"`
+	// Filter is an Expr expression evaluated on every match; true drops it.
+	Filter *string `toml:"filter"`
+
+	// Betterleaks keys that are read and dropped in the betterleaks default set
+	// only; in a file of the user they are unsupported keys, named in an error.
+	// Pointers so that a written key is told from an absent one.
+	Confidence  *string         `toml:"confidence"`
+	Analyze     *string         `toml:"analyze"`
+	Revoke      *string         `toml:"revoke"`
+	Components  *[]componentDoc `toml:"components"`
+	Specificity *int            `toml:"specificity"`
+	SkipReport  *bool           `toml:"skipReport"`
+	ValueGroup  *int            `toml:"valueGroup"`
 
 	Allowlist  *allowlistDoc  `toml:"allowlist"`
 	Allowlists []allowlistDoc `toml:"allowlists"`
@@ -132,28 +168,55 @@ func Load(path string) (*Config, error) {
 	return c, nil
 }
 
+// WithLogger returns a copy of c that reports a filter expression that failed
+// to evaluate to log. The finding is kept; the warning names the rule and never
+// carries the scanned value. Without a logger the warning is dropped.
+func (c *Config) WithLogger(log *slog.Logger) *Config {
+	cp := *c
+	cp.log = log
+	return &cp
+}
+
 // Parse reads a gitleaks-compatible rule file. The keys it understands are
 // those the standard gitleaks.toml uses to decide a detection:
 //
 //   - top level: title and minVersion (read and dropped), allowlist and
-//     allowlists (the global allowlists), rules;
+//     allowlists (the global allowlists), filter (an Expr expression that drops
+//     a finding when it is true; betterleaks_default builds only), rules;
 //   - a rule: id (required), regex, path, keywords, entropy, secretGroup,
-//     allowlist and allowlists; description and tags are read and dropped;
+//     filter (betterleaks_default builds only), allowlist and allowlists;
+//     description and tags are read and dropped;
 //   - an allowlist: regexes, regexTarget (secret, match or line), stopwords,
 //     paths and condition (OR or AND); description is read and dropped.
 //
 // Any other key is an error that names the key: the file may be written for a
 // feature that this build does not have (commits, targetRules, composite
-// rules, CEL expressions), and ignoring it would weaken a detection without a
-// word. Of [extend], useBuiltin and disabledRules are read (see builtin.go) and
-// useDefault (see default.go); path is not supported. A rule may also have the
-// key validate, which is not gitleaks'. Every problem is reported together,
-// one per line, each with the id of its rule.
+// rules), and ignoring it would weaken a detection without a word. Of [extend],
+// useBuiltin and disabledRules are read (see builtin.go), useDefault (see
+// default.go) and useBetterleaks (see betterleaks.go); path and prefilter are
+// not supported. A rule may also have the key validate, which is not gitleaks'.
+// Every problem is reported together, one per line, each with the id of its
+// rule.
 func Parse(data []byte) (*Config, error) { return parse(data, false) }
+
+type parseOpts struct {
+	// noExtend is set for a rule set of this package, which cannot extend
+	// anything.
+	noExtend bool
+	// betterleaks is set for the betterleaks default set: its validate,
+	// analyze, revoke, components, specificity, skipReport, valueGroup and
+	// confidence keys are read and dropped, its prefilter is ignored, and
+	// tokenRatio is bound in its filter expressions.
+	betterleaks bool
+}
 
 // parse is Parse; builtin is set for a rule set of this package, which cannot
 // extend anything.
 func parse(data []byte, builtin bool) (*Config, error) {
+	return parseWith(data, parseOpts{noExtend: builtin})
+}
+
+func parseWith(data []byte, opts parseOpts) (*Config, error) {
 	var doc fileDoc
 	md, err := toml.Decode(string(data), &doc)
 	if err != nil {
@@ -163,10 +226,13 @@ func parse(data []byte, builtin bool) (*Config, error) {
 	for _, k := range md.Undecoded() {
 		p.errorf("unsupported key %q", k.String())
 	}
+	if md.IsDefined("prefilter") && !opts.betterleaks {
+		p.errorf("unsupported key %q", "prefilter")
+	}
 	var ext extendDoc
 	if doc.Extend != nil {
 		ext = *doc.Extend
-		if builtin {
+		if opts.noExtend {
 			p.errorf("[extend] cannot be used in a built-in rule set")
 		}
 		if md.IsDefined("extend", "path") {
@@ -174,6 +240,13 @@ func parse(data []byte, builtin bool) (*Config, error) {
 		}
 	}
 	c := &Config{}
+	if doc.Filter != nil {
+		if f, err := compileFilter(*doc.Filter, opts.betterleaks); err != nil {
+			p.errorf("top-level filter: %v", err)
+		} else {
+			c.filters = append(c.filters, f)
+		}
+	}
 	if doc.Allowlist != nil {
 		c.global = append(c.global, p.allowlist(*doc.Allowlist, "allowlist"))
 	}
@@ -192,10 +265,10 @@ func parse(data []byte, builtin bool) (*Config, error) {
 			}
 			seen[rd.ID] = true
 		}
-		c.rules = append(c.rules, p.rule(rd, label))
+		c.rules = append(c.rules, p.rule(rd, label, opts.betterleaks))
 	}
 	p.applyExtend(c, ext)
-	// Not when the standard set could not be read: that is the reason for the
+	// Not when an imported set could not be read: that is the reason for the
 	// lack, and a second message would only hide it.
 	if len(c.rules) == 0 && !p.defaultFailed {
 		p.errorf("the config has no rules")
@@ -225,7 +298,7 @@ func (p *parser) compile(expr, what string) *regexp.Regexp {
 	return re
 }
 
-func (p *parser) rule(rd ruleDoc, label string) *rule {
+func (p *parser) rule(rd ruleDoc, label string, betterleaks bool) *rule {
 	r := &rule{id: rd.ID, entropy: rd.Entropy, secretGroup: rd.SecretGroup}
 	if rd.Regex != "" {
 		r.regex = p.compile(rd.Regex, label+": regex")
@@ -252,16 +325,50 @@ func (p *parser) rule(rd ruleDoc, label string) *rule {
 	if rd.SecretGroup < 0 || rd.SecretGroup > groups {
 		p.errorf("%s: secretGroup %d is out of range (the regex has %d capture groups)", label, rd.SecretGroup, groups)
 	}
-	if rd.Validate != nil {
-		if rd.Regex == "" {
-			p.errorf("%s: validate needs a regex (it checks the secret that the regex found)", label)
-		}
-		if fn, ok := validators[*rd.Validate]; ok {
-			r.validate = fn
+	if rd.Filter != nil {
+		if f, err := compileFilter(*rd.Filter, betterleaks); err != nil {
+			p.errorf("%s: filter: %v", label, err)
 		} else {
-			p.errorf("%s: unknown validate %q (known: %s)", label, *rd.Validate, strings.Join(validatorNames(), ", "))
+			r.filter = f
 		}
 	}
+	if !betterleaks {
+		// Keys that only the betterleaks default set reads and drops are
+		// unsupported in a file of the user.
+		if rd.Confidence != nil {
+			p.errorf("%s: unsupported key %q", label, "confidence")
+		}
+		if rd.Analyze != nil {
+			p.errorf("%s: unsupported key %q", label, "analyze")
+		}
+		if rd.Revoke != nil {
+			p.errorf("%s: unsupported key %q", label, "revoke")
+		}
+		if rd.Components != nil {
+			p.errorf("%s: unsupported key %q", label, "components")
+		}
+		if rd.Specificity != nil {
+			p.errorf("%s: unsupported key %q", label, "specificity")
+		}
+		if rd.SkipReport != nil {
+			p.errorf("%s: unsupported key %q", label, "skipReport")
+		}
+		if rd.ValueGroup != nil {
+			p.errorf("%s: unsupported key %q", label, "valueGroup")
+		}
+		if rd.Validate != nil {
+			if rd.Regex == "" {
+				p.errorf("%s: validate needs a regex (it checks the secret that the regex found)", label)
+			}
+			if fn, ok := validators[*rd.Validate]; ok {
+				r.validate = fn
+			} else {
+				p.errorf("%s: unknown validate %q (known: %s)", label, *rd.Validate, strings.Join(validatorNames(), ", "))
+			}
+		}
+	}
+	// The validate of the betterleaks default set is an Expr expression, not a
+	// check name: it is read and dropped there.
 	if rd.Allowlist != nil {
 		r.allow = append(r.allow, p.allowlist(*rd.Allowlist, label+": allowlist"))
 	}
@@ -378,6 +485,9 @@ func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 		}
 		if r.regex == nil {
 			// A rule with only a path flags the whole column.
+			if c.filtered(r, value, value, 0, len(value)) {
+				continue
+			}
 			if !c.allowed(r, path, value, value, func() string { return value }) {
 				out = append(out, Match{RuleID: r.id, Start: 0, Length: len(value)})
 			}
@@ -431,6 +541,9 @@ func (c *Config) scan(path, value string, regexRules, pathRules bool) []Match {
 				if r.entropy != 0 && shannonEntropy(secret) <= r.entropy {
 					return resume
 				}
+			}
+			if c.filtered(r, value, secret, loc[0], loc[1]) {
+				return resume
 			}
 			if c.allowed(r, path, secret, value[loc[0]:loc[1]], func() string { return matchLines(value, loc[0], loc[1]) }) {
 				return resume
@@ -489,6 +602,70 @@ func (c *Config) allowed(r *rule, path, secret, match string, line func() string
 		}
 	}
 	return false
+}
+
+// filtered reports whether a global filter or the rule's filter drops the
+// finding. A filter that fails to evaluate is reported as a warning and the
+// finding is kept; the warning never carries the value or the evaluator's
+// error (which may embed it). Without a filter nothing is allocated.
+func (c *Config) filtered(r *rule, value, secret string, start, end int) bool {
+	if len(c.filters) == 0 && r.filter == nil {
+		return false
+	}
+	finding := filterFinding(r, value, secret, start, end)
+	for _, f := range c.filters {
+		skip, err := f.skip(finding)
+		if err != nil {
+			c.warnFilter(r.id, "global")
+			continue
+		}
+		if skip {
+			return true
+		}
+	}
+	if r.filter == nil {
+		return false
+	}
+	skip, err := r.filter.skip(finding)
+	if err != nil {
+		c.warnFilter(r.id, "rule")
+		return false
+	}
+	return skip
+}
+
+func (c *Config) warnFilter(ruleID, scope string) {
+	if c.log == nil {
+		return
+	}
+	c.log.Warn("filter expression failed; the finding is kept", "rule", ruleID, "filter", scope)
+}
+
+// filterFinding is the fixed-shape map that a filter expression sees as
+// `finding`. start and end delimit the full match (the whole value for a rule
+// that has only a path); secret is what the rule reports.
+func filterFinding(r *rule, value, secret string, start, end int) map[string]any {
+	lineStart := strings.LastIndexByte(value[:start], '\n') + 1
+	lineEnd := len(value)
+	if i := strings.IndexByte(value[end:], '\n'); i >= 0 {
+		lineEnd = end + i
+	}
+	return map[string]any{
+		"secret":               secret,
+		"match":                value[start:end],
+		"line":                 value[lineStart:lineEnd],
+		"rule_id":              r.id,
+		"description":          "",
+		"confidence":           "",
+		"context":              "",
+		"captures":             map[string]string{},
+		"entropy":              "",
+		"fragment_raw":         value,
+		"match_start_idx":      start,
+		"match_end_idx":        end,
+		"match_line_start_idx": lineStart,
+		"match_line_end_idx":   lineEnd,
+	}
 }
 
 // shannonEntropy is the formula gitleaks uses: the frequency of each rune over
