@@ -115,13 +115,15 @@ func TestWriteWeeklyIgnoresLogShowSignature(t *testing.T) {
 	}
 	dir := t.TempDir()
 	initRepo(t, dir)
-	// A fake gpg signs the tip and answers the check with a status line git
-	// prints ahead of the commit fields.
+	// A fake gpg signs the tip and answers the check with a status line and a
+	// human-readable line on stderr, which git prints to stdout ahead of the
+	// commit fields.
 	gpg := filepath.Join(t.TempDir(), "gpg")
 	script := "#!/bin/sh\n" +
 		"case \"$*\" in\n" +
 		"  *--verify*)\n" +
 		"    cat >/dev/null\n" +
+		"    echo 'gpg: Good signature from \"Fake\"' >&2\n" +
 		"    echo '[GNUPG:] GOODSIG fake Fake'\n" +
 		"    exit 0;;\n" +
 		"esac\n" +
