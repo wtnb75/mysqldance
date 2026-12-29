@@ -2055,7 +2055,7 @@
 ## R-286 要約が、データベース名の綴りの違うファイルを別の単位として数え、同じ表が `removed` と `added` に分かれる
 - 対象: internal/dump/summary.go の `summarizeDB`（`unitKey` の `db`）、internal/dump/units.go の `groupUnits`
 - 指摘: 前回と今回でファイル名のデータベース部分の綴り（短縮の有無、大文字小文字を分けるエスケープ）が違うと、同じ表が 1 件の `removed` と 1 件の `added` になり、行数を多く数える。
-- 却下の理由: B-130 で決めた単位の分け方（`TestOwnedUnitsKeepsSpellingsOfTheDatabasePartApart`）。綴りが違えばファイル名が変わり、前回のファイルは `removeStale` が消し、今回のファイルは新しく作られる。要約が報告するのは commit が変えるファイルなので、`removed` と `added` が実際の動きと一致する。論理名で対応づけるのは、設計書 15.2 の「`removeStale` と同じ集合」に反する。
+- 却下の理由: B-130 で決めた単位の分け方（`TestOwnedUnitsKeepsSpellingsOfTheDatabasePartApart`）。綴りが違えばファイル名が変わり、前回のファイルは `removeStale` が消し、今回のファイルは新しく作られる。要約が報告するのは commit が変えるファイルなので、`removed` と `added` が実際の動きと一致する。論理名で対応づけるのは、設計書 15.2 の「`removeStale` と同じ集合」に反する。（B-297 で、短縮の有無の違いはエスケープ済みの名前のハッシュで同じ単位にまとめるよう変えた。case-safe の違いは別の単位のまま。）
 - 初出: B-131
 - 再出: 0
 

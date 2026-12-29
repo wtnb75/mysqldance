@@ -102,13 +102,17 @@ func summarize(ctx context.Context, dir string, dbs []string, plans map[string]*
 	return sum, nil
 }
 
+// unitKey identifies a unit across the earlier and this dump. db and table are
+// the keys of groupUnits (nameKey of the escaped names; the file name for an
+// unparsed unit), not spellings, so the shortened and unshortened spellings of
+// a name pair (B-297).
 type unitKey struct {
 	db    string
 	kind  naming.Kind
 	table string
 }
 
-func keyOf(u fileUnit) unitKey { return unitKey{u.DB, u.Kind, u.Table} }
+func keyOf(u fileUnit) unitKey { return unitKey{u.dbKey, u.Kind, u.tableKey} }
 
 // sideKind says which side of the comparison a file is on.
 type sideKind int
@@ -200,7 +204,16 @@ func summarizeDB(ctx context.Context, dir, db string, before, after []fileUnit, 
 			afterNames = slices.Clone(p.after.Files)
 		}
 		for len(beforeNames) > 0 || len(afterNames) > 0 {
-			u, err := summarizeUnit(ctx, db, k, beforeRefs(beforeNames, dir), afterRefs(afterNames, tmpOf))
+			// The unit shows the table spelling of this run, or of the earlier
+			// dump when this run does not write the unit (B-297).
+			table := ""
+			switch {
+			case p.after != nil && len(afterNames) > 0:
+				table = p.after.Table
+			case p.before != nil:
+				table = p.before.Table
+			}
+			u, err := summarizeUnit(ctx, db, k, table, beforeRefs(beforeNames, dir), afterRefs(afterNames, tmpOf))
 			if err != nil {
 				var ge *gzipError
 				if !errors.As(err, &ge) {
@@ -270,8 +283,8 @@ func removeName(names []string, want string) ([]string, bool) {
 	return slices.Delete(names, i, i+1), true
 }
 
-func summarizeUnit(ctx context.Context, db string, k unitKey, before, after []fileRef) (UnitSummary, error) {
-	u := UnitSummary{DB: db, Kind: k.kind, Table: k.table}
+func summarizeUnit(ctx context.Context, db string, k unitKey, table string, before, after []fileRef) (UnitSummary, error) {
+	u := UnitSummary{DB: db, Kind: k.kind, Table: table}
 	u.FilesBefore, u.FilesAfter = len(before), len(after)
 	switch {
 	case len(before) == 0:
